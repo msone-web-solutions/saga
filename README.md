@@ -29,7 +29,9 @@ Schlanker, Git-kompatibler Server mit eingebauter CI für Agenten-Last. POC, lä
 - Überholte Läufe auf demselben Branch werden abgebrochen
 - Fällt ein Runner aus, gehen seine Jobs zurück in die Warteschlange
 - Ereignisstrom (`/api/events`, `data/events.jsonl`), Lese-API (`/api/state`, `/api/jobs/<id>/log`)
-- Live-Anzeige ohne Bedienfunktionen unter `/`
+- Live-Anzeige ohne Bedienfunktionen unter `/`: Commits je Repo und Branch mit Lauf-Status, Diff, Läufe, Log, Ereignisse
+- Lese-API für Commits: `/api/repos`, `/api/repos/<repo>/commits?ref=`, `/api/repos/<repo>/commits/<sha>`
+- Saga prüft sich selbst: `.saga.yml` mit `go vet`, `go test`, `go build`
 
 ## Was fehlt
 
