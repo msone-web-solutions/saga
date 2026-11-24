@@ -45,9 +45,28 @@ func cleanupSandboxes(prefix string) {
 	}
 }
 
-func startSandbox(ctx context.Context, name, repo, image string) error {
-	out, err := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--name", name,
-		"-v", "saga-cache-"+repo+":/cache", image, "sleep", sandboxSleep).CombinedOutput()
+// jobNetz ist ein internes Docker-Netz: kein Internet, kein Weg zum Rechner
+// (host.docker.internal), keine Namensauflösung. Jobs laufen dort, solange sie
+// nicht ausdrücklich netz: true verlangen. Das Vorbereiten (setup) hat Netz.
+const jobNetz = "saga-jobs"
+
+func ensureJobNetz() error {
+	if exec.Command("docker", "network", "inspect", jobNetz).Run() == nil {
+		return nil
+	}
+	out, err := exec.Command("docker", "network", "create", "--internal", jobNetz).CombinedOutput()
+	if err != nil && !strings.Contains(string(out), "already exists") {
+		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func startSandbox(ctx context.Context, name, repo, image string, netz bool) error {
+	args := []string{"run", "-d", "--rm", "--name", name, "-v", "saga-cache-" + repo + ":/cache"}
+	if !netz {
+		args = append(args, "--network", jobNetz)
+	}
+	out, err := exec.CommandContext(ctx, "docker", append(args, image, "sleep", sandboxSleep)...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -70,7 +89,7 @@ func (p *pool) take(key string) (string, bool) {
 }
 
 // fill startet im Hintergrund so viele Container nach, bis der Vorrat steht.
-func (p *pool) fill(key, repo, image string) {
+func (p *pool) fill(key, repo, image string, netz bool) {
 	for {
 		p.mu.Lock()
 		if len(p.ready[key])+p.starting[key] >= p.size {
@@ -82,7 +101,7 @@ func (p *pool) fill(key, repo, image string) {
 		name := fmt.Sprintf("%swarm-%d-%d", p.prefix, os.Getpid(), p.seq)
 		p.mu.Unlock()
 
-		err := startSandbox(context.Background(), name, repo, image)
+		err := startSandbox(context.Background(), name, repo, image, netz)
 
 		p.mu.Lock()
 		p.starting[key]--
@@ -170,7 +189,7 @@ func (r *runner) prepare(ctx context.Context, j *Job, dir string, out io.Writer)
 	t0 := time.Now()
 	name := r.pool.prefix + "prep-build-" + key
 	removeSandbox(name)
-	if err := startSandbox(ctx, name, j.Repo, j.Image); err != nil {
+	if err := startSandbox(ctx, name, j.Repo, j.Image, true); err != nil { // setup lädt Abhängigkeiten
 		return "", err
 	}
 	defer removeSandbox(name)
@@ -206,7 +225,13 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		}
 		image = tag
 	}
-	key := j.Repo + "|" + image
+	if !j.Netz {
+		if err := ensureJobNetz(); err != nil { // Docker kann nach dem Runner gestartet sein
+			fmt.Fprintln(out, "Abgeschottetes Job-Netz fehlt:", err)
+			return 1
+		}
+	}
+	key := fmt.Sprintf("%s|%s|%t", j.Repo, image, j.Netz)
 	kind := "warm"
 	name, ok := r.pool.take(key)
 	if ok {
@@ -216,7 +241,7 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		t0 := time.Now()
 		name = fmt.Sprintf("%sjob-%s-%d", r.pool.prefix, j.ID, j.Attempt)
 		removeSandbox(name)
-		if err := startSandbox(ctx, name, j.Repo, image); err != nil {
+		if err := startSandbox(ctx, name, j.Repo, image, j.Netz); err != nil {
 			fmt.Fprintln(out, "Sandbox starten fehlgeschlagen:", err)
 			return 1
 		}
@@ -224,7 +249,7 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 	}
 	defer func() { go removeSandbox(name) }()
 	if r.pool.size > 0 {
-		go r.pool.fill(key, j.Repo, image)
+		go r.pool.fill(key, j.Repo, image, j.Netz)
 	}
 	if err := copySource(ctx, dir, name, out); err != nil {
 		fmt.Fprintln(out, "Quelle kopieren fehlgeschlagen:", err)

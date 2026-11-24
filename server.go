@@ -48,6 +48,7 @@ type Job struct {
 	DurationMs int64      `json:"duration_ms"`       // Skript-Laufzeit
 	Attempt    int        `json:"attempt"`           // zählt jede Vergabe an einen Runner
 	Timeout    int        `json:"timeout,omitempty"` // Zeitgrenze in Sekunden (0 = Standard des Runners)
+	Netz       bool       `json:"netz,omitempty"`    // Container mit Netz (sonst abgeschottet: kein Internet, kein Zugriff auf den Rechner)
 
 	slot bool // belegt gerade einen Platz beim Runner
 }
@@ -101,6 +102,7 @@ type pipelineCfg struct {
 		Setup   *Setup   `yaml:"setup"`
 		Run     []string `yaml:"run"`
 		Timeout int      `yaml:"timeout"`
+		Netz    bool     `yaml:"netz"`
 	} `yaml:"jobs"`
 }
 
@@ -222,6 +224,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/repos/{repo}/commits/{sha}", s.apiCommit)
 	mux.HandleFunc("GET /api/repos/{repo}/commits/{sha}/wait", s.apiWait)
 	mux.HandleFunc("POST /api/repos/{repo}/land", s.apiLand)
+	mux.HandleFunc("DELETE /api/repos/{repo}", s.apiRepoLoeschen)
 	mux.HandleFunc("GET /api/landings", s.apiLandings)
 	mux.HandleFunc("GET /api/landings/{id}/wait", s.apiLandWait)
 	mux.HandleFunc("/git/", s.gitHandler)
@@ -470,7 +473,7 @@ func (s *Server) startRun(repo, branch, sha string, darfHost bool) *Pipeline {
 		for _, n := range names {
 			c := cfg.Jobs[n]
 			j := &Job{ID: s.newID("j"), PipelineID: p.ID, Repo: repo, Ref: branch, SHA: sha, Name: n,
-				Image: c.Image, Setup: c.Setup, Script: c.Run, Timeout: c.Timeout, Status: "queued", Queued: now}
+				Image: c.Image, Setup: c.Setup, Script: c.Run, Timeout: c.Timeout, Netz: c.Netz, Status: "queued", Queued: now}
 			os.Remove(s.logPath(j.ID))
 			s.jobs[j.ID] = j
 			s.jobOrder = append(s.jobOrder, j.ID)

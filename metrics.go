@@ -3,8 +3,10 @@ package main
 import (
 	"net/http"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -184,6 +186,20 @@ func (s *Server) apiMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 
+	// Nur Branches, die es noch gibt (gelöschte Branches haben noch Läufe im Verlauf).
+	vorhanden := map[string]map[string]string{}
+	heads = slices.DeleteFunc(heads, func(h metricHead) bool {
+		if strings.HasPrefix(h.Ref, "land/") {
+			return false
+		}
+		rs, ok := vorhanden[h.Repo]
+		if !ok {
+			rs = refs(s.repoDir(h.Repo))
+			vorhanden[h.Repo] = rs
+		}
+		_, gibt := rs["refs/heads/"+h.Ref]
+		return !gibt
+	})
 	sort.Slice(runners, func(a, b int) bool { return runners[a].Name < runners[b].Name })
 	for i := range buckets {
 		b := &buckets[i]

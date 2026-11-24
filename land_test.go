@@ -371,3 +371,48 @@ func TestTokenNurFuerEinRepo(t *testing.T) {
 		}
 	}
 }
+
+func TestRepoLoeschenBrauchtAdminUndLandetImPapierkorb(t *testing.T) {
+	s, ts, work := setup(t)
+	commitFile(t, work, ".saga.yml", gruen, "Start")
+	git(t, work, "push", "-q", ts.URL+"/git/weg.git", "HEAD:refs/heads/work")
+	git(t, work, "push", "-q", ts.URL+"/git/bleibt.git", "HEAD:refs/heads/work")
+	admin := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"schreiben", "admin"}})
+
+	if c := status(t, ohneToken, "DELETE", ts.URL+"/api/repos/weg", testToken, ""); c != 403 {
+		t.Fatalf("Löschen ohne Rolle admin: %d statt 403", c)
+	}
+	if c := status(t, ohneToken, "DELETE", ts.URL+"/api/repos/weg", admin, ""); c != 200 {
+		t.Fatalf("Löschen mit Rolle admin: %d statt 200", c)
+	}
+	var repos []repoView
+	getJSON(t, ts.URL+"/api/repos", &repos)
+	if len(repos) != 1 || repos[0].Name != "bleibt" {
+		t.Fatalf("erwartet nur noch bleibt, bekommen %+v", repos)
+	}
+	var st stateView
+	getJSON(t, ts.URL+"/api/state", &st)
+	for _, p := range st.Pipelines {
+		if p.SHA != "" && st.Queued > 1 {
+			t.Fatalf("Jobs des gelöschten Repos warten noch: %d", st.Queued)
+		}
+	}
+	if m, _ := filepath.Glob(filepath.Join(s.dataDir, "papierkorb", "weg-*.git")); len(m) != 1 {
+		t.Fatalf("Repo nicht im Papierkorb: %v", m)
+	}
+}
+
+func TestLeitstandZeigtNurVorhandeneBranches(t *testing.T) {
+	_, ts, work := setup(t)
+	commitFile(t, work, ".saga.yml", gruen, "Start")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/bleibt")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/kurz")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "--delete", "kurz")
+	var m struct {
+		Heads []metricHead `json:"heads"`
+	}
+	getJSON(t, ts.URL+"/api/metrics", &m)
+	if len(m.Heads) != 1 || m.Heads[0].Ref != "bleibt" {
+		t.Fatalf("erwartet nur bleibt, bekommen %+v", m.Heads)
+	}
+}

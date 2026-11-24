@@ -2,14 +2,17 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Lese-API für die Anzeige: Repos, Historie und Diff. Alles kommt direkt aus git.
@@ -165,4 +168,70 @@ func (s *Server) apiCommit(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write(out)
+}
+
+// apiRepoLoeschen entfernt ein Repo samt Läufen, Jobs, Logs und Landungen. Das
+// Repo selbst wandert in den Papierkorb (data/papierkorb), es ist nicht weg.
+func (s *Server) apiRepoLoeschen(w http.ResponseWriter, r *http.Request) {
+	if !hatRolle(r, "admin") {
+		http.Error(w, "Repos löschen braucht die Rolle admin", http.StatusForbidden)
+		return
+	}
+	repo, ok := s.repoFromPath(w, r)
+	if !ok {
+		return
+	}
+	lk := s.repoLock(repo)
+	lk.Lock()
+	defer lk.Unlock()
+
+	s.mu.Lock()
+	weg := map[string]bool{}
+	for _, id := range s.landOrder {
+		if l := s.landings[id]; l.Repo == repo {
+			weg[id] = true
+			delete(s.landings, id)
+		}
+	}
+	s.landOrder = slices.DeleteFunc(s.landOrder, func(id string) bool { return weg[id] })
+	jobs, laeufe := 0, 0
+	for id, p := range s.pipelines {
+		if p.Repo != repo {
+			continue
+		}
+		for _, jid := range p.JobIDs {
+			j := s.jobs[jid]
+			if j == nil {
+				continue
+			}
+			s.cancelJob(j)
+			if j.slot { // Platz sofort freigeben – die Rückmeldung des Runners findet den Job nicht mehr
+				if ri := s.runners[j.Runner]; ri != nil && ri.Busy > 0 {
+					ri.Busy--
+				}
+			}
+			delete(s.jobs, jid)
+			os.Remove(s.logPath(jid))
+			weg[jid] = true
+			jobs++
+		}
+		delete(s.pipelines, id)
+		weg[id] = true
+		laeufe++
+	}
+	s.order = slices.DeleteFunc(s.order, func(id string) bool { return weg[id] })
+	s.jobOrder = slices.DeleteFunc(s.jobOrder, func(id string) bool { return weg[id] })
+	s.publish("repo", repo, fmt.Sprintf("Repo gelöscht von %s (%d Läufe, %d Jobs) – liegt im Papierkorb", wer(r), laeufe, jobs))
+	s.dispatch()
+	s.markDirty()
+	s.mu.Unlock()
+
+	korb := filepath.Join(s.dataDir, "papierkorb")
+	os.MkdirAll(korb, 0o755)
+	ziel := filepath.Join(korb, fmt.Sprintf("%s-%s.git", repo, time.Now().Format("20060102-150405")))
+	if err := os.Rename(s.repoDir(repo), ziel); err != nil {
+		http.Error(w, "Verschieben in den Papierkorb fehlgeschlagen: "+err.Error(), 500)
+		return
+	}
+	writeJSON(w, map[string]any{"repo": repo, "laeufe": laeufe, "jobs": jobs, "papierkorb": ziel})
 }

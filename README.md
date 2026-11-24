@@ -20,7 +20,7 @@ Images für Container-Jobs liegen unter `images/` (z. B. `saga-php-node:8.5` fü
 
 ## Anmeldung
 
-Tokens mit Rollen `lesen`, `schreiben`, `runner`; abgelegt wird nur der SHA-256 (`data/tokens.json`).
+Tokens mit Rollen `lesen`, `schreiben`, `runner`, `host` (Jobs ohne `image` starten), `admin` (Repos löschen); abgelegt wird nur der SHA-256 (`data/tokens.json`).
 
     ./saga token neu -name brokkr -rollen schreiben     # Token wird genau einmal ausgegeben
     ./saga token neu -name x -datei ~/.config/saga/token # oder direkt in eine Datei (0600)
@@ -69,6 +69,7 @@ Fundstellen, Summenzeile), das Log-Ende und den Aufruf für das volle Log.
         run:
           - sh test.sh
         timeout: 600         # optional, Sekunden; Standard 30 Minuten
+        netz: true           # optional: Job braucht Internet (Standard: abgeschottet)
 
 ## Was der POC kann
 
@@ -86,10 +87,14 @@ Fundstellen, Summenzeile), das Log-Ende und den Aufruf für das volle Log.
 - Nach einem Absturz holt der Server beim Start Läufe für Branch-Stände ohne Lauf nach; eine unlesbare
   `state.json` wird aufgehoben statt überschrieben
 - Vorbereitete Umgebungen räumen sich selbst auf: je Job bleiben der aktuelle und der vorige Stand
+- Container-Jobs laufen im internen Docker-Netz `saga-jobs`: kein Internet, kein Weg zum Rechner
+  (`host.docker.internal`); `netz: true` je Job öffnet es, das Vorbereiten (`setup`) hat immer Netz
+- Repos löschen mit Rolle `admin`: `curl -X DELETE -H "Authorization: Bearer …" …/api/repos/<repo>` –
+  Läufe, Jobs und Logs werden entfernt, das Repo wandert nach `data/papierkorb/`
 - Zeitgrenze je Job, damit ein hängender Job keinen Platz dauerhaft belegt
 - Lastwerkzeug: `saga last -server http://127.0.0.1:7421 -minuten 10 -agenten 5` gegen eine eigene Testinstanz
 - Saga prüft sich selbst: `.saga.yml` mit `go vet`, `go test`, `go build`
 
 ## Was fehlt
 
-SSH, gestaffelte Merge-Queue (mehrere Kandidaten parallel), Netztrennung der Job-Container, Testauswahl, zweiter Knoten mit synchroner Kopie, Auslagerung auf die Storage Box, SQLite statt state.json.
+SSH, gestaffelte Merge-Queue (mehrere Kandidaten parallel), Testauswahl, zweiter Knoten mit synchroner Kopie, Auslagerung auf die Storage Box, SQLite statt state.json.

@@ -28,6 +28,7 @@ import (
 //	runner     Jobs annehmen und Ergebnisse melden, Quellstand per git holen
 //	host       Pushes dieses Tokens dürfen Jobs ohne image starten (nur in
 //	           freigegebenen Repos) – das ist Code-Ausführung auf dem Rechner
+//	admin      Repos löschen (sie wandern in den Papierkorb data/papierkorb)
 //
 // Optional ist ein Token auf bestimmte Repos beschränkt (Feld repos).
 //
@@ -35,7 +36,7 @@ import (
 // sieht man genau einmal, beim Anlegen. Git meldet sich per Basic Auth an
 // (Benutzername egal, Passwort = Token), alles andere per Bearer-Header.
 
-var rollen = []string{"lesen", "schreiben", "runner", "host"}
+var rollen = []string{"lesen", "schreiben", "runner", "host", "admin"}
 
 type tokenEintrag struct {
 	Name     string    `json:"name"`
@@ -194,10 +195,7 @@ func (s *Server) anmeldung(next http.Handler) http.Handler {
 		}
 		r.Header.Del("Authorization") // nicht an git-http-backend weiterreichen
 		r.Header.Set("X-Saga-Token", e.Name)
-		r.Header.Del("X-Saga-Host")
-		if slices.Contains(e.Rollen, "host") {
-			r.Header.Set("X-Saga-Host", "1")
-		}
+		r.Header.Set("X-Saga-Rollen", strings.Join(e.Rollen, ","))
 		next.ServeHTTP(w, r)
 	})
 }
@@ -218,9 +216,14 @@ func repoAusPfad(p string) (string, bool) {
 	return "", false
 }
 
-// darfHostJobs: Die Anfrage kam von einem Token mit Rolle host (von anmeldung gesetzt).
+// hatRolle prüft die Rollen des angemeldeten Tokens (von anmeldung gesetzt, vom Client nicht fälschbar).
+func hatRolle(r *http.Request, rolle string) bool {
+	return slices.Contains(strings.Split(r.Header.Get("X-Saga-Rollen"), ","), rolle)
+}
+
+// darfHostJobs: Die Anfrage kam von einem Token mit Rolle host.
 func darfHostJobs(r *http.Request) bool {
-	return r.Header.Get("X-Saga-Host") == "1"
+	return hatRolle(r, "host")
 }
 
 // wer liefert den Namen des angemeldeten Tokens (für Ereignisse und Landungen).

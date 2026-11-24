@@ -58,6 +58,9 @@ func runRunner(args []string) {
 		return '_'
 	}, *name) + "-"
 	cleanupSandboxes(prefix)
+	if err := ensureJobNetz(); err != nil {
+		log.Printf("WARNUNG: abgeschottetes Job-Netz %s fehlt (%v) – Container-Jobs schlagen fehl, bis Docker läuft", jobNetz, err)
+	}
 
 	abs, _ := filepath.Abs(*work)
 	// Prozesse direkter Jobs (ohne Container), die einen Absturz des Runners überlebt haben.
