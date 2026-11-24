@@ -1,20 +1,20 @@
-# Munin
+# Saga
 
 Schlanker, Git-kompatibler Server mit eingebauter CI für Agenten-Last. POC, läuft nur lokal
 (127.0.0.1, ohne Anmeldung). Karte #791.
 
 ## Starten
 
-    go build -o munin .
-    ./munin server                      # http://127.0.0.1:7420
-    ./munin runner -name mac -slots 4   # zweites Terminal
+    go build -o saga .
+    ./saga server                      # http://127.0.0.1:7420
+    ./saga runner -name mac -slots 4   # zweites Terminal
 
 ## Benutzen
 
-    git remote add munin http://127.0.0.1:7420/git/<repo>.git
-    git push munin main                 # Repo entsteht beim ersten Push
+    git remote add saga http://127.0.0.1:7420/git/<repo>.git
+    git push saga main                 # Repo entsteht beim ersten Push
 
-`.munin.yml` im Repo:
+`.saga.yml` im Repo:
 
     jobs:
       test:

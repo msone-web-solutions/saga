@@ -157,7 +157,7 @@ func runServer(args []string) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Write(uiHTML)
 	})
-	log.Printf("Munin lauscht auf http://%s  (Daten: %s)", *addr, abs)
+	log.Printf("Saga lauscht auf http://%s  (Daten: %s)", *addr, abs)
 	log.Fatal(http.ListenAndServe(*addr, mux))
 }
 
@@ -275,13 +275,13 @@ func (s *Server) onPush(repo, ref, old, sha string) {
 	}
 	var cfg pipelineCfg
 	note := ""
-	raw, err := exec.Command("git", "-C", dir, "show", sha+":.munin.yml").Output()
+	raw, err := exec.Command("git", "-C", dir, "show", sha+":.saga.yml").Output()
 	if err != nil {
-		note = "keine .munin.yml im Commit"
+		note = "keine .saga.yml im Commit"
 	} else if e := yaml.Unmarshal(raw, &cfg); e != nil {
-		note = ".munin.yml nicht lesbar: " + e.Error()
+		note = ".saga.yml nicht lesbar: " + e.Error()
 	} else if len(cfg.Jobs) == 0 {
-		note = ".munin.yml ohne Jobs"
+		note = ".saga.yml ohne Jobs"
 	}
 	branch := strings.TrimPrefix(ref, "refs/heads/")
 	now := time.Now()

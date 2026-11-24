@@ -174,7 +174,7 @@ func (r *runner) execute(ctx context.Context, j *Job, dir string, out *logBuf) i
 	// Nur genau diesen Commit holen, ohne Historie.
 	repoURL := fmt.Sprintf("%s/git/%s.git", r.server, j.Repo)
 	for _, a := range [][]string{
-		{"init", "-q", "-b", "munin"},
+		{"init", "-q", "-b", "saga"},
 		{"fetch", "-q", "--depth", "1", repoURL, j.SHA},
 		{"-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"},
 	} {
@@ -189,7 +189,7 @@ func (r *runner) execute(ctx context.Context, j *Job, dir string, out *logBuf) i
 	fmt.Fprintf(out, "▸ %s@%s geholt in %d ms\n", j.Repo, j.SHA[:8], time.Since(t0).Milliseconds())
 
 	script := "set -ex\n" + strings.Join(j.Script, "\n") + "\n"
-	env := []string{"CI=1", "MUNIN_REPO=" + j.Repo, "MUNIN_REF=" + j.Ref, "MUNIN_SHA=" + j.SHA, "MUNIN_JOB=" + j.Name}
+	env := []string{"CI=1", "SAGA_REPO=" + j.Repo, "SAGA_REF=" + j.Ref, "SAGA_SHA=" + j.SHA, "SAGA_JOB=" + j.Name}
 	var c *exec.Cmd
 	if j.Image == "" {
 		c = exec.CommandContext(ctx, "sh", "-c", script)
@@ -198,9 +198,9 @@ func (r *runner) execute(ctx context.Context, j *Job, dir string, out *logBuf) i
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 	} else {
-		cname := "munin-" + j.ID
+		cname := "saga-" + j.ID
 		a := []string{"run", "--rm", "--name", cname, "-v", dir + ":/work", "-w", "/work",
-			"-v", "munin-cache-" + j.Repo + ":/cache"}
+			"-v", "saga-cache-" + j.Repo + ":/cache"}
 		for _, e := range env {
 			a = append(a, "-e", e)
 		}

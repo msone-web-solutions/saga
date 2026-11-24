@@ -1,4 +1,4 @@
-// Munin – schlanker Git-Server mit CI. POC, nur lokal.
+// Saga – schlanker Git-Server mit CI. POC, nur lokal.
 package main
 
 import (
@@ -8,7 +8,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "Aufruf: munin server|runner [Optionen]")
+		fmt.Fprintln(os.Stderr, "Aufruf: saga server|runner [Optionen]")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
