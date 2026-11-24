@@ -2,7 +2,7 @@
 # Saga als launchd-Dienste des angemeldeten Nutzers: Server und Runner starten
 # mit der Anmeldung und werden neu gestartet, wenn sie abstürzen.
 #
-#   ./dienste.sh installieren   Dienste anlegen und starten
+#   ./dienste.sh installieren   Dienste anlegen und starten (legt fehlende Tokens an)
 #   ./dienste.sh neustart       nach einem neuen Build (go build -o saga .)
 #   ./dienste.sh status
 #   ./dienste.sh entfernen      Dienste stoppen und löschen (Daten bleiben)
@@ -12,6 +12,7 @@ ORDNER=$(cd "$(dirname "$0")" && pwd)
 AGENTS="$HOME/Library/LaunchAgents"
 LOGS="$HOME/Library/Logs/saga"
 DOMAIN="gui/$(id -u)"
+KONFIG="$HOME/.config/saga"
 PFAD="$HOME/.docker/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 plist() { # label, argumente...
@@ -57,9 +58,13 @@ case "${1:-status}" in
 installieren)
 	[ -x "$ORDNER/saga" ] || { echo "Erst bauen: go build -o saga ." >&2; exit 1; }
 	mkdir -p "$AGENTS" "$LOGS"
-	# Nur lokal (127.0.0.1) – der POC hat keine Anmeldung.
+	mkdir -p "$KONFIG" && chmod 700 "$KONFIG"
+	# Runner-Token (Rolle runner) und persönliches Token (schreiben) – nur wenn noch keins da ist.
+	[ -s "$KONFIG/runner.token" ] || "$ORDNER/saga" token neu -data "$ORDNER/data" -name runner-mac -rollen runner -datei "$KONFIG/runner.token"
+	[ -s "$KONFIG/token" ] || "$ORDNER/saga" token neu -data "$ORDNER/data" -name marcel -rollen schreiben -datei "$KONFIG/token"
+	# Nur lokal (127.0.0.1), jeder Zugriff braucht ein Token.
 	plist cloud.msone.saga.server server -addr 127.0.0.1:7420 -data "$ORDNER/data"
-	plist cloud.msone.saga.runner runner -server http://127.0.0.1:7420 -name mac -slots 6 -warm 2 -work "$ORDNER/data/runner"
+	plist cloud.msone.saga.runner runner -server http://127.0.0.1:7420 -name mac -slots 6 -warm 2 -work "$ORDNER/data/runner" -token-datei "$KONFIG/runner.token"
 	laden cloud.msone.saga.server
 	laden cloud.msone.saga.runner
 	echo "Saga läuft als Dienst. Logs: $LOGS"

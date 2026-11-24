@@ -1,0 +1,356 @@
+package main
+
+import (
+	"bufio"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Anmeldung: Jeder Zugriff braucht ein Token. Tokens haben Rollen:
+//
+//	lesen      Lese-API, Ereignisstrom, git clone/fetch
+//	schreiben  zusätzlich git push und saga land
+//	runner     Jobs annehmen und Ergebnisse melden
+//
+// Abgelegt wird nur der SHA-256 des Tokens (data/tokens.json). Das Token selbst
+// sieht man genau einmal, beim Anlegen. Git meldet sich per Basic Auth an
+// (Benutzername egal, Passwort = Token), alles andere per Bearer-Header.
+
+var rollen = []string{"lesen", "schreiben", "runner"}
+
+type tokenEintrag struct {
+	Name     string    `json:"name"`
+	Rollen   []string  `json:"rollen"`
+	Hash     string    `json:"hash"`
+	Erstellt time.Time `json:"erstellt"`
+}
+
+type tokenStore struct {
+	path  string
+	mu    sync.Mutex
+	mtime time.Time
+	size  int64
+	byHex map[string]tokenEintrag
+}
+
+func tokenHash(tok string) string {
+	h := sha256.Sum256([]byte(tok))
+	return hex.EncodeToString(h[:])
+}
+
+func readTokens(path string) ([]tokenEintrag, error) {
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var list []tokenEintrag
+	if err := json.Unmarshal(b, &list); err != nil {
+		return nil, fmt.Errorf("%s nicht lesbar: %v", path, err)
+	}
+	return list, nil
+}
+
+// lookup liest die Datei neu, sobald sie sich geändert hat – neue oder
+// entzogene Tokens gelten sofort, ohne Neustart.
+func (t *tokenStore) lookup(tok string) (tokenEintrag, bool) {
+	if !strings.HasPrefix(tok, "saga_") || len(tok) > 200 {
+		return tokenEintrag{}, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if fi, err := os.Stat(t.path); err != nil {
+		t.byHex = nil
+	} else if !fi.ModTime().Equal(t.mtime) || fi.Size() != t.size || t.byHex == nil {
+		list, err := readTokens(t.path)
+		if err != nil {
+			// Kaputte Datei: niemand kommt rein, statt dass alte Rechte weiter gelten.
+			t.byHex = map[string]tokenEintrag{}
+		} else {
+			t.byHex = map[string]tokenEintrag{}
+			for _, e := range list {
+				t.byHex[e.Hash] = e
+			}
+		}
+		t.mtime, t.size = fi.ModTime(), fi.Size()
+	}
+	want := tokenHash(tok)
+	for h, e := range t.byHex {
+		if subtle.ConstantTimeCompare([]byte(h), []byte(want)) == 1 {
+			return e, true
+		}
+	}
+	return tokenEintrag{}, false
+}
+
+func (e tokenEintrag) darf(rolle string) bool {
+	if slices.Contains(e.Rollen, rolle) {
+		return true
+	}
+	return rolle == "lesen" && slices.Contains(e.Rollen, "schreiben")
+}
+
+// ---------- Middleware ----------
+
+// erlaubterHost wehrt DNS-Rebinding ab: Eine fremde Webseite, deren Name auf
+// 127.0.0.1 zeigt, schickt ihren eigenen Host-Namen mit und wird abgewiesen.
+func (s *Server) erlaubterHost(host string) bool {
+	h, _, err := net.SplitHostPort(host)
+	if err != nil {
+		h = host
+	}
+	h = strings.ToLower(strings.Trim(h, "[]"))
+	if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+		return true
+	}
+	return slices.Contains(s.hosts, h)
+}
+
+func tokenAus(r *http.Request) string {
+	if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer ") {
+		return strings.TrimSpace(strings.TrimPrefix(a, "Bearer "))
+	}
+	if _, pw, ok := r.BasicAuth(); ok {
+		return pw
+	}
+	return ""
+}
+
+// rolleFuer legt fest, welche Rolle eine Anfrage braucht.
+func rolleFuer(r *http.Request) string {
+	p := r.URL.Path
+	switch {
+	case strings.HasPrefix(p, "/runner/"):
+		return "runner"
+	case strings.HasPrefix(p, "/git/"):
+		if strings.HasSuffix(p, "/git-receive-pack") || r.URL.Query().Get("service") == "git-receive-pack" {
+			return "schreiben"
+		}
+		return "lesen"
+	case r.Method != http.MethodGet && r.Method != http.MethodHead:
+		return "schreiben"
+	default:
+		return "lesen"
+	}
+}
+
+type ctxKey struct{}
+
+func (s *Server) anmeldung(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.erlaubterHost(r.Host) {
+			http.Error(w, "unbekannter Host", http.StatusMisdirectedRequest)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		tok := tokenAus(r)
+		e, ok := s.tokens.lookup(tok)
+		if !ok {
+			// Basic-Aufforderung: git fragt dann nach Zugangsdaten, der Browser zeigt einen Anmeldedialog.
+			w.Header().Set("WWW-Authenticate", `Basic realm="Saga", charset="UTF-8"`)
+			http.Error(w, "Anmeldung nötig: Token als Passwort (git) oder als Bearer-Header", http.StatusUnauthorized)
+			return
+		}
+		if rolle := rolleFuer(r); !e.darf(rolle) {
+			http.Error(w, fmt.Sprintf("Token %q fehlt die Rolle %q", e.Name, rolle), http.StatusForbidden)
+			return
+		}
+		r.Header.Del("Authorization") // nicht an git-http-backend weiterreichen
+		r.Header.Set("X-Saga-Token", e.Name)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// wer liefert den Namen des angemeldeten Tokens (für Ereignisse und Landungen).
+func wer(r *http.Request) string {
+	return r.Header.Get("X-Saga-Token")
+}
+
+// ---------- Befehl: saga token ----------
+
+func neuesToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return "saga_" + base64.RawURLEncoding.EncodeToString(b)
+}
+
+func writeTokens(path string, list []tokenEintrag) error {
+	sort.Slice(list, func(a, b int) bool { return list[a].Name < list[b].Name })
+	b, _ := json.MarshalIndent(list, "", "  ")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func runToken(args []string) {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "Aufruf: saga token neu|liste|entziehen [-data ordner] …")
+		os.Exit(2)
+	}
+	fs := flag.NewFlagSet("token "+args[0], flag.ExitOnError)
+	data := fs.String("data", "data", "Datenordner des Servers")
+	name := fs.String("name", "", "Name des Tokens (z. B. marcel, brokkr, runner-mac)")
+	rolleArg := fs.String("rollen", "schreiben", "Rollen, kommagetrennt: lesen, schreiben, runner")
+	datei := fs.String("datei", "", "Token in diese Datei schreiben (0600) statt auszugeben")
+	fs.Parse(args[1:])
+	path := filepath.Join(*data, "tokens.json")
+	list, err := readTokens(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	switch args[0] {
+	case "neu":
+		if !repoName.MatchString(*name) {
+			fmt.Fprintln(os.Stderr, "-name fehlt oder ist ungültig")
+			os.Exit(2)
+		}
+		var rs []string
+		for _, r := range strings.Split(*rolleArg, ",") {
+			r = strings.TrimSpace(r)
+			if !slices.Contains(rollen, r) {
+				fmt.Fprintf(os.Stderr, "unbekannte Rolle %q (erlaubt: %s)\n", r, strings.Join(rollen, ", "))
+				os.Exit(2)
+			}
+			rs = append(rs, r)
+		}
+		// Gleicher Name: altes Token wird ersetzt (Rotation).
+		list = slices.DeleteFunc(list, func(e tokenEintrag) bool { return e.Name == *name })
+		tok := neuesToken()
+		list = append(list, tokenEintrag{Name: *name, Rollen: rs, Hash: tokenHash(tok), Erstellt: time.Now().UTC()})
+		if err := writeTokens(path, list); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if *datei != "" {
+			if err := os.MkdirAll(filepath.Dir(*datei), 0o700); err == nil {
+				err = os.WriteFile(*datei, []byte(tok+"\n"), 0o600)
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			fmt.Printf("Token %q (%s) angelegt und in %s abgelegt\n", *name, strings.Join(rs, ", "), *datei)
+		} else {
+			fmt.Println(tok)
+			fmt.Fprintf(os.Stderr, "Token %q (%s) angelegt – wird nur jetzt angezeigt\n", *name, strings.Join(rs, ", "))
+		}
+	case "liste":
+		for _, e := range list {
+			fmt.Printf("%-20s %-28s angelegt %s\n", e.Name, strings.Join(e.Rollen, ", "), e.Erstellt.Local().Format("02.01.2006 15:04"))
+		}
+	case "entziehen":
+		n := len(list)
+		list = slices.DeleteFunc(list, func(e tokenEintrag) bool { return e.Name == *name })
+		if len(list) == n {
+			fmt.Fprintf(os.Stderr, "kein Token %q\n", *name)
+			os.Exit(1)
+		}
+		if err := writeTokens(path, list); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Printf("Token %q entzogen – gilt ab sofort nicht mehr\n", *name)
+	default:
+		fmt.Fprintln(os.Stderr, "unbekannt:", args[0])
+		os.Exit(2)
+	}
+}
+
+// ---------- Token auf Client-Seite ----------
+
+// clientToken: SAGA_TOKEN, sonst ~/.config/saga/token.
+func clientToken() string {
+	if t := strings.TrimSpace(os.Getenv("SAGA_TOKEN")); t != "" {
+		return t
+	}
+	home, _ := os.UserHomeDir()
+	b, err := os.ReadFile(filepath.Join(home, ".config", "saga", "token"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func readTokenFile(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// runCredential ist ein git-Credential-Helper:
+//
+//	git config credential.http://127.0.0.1:7420.helper '!/pfad/saga credential'
+//
+// Er liefert das Token nur für lokale Saga-Adressen und speichert nichts.
+func runCredential(args []string) {
+	if len(args) == 0 || args[0] != "get" {
+		return // store/erase: nichts zu tun
+	}
+	host := ""
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		if v, ok := strings.CutPrefix(sc.Text(), "host="); ok {
+			host = v
+		}
+	}
+	h, _, err := net.SplitHostPort(host)
+	if err != nil {
+		h = host
+	}
+	if h != "127.0.0.1" && h != "localhost" && h != "[::1]" && h != "::1" {
+		return
+	}
+	if tok := clientToken(); tok != "" {
+		fmt.Printf("username=saga\npassword=%s\n", tok)
+	}
+}
+
+// authGet stellt eine GET-Anfrage mit Token.
+func authGet(url, tok string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	return http.DefaultClient.Do(req)
+}
+
+// gitAuthEnv gibt git das Token als Header mit, ohne dass es in der
+// Befehlszeile (ps) oder einer Konfigurationsdatei steht.
+func gitAuthEnv(tok string) []string {
+	if tok == "" {
+		return nil
+	}
+	return []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Bearer " + tok}
+}

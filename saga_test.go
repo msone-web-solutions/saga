@@ -15,11 +15,43 @@ import (
 	"time"
 )
 
+// testToken hat alle Rollen; der Standard-HTTP-Client der Tests schickt es mit.
+var testToken = neuesToken()
+
+var ohneToken = &http.Client{Transport: http.DefaultTransport}
+
+type mitToken struct{ base http.RoundTripper }
+
+func (m mitToken) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Header.Get("Authorization") == "" {
+		r = r.Clone(r.Context())
+		r.Header.Set("Authorization", "Bearer "+testToken)
+	}
+	return m.base.RoundTrip(r)
+}
+
+func TestMain(m *testing.M) {
+	http.DefaultClient = &http.Client{Transport: mitToken{http.DefaultTransport}}
+	os.Exit(m.Run())
+}
+
+func newTestServer(t *testing.T, data string) (*Server, error) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(data, "tokens.json")); err != nil {
+		if err := writeTokens(filepath.Join(data, "tokens.json"), []tokenEintrag{
+			{Name: "test", Rollen: []string{"lesen", "schreiben", "runner"}, Hash: tokenHash(testToken)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return newServer(data)
+}
+
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	c := exec.Command("git", args...)
 	c.Dir = dir
-	c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.invalid",
+	c.Env = append(append(os.Environ(), gitAuthEnv(testToken)...), "GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.invalid",
 		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.invalid")
 	out, err := c.CombinedOutput()
 	if err != nil {
@@ -69,7 +101,7 @@ type stateView struct {
 // Ein Push legt das Repo an, erzeugt einen Lauf mit den Jobs aus .saga.yml,
 // und die Lese-API zeigt Commit, Lauf und Diff.
 func TestPushErzeugtLaufUndCommitAnsicht(t *testing.T) {
-	s, err := newServer(t.TempDir())
+	s, err := newTestServer(t, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,8 +110,8 @@ func TestPushErzeugtLaufUndCommitAnsicht(t *testing.T) {
 
 	work := t.TempDir()
 	git(t, work, "init", "-q", "-b", "main")
-	sha := commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    run:\n      - echo ok\n  lint:\n    run:\n      - echo lint\n", "Erster Stand")
-	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	sha := commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    image: alpine:3.20\n    run:\n      - echo ok\n  lint:\n    image: alpine:3.20\n    run:\n      - echo lint\n", "Erster Stand")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
 
 	var st stateView
 	getJSON(t, ts.URL+"/api/state", &st)
@@ -103,7 +135,7 @@ func TestPushErzeugtLaufUndCommitAnsicht(t *testing.T) {
 			Status string `json:"status"`
 		} `json:"pipeline"`
 	}
-	getJSON(t, ts.URL+"/api/repos/probe/commits?ref=main", &commits)
+	getJSON(t, ts.URL+"/api/repos/probe/commits?ref=work", &commits)
 	if len(commits) != 1 || commits[0].Subject != "Erster Stand" || commits[0].Pipeline == nil {
 		t.Fatalf("Commit-Liste falsch: %+v", commits)
 	}
@@ -121,7 +153,7 @@ func TestPushErzeugtLaufUndCommitAnsicht(t *testing.T) {
 
 // Ein neuer Commit auf demselben Branch überholt den noch laufenden Lauf.
 func TestNeuerPushUeberholtAltenLauf(t *testing.T) {
-	s, err := newServer(t.TempDir())
+	s, err := newTestServer(t, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,10 +162,10 @@ func TestNeuerPushUeberholtAltenLauf(t *testing.T) {
 
 	work := t.TempDir()
 	git(t, work, "init", "-q", "-b", "main")
-	commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    run:\n      - echo ok\n", "Eins")
-	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    image: alpine:3.20\n    run:\n      - echo ok\n", "Eins")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
 	commitFile(t, work, "a.txt", "a\n", "Zwei")
-	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
 
 	var st stateView
 	getJSON(t, ts.URL+"/api/state", &st)
@@ -151,7 +183,7 @@ func TestNeuerPushUeberholtAltenLauf(t *testing.T) {
 
 // Ohne .saga.yml gibt es keinen Job, der Push bleibt aber sichtbar.
 func TestPushOhneKonfigurationWirdUebersprungen(t *testing.T) {
-	s, err := newServer(t.TempDir())
+	s, err := newTestServer(t, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +193,7 @@ func TestPushOhneKonfigurationWirdUebersprungen(t *testing.T) {
 	work := t.TempDir()
 	git(t, work, "init", "-q", "-b", "main")
 	commitFile(t, work, "a.txt", "a\n", "Ohne Pipeline")
-	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
 
 	var st stateView
 	getJSON(t, ts.URL+"/api/state", &st)
@@ -171,7 +203,7 @@ func TestPushOhneKonfigurationWirdUebersprungen(t *testing.T) {
 }
 
 func TestUngueltigeNamenWerdenAbgelehnt(t *testing.T) {
-	s, err := newServer(t.TempDir())
+	s, err := newTestServer(t, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +223,7 @@ func TestUngueltigeNamenWerdenAbgelehnt(t *testing.T) {
 
 // Pushes über 1 MB schickt git in Häppchen (chunked) – das muss ankommen.
 func TestGrosserPushKommtAn(t *testing.T) {
-	s, err := newServer(t.TempDir())
+	s, err := newTestServer(t, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +285,7 @@ func fakeRunner(t *testing.T, base string, exit int) (stop func()) {
 
 // wait blockiert bis zum Ergebnis und liefert bei Rot das Log-Ende mit.
 func TestWaitLiefertErgebnisUndLogEnde(t *testing.T) {
-	s, err := newServer(t.TempDir())
+	s, err := newTestServer(t, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,8 +294,8 @@ func TestWaitLiefertErgebnisUndLogEnde(t *testing.T) {
 
 	work := t.TempDir()
 	git(t, work, "init", "-q", "-b", "main")
-	sha := commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    run:\n      - false\n", "Rot")
-	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	sha := commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    image: alpine:3.20\n    run:\n      - false\n", "Rot")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
 
 	done := make(chan waitResult, 1)
 	go func() {
@@ -298,7 +330,7 @@ func TestWaitLiefertErgebnisUndLogEnde(t *testing.T) {
 }
 
 func TestWaitMeldetUeberholtenLauf(t *testing.T) {
-	s, err := newServer(t.TempDir())
+	s, err := newTestServer(t, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,8 +339,8 @@ func TestWaitMeldetUeberholtenLauf(t *testing.T) {
 
 	work := t.TempDir()
 	git(t, work, "init", "-q", "-b", "main")
-	sha := commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    run:\n      - echo ok\n", "Eins")
-	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	sha := commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    image: alpine:3.20\n    run:\n      - echo ok\n", "Eins")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
 	done := make(chan waitResult, 1)
 	go func() {
 		var res waitResult
@@ -317,7 +349,7 @@ func TestWaitMeldetUeberholtenLauf(t *testing.T) {
 	}()
 	time.Sleep(200 * time.Millisecond)
 	sha2 := commitFile(t, work, "a.txt", "a\n", "Zwei")
-	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
 	select {
 	case res := <-done:
 		if res.Pipeline.Status != "superseded" {
@@ -350,7 +382,7 @@ func TestFehlerzeilenAusDemLog(t *testing.T) {
 // Meldet ein abgebrochener früherer Versuch sein Ende erst, nachdem der Job
 // neu vergeben wurde, darf das weder das Ergebnis noch die Platzzählung ändern.
 func TestNachzueglerEinesAltenVersuchsWirdIgnoriert(t *testing.T) {
-	s, err := newServer(t.TempDir())
+	s, err := newTestServer(t, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,8 +390,8 @@ func TestNachzueglerEinesAltenVersuchsWirdIgnoriert(t *testing.T) {
 	defer ts.Close()
 	work := t.TempDir()
 	git(t, work, "init", "-q", "-b", "main")
-	commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    run:\n      - echo ok\n", "Eins")
-	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    image: alpine:3.20\n    run:\n      - echo ok\n", "Eins")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
 
 	connect := func() (*http.Response, *Job) {
 		resp, err := http.Get(ts.URL + "/runner/connect?name=r&slots=1")
@@ -419,19 +451,19 @@ func TestNachzueglerEinesAltenVersuchsWirdIgnoriert(t *testing.T) {
 // Branch-Stände nach, statt Commits ungeprüft zu lassen.
 func TestNeustartHoltFehlendeLaeufeNach(t *testing.T) {
 	data := t.TempDir()
-	s, err := newServer(data)
+	s, err := newTestServer(t, data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(s.handler())
 	work := t.TempDir()
 	git(t, work, "init", "-q", "-b", "main")
-	sha := commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    run:\n      - echo ok\n", "Eins")
-	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	sha := commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    image: alpine:3.20\n    run:\n      - echo ok\n", "Eins")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
 	ts.Close()
 	os.WriteFile(filepath.Join(data, "state.json"), []byte(`{"kaputt`), 0o644)
 
-	s2, err := newServer(data)
+	s2, err := newTestServer(t, data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,7 +482,7 @@ func TestNeustartHoltFehlendeLaeufeNach(t *testing.T) {
 // Viele gleichzeitige erste Pushes in ein neues Repo: keiner darf ein halb
 // eingerichtetes Repo erwischen.
 func TestGleichzeitigeErstePushes(t *testing.T) {
-	s, err := newServer(t.TempDir())
+	s, err := newTestServer(t, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,6 +501,7 @@ func TestGleichzeitigeErstePushes(t *testing.T) {
 		go func() {
 			c := exec.Command("git", "push", "-q", ts.URL+"/git/neu.git", "b"+strconv.Itoa(i))
 			c.Dir = dirs[i]
+			c.Env = append(os.Environ(), gitAuthEnv(testToken)...)
 			out, err := c.CombinedOutput()
 			if err != nil {
 				err = fmt.Errorf("%v: %s", err, out)
@@ -484,7 +517,7 @@ func TestGleichzeitigeErstePushes(t *testing.T) {
 }
 
 func TestKennzahlenZaehlenLaeufe(t *testing.T) {
-	s, err := newServer(t.TempDir())
+	s, err := newTestServer(t, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,10 +525,10 @@ func TestKennzahlenZaehlenLaeufe(t *testing.T) {
 	defer ts.Close()
 	work := t.TempDir()
 	git(t, work, "init", "-q", "-b", "main")
-	commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    run:\n      - echo ok\n", "Eins")
-	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    image: alpine:3.20\n    run:\n      - echo ok\n", "Eins")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
 	commitFile(t, work, "a.txt", "a\n", "Zwei")
-	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
 	defer fakeRunner(t, ts.URL, 0)()
 	var res waitResult
 	getJSON(t, ts.URL+"/api/repos/probe/commits/"+git(t, work, "rev-parse", "HEAD")+"/wait?timeout=20", &res)

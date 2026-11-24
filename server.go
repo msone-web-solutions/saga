@@ -125,16 +125,20 @@ type Server struct {
 	dirty     chan struct{}
 	changed   chan struct{} // wird bei jeder Zustandsänderung geschlossen und ersetzt
 
-	corsOrigins []string
+	tokens      *tokenStore
+	hosts       []string // zusätzliche erlaubte Host-Namen (außer 127.0.0.1, localhost, ::1)
+	landings    map[string]*Landing
+	landOrder   []string
+	landWorkers map[string]bool
 }
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 func runServer(args []string) {
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
-	addr := fs.String("addr", "127.0.0.1:7420", "Adresse (POC: nur lokal, ohne Anmeldung)")
+	addr := fs.String("addr", "127.0.0.1:7420", "Adresse (POC: nur lokal)")
 	data := fs.String("data", "data", "Datenordner")
-	cors := fs.String("cors", "http://saga.test,https://saga.test", "Ursprünge, die Lese-API und Ereignisstrom im Browser abrufen dürfen (kommagetrennt)")
+	hosts := fs.String("hosts", "", "weitere erlaubte Host-Namen, kommagetrennt (Schutz gegen DNS-Rebinding)")
 	fs.Parse(args)
 
 	abs, _ := filepath.Abs(*data)
@@ -142,10 +146,13 @@ func runServer(args []string) {
 	if err != nil {
 		log.Fatal(err)
 	}
-	for _, o := range strings.Split(*cors, ",") {
-		if o = strings.TrimSpace(o); o != "" {
-			s.corsOrigins = append(s.corsOrigins, o)
+	for _, h := range strings.Split(*hosts, ",") {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+			s.hosts = append(s.hosts, h)
 		}
+	}
+	if list, _ := readTokens(s.tokens.path); len(list) == 0 {
+		log.Printf("WARNUNG: noch kein Token – niemand kommt rein. Anlegen: saga token neu -data %s -name <name>", abs)
 	}
 	log.Printf("Saga lauscht auf http://%s  (Daten: %s)", *addr, abs)
 	log.Fatal(http.ListenAndServe(*addr, s.handler()))
@@ -172,6 +179,10 @@ func newServer(abs string) (*Server, error) {
 		repoLocks: map[string]*sync.Mutex{},
 		dirty:     make(chan struct{}, 1),
 		changed:   make(chan struct{}),
+
+		tokens:      &tokenStore{path: filepath.Join(abs, "tokens.json")},
+		landings:    map[string]*Landing{},
+		landWorkers: map[string]bool{},
 	}
 	s.evFile, _ = os.OpenFile(filepath.Join(abs, "events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if old, _ := filepath.Glob(filepath.Join(abs, "push-*")); len(old) > 0 {
@@ -180,7 +191,22 @@ func newServer(abs string) (*Server, error) {
 		}
 	}
 	s.load()
+	// Alle Repos bekommen den aktuellen Schutz-Hook, auch solche von vor dem Schutz.
+	if entries, err := os.ReadDir(filepath.Join(abs, "repos")); err == nil {
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".git") && e.IsDir() {
+				s.installHook(filepath.Join(abs, "repos", e.Name()))
+			}
+		}
+	}
 	s.reconcile()
+	s.mu.Lock()
+	for _, id := range s.landOrder {
+		if l := s.landings[id]; l.offen() {
+			s.kickLanding(l.Repo)
+		}
+	}
+	s.mu.Unlock()
 	go s.saver()
 	return s, nil
 }
@@ -191,6 +217,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/repos/{repo}/commits", s.apiCommits)
 	mux.HandleFunc("GET /api/repos/{repo}/commits/{sha}", s.apiCommit)
 	mux.HandleFunc("GET /api/repos/{repo}/commits/{sha}/wait", s.apiWait)
+	mux.HandleFunc("POST /api/repos/{repo}/land", s.apiLand)
+	mux.HandleFunc("GET /api/landings", s.apiLandings)
+	mux.HandleFunc("GET /api/landings/{id}/wait", s.apiLandWait)
 	mux.HandleFunc("/git/", s.gitHandler)
 	mux.HandleFunc("GET /runner/connect", s.runnerConnect)
 	mux.HandleFunc("POST /runner/jobs/{id}/started", s.runnerStarted)
@@ -206,24 +235,7 @@ func (s *Server) handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Write(uiHTML)
 	})
-	return s.cors(mux)
-}
-
-// cors erlaubt einer getrennten Oberfläche, die Lese-API und den Ereignisstrom
-// direkt aus dem Browser zu lesen. Nur GET auf /api/, nur für bekannte Ursprünge.
-func (s *Server) cors(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if o := r.Header.Get("Origin"); o != "" && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/") {
-			for _, allowed := range s.corsOrigins {
-				if o == allowed {
-					w.Header().Set("Access-Control-Allow-Origin", o)
-					w.Header().Add("Vary", "Origin")
-					break
-				}
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
+	return s.anmeldung(mux)
 }
 
 func (s *Server) apiJob(w http.ResponseWriter, r *http.Request) {
@@ -285,6 +297,9 @@ func (s *Server) ensureRepo(name string) error {
 		{"gc.reflogExpireUnreachable", "never"},
 	} {
 		exec.Command("git", "-C", dir, "config", kv[0], kv[1]).Run()
+	}
+	if err := s.installHook(dir); err != nil {
+		return err
 	}
 	if err := os.Rename(dir, final); err != nil {
 		return err
@@ -378,16 +393,6 @@ func (s *Server) onPush(repo, ref, old, sha string) {
 	if len(parts) == 2 {
 		author, msg = parts[0], parts[1]
 	}
-	var cfg pipelineCfg
-	note := ""
-	raw, err := exec.Command("git", "-C", dir, "show", sha+":.saga.yml").Output()
-	if err != nil {
-		note = "keine .saga.yml im Commit"
-	} else if e := yaml.Unmarshal(raw, &cfg); e != nil {
-		note = ".saga.yml nicht lesbar: " + e.Error()
-	} else if len(cfg.Jobs) == 0 {
-		note = ".saga.yml ohne Jobs"
-	}
 	branch := strings.TrimPrefix(ref, "refs/heads/")
 	now := time.Now()
 	if old == "" {
@@ -412,7 +417,36 @@ func (s *Server) onPush(repo, ref, old, sha string) {
 			s.publish("pipeline", repo, fmt.Sprintf("Lauf %s überholt von %s – abgebrochen", p.ID, sha[:8]))
 		}
 	}
+	s.startRun(repo, branch, sha)
+}
 
+// hostJobsErlaubt: Jobs ohne image laufen als Nutzer direkt auf dem Rechner.
+// Das darf nur, wer ausdrücklich freigegeben ist (git config saga.hostjobs true
+// im Repo auf dem Server – nur mit Zugriff auf den Datenordner zu setzen).
+func (s *Server) hostJobsErlaubt(repo string) bool {
+	return strings.TrimSpace(gitOutIn(s.repoDir(repo), "config", "--bool", "saga.hostjobs")) == "true"
+}
+
+// startRun legt einen Lauf für einen Stand an und reiht seine Jobs ein (unter s.mu).
+func (s *Server) startRun(repo, branch, sha string) *Pipeline {
+	dir := s.repoDir(repo)
+	out, _ := exec.Command("git", "-C", dir, "log", "-1", "--format=%an%x00%s", sha).Output()
+	parts := strings.SplitN(strings.TrimSpace(string(out)), "\x00", 2)
+	author, msg := "", ""
+	if len(parts) == 2 {
+		author, msg = parts[0], parts[1]
+	}
+	var cfg pipelineCfg
+	note := ""
+	raw, err := exec.Command("git", "-C", dir, "show", sha+":.saga.yml").Output()
+	if err != nil {
+		note = "keine .saga.yml im Commit"
+	} else if e := yaml.Unmarshal(raw, &cfg); e != nil {
+		note = ".saga.yml nicht lesbar: " + e.Error()
+	} else if len(cfg.Jobs) == 0 {
+		note = ".saga.yml ohne Jobs"
+	}
+	now := time.Now()
 	p := &Pipeline{ID: s.newID("p"), Repo: repo, Ref: branch, SHA: sha, Message: msg, Author: author,
 		Status: "running", Note: note, Created: now, JobIDs: []string{}}
 	s.pipelines[p.ID] = p
@@ -421,6 +455,7 @@ func (s *Server) onPush(repo, ref, old, sha string) {
 		p.Status = "skipped"
 		p.Finished = &now
 	} else {
+		hostOK := s.hostJobsErlaubt(repo)
 		names := make([]string, 0, len(cfg.Jobs))
 		for n := range cfg.Jobs {
 			names = append(names, n)
@@ -434,11 +469,18 @@ func (s *Server) onPush(repo, ref, old, sha string) {
 			s.jobs[j.ID] = j
 			s.jobOrder = append(s.jobOrder, j.ID)
 			p.JobIDs = append(p.JobIDs, j.ID)
+			if c.Image == "" && !hostOK {
+				j.Status, j.ExitCode, j.Finished = "failed", 126, &now
+				s.appendLog(j.ID, []byte("■ Abgelehnt: Jobs ohne image laufen direkt auf dem Rechner und sind für "+repo+
+					" nicht freigegeben.\n  Lösung: image angeben (empfohlen) oder auf dem Server freigeben:\n  git -C <data>/repos/"+repo+".git config saga.hostjobs true\n"))
+			}
 		}
 		s.publish("pipeline", repo, fmt.Sprintf("Lauf %s gestartet: %s", p.ID, strings.Join(names, ", ")))
+		s.updatePipeline(p)
 	}
 	s.dispatch()
 	s.markDirty()
+	return p
 }
 
 // ---------- Planer (alle Aufrufe unter s.mu) ----------
@@ -866,6 +908,8 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 // ---------- Speichern ----------
 
 type savedState struct {
+	Landings  map[string]*Landing  `json:"landings"`
+	LandOrder []string             `json:"land_order"`
 	Seq       int                  `json:"seq"`
 	NextID    int                  `json:"next_id"`
 	Order     []string             `json:"order"`
@@ -888,7 +932,7 @@ func (s *Server) saver() {
 	for range s.dirty {
 		time.Sleep(300 * time.Millisecond)
 		s.mu.Lock()
-		b, _ := json.Marshal(savedState{s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs})
+		b, _ := json.Marshal(savedState{s.landings, s.landOrder, s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs})
 		s.mu.Unlock()
 		tmp := filepath.Join(s.dataDir, "state.json.tmp")
 		if writeSynced(tmp, b) == nil {
@@ -926,6 +970,9 @@ func (s *Server) load() {
 		return
 	}
 	s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs = st.Seq, st.NextID, st.Order, st.JobOrder, st.Pipelines, st.Jobs
+	if st.Landings != nil {
+		s.landings, s.landOrder = st.Landings, st.LandOrder
+	}
 	// Läufe, die beim Beenden liefen, kommen zurück in die Warteschlange.
 	for _, j := range s.jobs {
 		if j.Status == "running" {

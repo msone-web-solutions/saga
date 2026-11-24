@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,7 +56,7 @@ func (l *lastRun) rec(kind string, kv map[string]any) {
 func gitIn(dir string, args ...string) (string, error) {
 	c := exec.Command("git", args...)
 	c.Dir = dir
-	c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=agent", "GIT_AUTHOR_EMAIL=agent@example.invalid",
+	c.Env = append(append(os.Environ(), gitAuthEnv(clientToken())...), "GIT_AUTHOR_NAME=agent", "GIT_AUTHOR_EMAIL=agent@example.invalid",
 		"GIT_COMMITTER_NAME=agent", "GIT_COMMITTER_EMAIL=agent@example.invalid", "GIT_TERMINAL_PROMPT=0")
 	out, err := c.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
@@ -184,7 +183,7 @@ func (l *lastRun) agent(n int, repo string, nBranches int) {
 
 func (l *lastRun) get(path string) (float64, []byte, error) {
 	t0 := time.Now()
-	resp, err := http.Get(l.server + path)
+	resp, err := authGet(l.server+path, clientToken())
 	if err != nil {
 		return 0, nil, err
 	}

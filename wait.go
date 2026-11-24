@@ -220,7 +220,7 @@ func runWait(args []string) {
 		os.Exit(4)
 	}
 	u := fmt.Sprintf("%s/api/repos/%s/commits/%s/wait?timeout=%d&lines=%d", *server, *repo, sha, *timeout, *lines)
-	resp, err := http.Get(u)
+	resp, err := authGet(u, clientToken())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "saga wait: Server nicht erreichbar:", err)
 		os.Exit(4)

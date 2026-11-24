@@ -25,6 +25,7 @@ type runner struct {
 	name      string
 	work      string
 	slots     int
+	token     string
 	mu        sync.Mutex
 	cancels   map[string]context.CancelFunc
 	pool      *pool
@@ -39,7 +40,17 @@ func runRunner(args []string) {
 	slots := fs.Int("slots", max(2, runtime.NumCPU()/2), "parallele Jobs")
 	work := fs.String("work", "data/runner", "Arbeitsordner")
 	warm := fs.Int("warm", 2, "vorgehaltene warme Sandboxes je Repo und Image (0 = aus)")
+	tokenDatei := fs.String("token-datei", "", "Datei mit dem Runner-Token (Rolle runner); sonst SAGA_TOKEN")
 	fs.Parse(args)
+	tok := strings.TrimSpace(os.Getenv("SAGA_TOKEN"))
+	if *tokenDatei != "" {
+		tok = readTokenFile(*tokenDatei)
+	}
+	// Jobs ohne Container erben die Umgebung des Runners – das Token gehört nicht hinein.
+	os.Unsetenv("SAGA_TOKEN")
+	if tok == "" {
+		log.Fatal("Runner braucht ein Token mit Rolle runner: -token-datei oder SAGA_TOKEN")
+	}
 	prefix := "saga-" + strings.Map(func(c rune) rune {
 		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
 			return c
@@ -60,7 +71,7 @@ func runRunner(args []string) {
 	}
 	os.RemoveAll(abs)
 	os.MkdirAll(abs, 0o755)
-	r := &runner{server: *server, name: *name, work: abs, slots: *slots, cancels: map[string]context.CancelFunc{},
+	r := &runner{server: *server, name: *name, work: abs, slots: *slots, token: tok, cancels: map[string]context.CancelFunc{},
 		pool: newPool(prefix, *warm), prepLocks: map[string]*sync.Mutex{}}
 	for {
 		err := r.connect()
@@ -74,7 +85,7 @@ func runRunner(args []string) {
 // sofort durch, es wird nicht gepollt.
 func (r *runner) connect() error {
 	u := fmt.Sprintf("%s/runner/connect?name=%s&slots=%d", r.server, url.QueryEscape(r.name), r.slots)
-	resp, err := http.Get(u)
+	resp, err := authGet(u, r.token)
 	if err != nil {
 		return err
 	}
@@ -135,7 +146,13 @@ func (l *logBuf) take() []byte {
 }
 
 func (r *runner) post(path string, body []byte) {
-	resp, err := http.Post(r.server+path, "application/octet-stream", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, r.server+path, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Authorization", "Bearer "+r.token)
+	resp, err := http.DefaultClient.Do(req)
 	if err == nil {
 		resp.Body.Close()
 	}
@@ -216,6 +233,7 @@ func (r *runner) execute(ctx context.Context, j *Job, dir string, out *logBuf) i
 	} {
 		c := exec.CommandContext(ctx, "git", a...)
 		c.Dir = dir
+		c.Env = append(os.Environ(), gitAuthEnv(r.token)...)
 		c.Stdout, c.Stderr = out, out
 		if err := c.Run(); err != nil {
 			fmt.Fprintln(out, "Quelle holen fehlgeschlagen:", err)

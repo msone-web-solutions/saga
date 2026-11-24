@@ -108,7 +108,8 @@ func (s *Server) apiMetrics(w http.ResponseWriter, r *http.Request) {
 			}
 			recent = append(recent, run)
 		}
-		if !inWindow {
+		// Ein gelandeter Stand von main ist kein eigener Lauf, er wurde schon als Kandidat getestet.
+		if !inWindow || p.Status == "gelandet" {
 			continue
 		}
 		b := &buckets[min(nBuckets-1, int(p.Created.Sub(first)/step))]
@@ -167,6 +168,20 @@ func (s *Server) apiMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	events = append([]Event(nil), events...)
 	totalP, totalJ := len(s.order), len(s.jobs)
+	landings := []Landing{}
+	gelandet, offen := 0, 0
+	for i := len(s.landOrder) - 1; i >= 0; i-- {
+		l := s.landings[s.landOrder[i]]
+		if len(landings) < 12 {
+			landings = append(landings, *l)
+		}
+		if l.offen() {
+			offen++
+		}
+		if l.Status == "gelandet" && l.Finished != nil && !l.Finished.Before(first) {
+			gelandet++
+		}
+	}
 	s.mu.Unlock()
 
 	sort.Slice(runners, func(a, b int) bool { return runners[a].Name < runners[b].Name })
@@ -178,12 +193,12 @@ func (s *Server) apiMetrics(w http.ResponseWriter, r *http.Request) {
 	runtime.ReadMemStats(&mem)
 	writeJSON(w, map[string]any{
 		"now": now, "window_min": minutes, "bucket_s": int(step.Seconds()),
-		"buckets": buckets, "recent": recent, "heads": heads, "runners": runners, "events": events,
+		"buckets": buckets, "recent": recent, "landings": landings, "heads": heads, "runners": runners, "events": events,
 		"queued": queued, "running": running, "total_pipelines": totalP, "total_jobs": totalJ,
 		"totals": map[string]any{
 			"pushes": totals["pushes"], "success": totals["success"], "failed": totals["failed"],
 			"superseded": totals["superseded"], "skipped": totals["skipped"], "jobs": totals["jobs"],
-			"warm": totals["warm"], "kalt": totals["kalt"],
+			"warm": totals["warm"], "kalt": totals["kalt"], "gelandet": gelandet, "land_offen": offen,
 			"start_p50": pctl(allStarts, .5), "start_p95": pctl(allStarts, .95),
 			"run_p50": pctl(allRuns, .5), "run_p95": pctl(allRuns, .95),
 		},

@@ -1,7 +1,7 @@
 # Saga
 
-Schlanker, Git-kompatibler Server mit eingebauter CI für Agenten-Last. POC, läuft nur lokal
-(127.0.0.1, ohne Anmeldung). Karte #791.
+Schlanker, Git-kompatibler Server mit eingebauter CI und Merge-Queue für Agenten-Last. POC, läuft nur
+lokal (127.0.0.1), jeder Zugriff braucht ein Token. Karten #791, #793, #794.
 
 ## Starten
 
@@ -18,10 +18,36 @@ Images für Container-Jobs liegen unter `images/` (z. B. `saga-php-node:8.5` fü
 
     docker build -t saga-php-node:8.5 images/php-node
 
+## Anmeldung
+
+Tokens mit Rollen `lesen`, `schreiben`, `runner`; abgelegt wird nur der SHA-256 (`data/tokens.json`).
+
+    ./saga token neu -name brokkr -rollen schreiben     # Token wird genau einmal ausgegeben
+    ./saga token neu -name x -datei ~/.config/saga/token # oder direkt in eine Datei (0600)
+    ./saga token liste
+    ./saga token entziehen -name brokkr                 # gilt sofort
+
+Clients nehmen `SAGA_TOKEN` oder `~/.config/saga/token`. Git meldet sich über den Credential-Helper an:
+
+    git config --add credential.http://127.0.0.1:7420.helper ""
+    git config --add credential.http://127.0.0.1:7420.helper '!/pfad/zu/saga credential'
+
+Fremde Host-Namen werden abgewiesen (DNS-Rebinding). Jobs ohne `image` laufen direkt auf dem Rechner und
+brauchen eine Freigabe je Repo: `git -C data/repos/<repo>.git config saga.hostjobs true`.
+
 ## Benutzen
 
     git remote add saga http://127.0.0.1:7420/git/<repo>.git
-    git push saga main                 # Repo entsteht beim ersten Push
+    git push saga main                 # Repo entsteht beim ersten Push, danach ist main geschützt
+
+`main` bekommt nur noch Stände über die Merge-Queue:
+
+    git push saga HEAD:refs/heads/agent/purl && saga land agent/purl
+    # 0 gelandet, 1 rot, 5 Konflikt, 3 Wartezeit um, 4/6 abgelehnt
+
+Saga merged den Branch mit dem aktuellen `main`, testet genau diese Kombination und schiebt `main` nur
+bei Grün weiter (Compare-and-swap; hat sich `main` bewegt, wird neu gemergt). Baut der Branch schon auf
+`main` auf und ist grün, wird ohne zweiten Lauf vorgespult. Je Repo landet ein Branch nach dem anderen.
 
 Auf das Ergebnis warten (für Agenten: pushen, warten, bei Rot nachbessern):
 
@@ -66,4 +92,4 @@ Fundstellen, Summenzeile), das Log-Ende und den Aufruf für das volle Log.
 
 ## Was fehlt
 
-Anmeldung und Tokens, SSH, Branch-Schutz, Merge-Queue, Testauswahl, zweiter Knoten mit synchroner Kopie, Auslagerung auf die Storage Box, SQLite statt state.json.
+SSH, gestaffelte Merge-Queue (mehrere Kandidaten parallel), Netztrennung der Job-Container, Testauswahl, zweiter Knoten mit synchroner Kopie, Auslagerung auf die Storage Box, SQLite statt state.json.
