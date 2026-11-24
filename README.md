@@ -20,7 +20,7 @@ Images für Container-Jobs liegen unter `images/` (z. B. `saga-php-node:8.5` fü
 
 ## Anmeldung
 
-Tokens mit Rollen `lesen`, `schreiben`, `runner`, `host` (Jobs ohne `image` starten), `admin` (Repos löschen); abgelegt wird nur der SHA-256 (`data/tokens.json`).
+Tokens mit Rollen `lesen`, `schreiben`, `runner`, `admin` (Repos löschen); abgelegt wird nur der SHA-256 (`data/tokens.json`).
 
     ./saga token neu -name brokkr -rollen schreiben     # Token wird genau einmal ausgegeben
     ./saga token neu -name x -datei ~/.config/saga/token # oder direkt in eine Datei (0600)
@@ -32,8 +32,7 @@ Clients nehmen `SAGA_TOKEN` oder `~/.config/saga/token`. Git meldet sich über d
     git config --add credential.http://127.0.0.1:7420.helper ""
     git config --add credential.http://127.0.0.1:7420.helper '!/pfad/zu/saga credential'
 
-Fremde Host-Namen werden abgewiesen (DNS-Rebinding). Jobs ohne `image` laufen direkt auf dem Rechner und
-brauchen eine Freigabe je Repo: `git -C data/repos/<repo>.git config saga.hostjobs true`.
+Fremde Host-Namen werden abgewiesen (DNS-Rebinding). Jobs laufen nur in Containern: ein Job ohne `image` wird abgelehnt.
 
 ## Benutzen
 
@@ -45,9 +44,16 @@ brauchen eine Freigabe je Repo: `git -C data/repos/<repo>.git config saga.hostjo
     git push saga HEAD:refs/heads/agent/purl && saga land agent/purl
     # 0 gelandet, 1 rot, 5 Konflikt, 3 Wartezeit um, 4/6 abgelehnt
 
-Saga merged den Branch mit dem aktuellen `main`, testet genau diese Kombination und schiebt `main` nur
-bei Grün weiter (Compare-and-swap; hat sich `main` bewegt, wird neu gemergt). Baut der Branch schon auf
-`main` auf und ist grün, wird ohne zweiten Lauf vorgespult. Je Repo landet ein Branch nach dem anderen.
+Landungen fahren als **Merge-Train**: Jede Landung bekommt einen Kandidaten, der auf dem davor aufbaut
+(`main` + A, `main` + A + B, …), bis zu 8 testen gleichzeitig. Der vorderste landet per Compare-and-swap,
+sobald er grün ist; die dahinter sind dann schon getestet. Fällt einer durch, fliegt nur er raus, und die
+Kandidaten dahinter werden neu gebaut. Gemessen: 8 gleichzeitige Landungen mit 4-s-Tests in 8,8 s statt 31,2 s.
+
+- Getestet wird mit der `.saga.yml` aus `main` – ein Branch kann seine Tests nicht entschärfen, um zu landen.
+- Lande-Jobs gehen vor Branch-Läufen an freie Runner-Plätze.
+- Branches unter `land/` sind reserviert, der Schutz von `main` gilt in jeder Schreibweise.
+- Notfall (eine Pipeline-Änderung, die `main` selbst nicht testen kann): `git -C data/repos/<repo>.git config
+  saga.direkt true`, direkt pushen, sofort wieder `--unset`.
 
 Auf das Ergebnis warten (für Agenten: pushen, warten, bei Rot nachbessern):
 
@@ -93,7 +99,9 @@ Fundstellen, Summenzeile), das Log-Ende und den Aufruf für das volle Log.
   Läufe, Jobs und Logs werden entfernt, das Repo wandert nach `data/papierkorb/`
 - Zeitgrenze je Job, damit ein hängender Job keinen Platz dauerhaft belegt
 - Lastwerkzeug: `saga last -server http://127.0.0.1:7421 -minuten 10 -agenten 5` gegen eine eigene Testinstanz
-- Saga prüft sich selbst: `.saga.yml` mit `go vet`, `go test`, `go build`
+- Server speichert bei SIGTERM; Runner wiederholt Fertig-Meldungen; ein Wächter wertet Jobs ohne Rückmeldung
+  nach Zeitgrenze + 2 min als rot
+- Saga prüft sich selbst im Container `golang:1.27-trixie`: `go vet`, `go test -race`, `go build`
 
 ## Was fehlt
 
