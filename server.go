@@ -118,6 +118,8 @@ type Server struct {
 	logSubs   map[string]map[chan []byte]struct{}
 	repoLocks map[string]*sync.Mutex
 	dirty     chan struct{}
+
+	corsOrigins []string
 }
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -126,12 +128,18 @@ func runServer(args []string) {
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
 	addr := fs.String("addr", "127.0.0.1:7420", "Adresse (POC: nur lokal, ohne Anmeldung)")
 	data := fs.String("data", "data", "Datenordner")
+	cors := fs.String("cors", "http://saga.test,https://saga.test", "Ursprünge, die Lese-API und Ereignisstrom im Browser abrufen dürfen (kommagetrennt)")
 	fs.Parse(args)
 
 	abs, _ := filepath.Abs(*data)
 	s, err := newServer(abs)
 	if err != nil {
 		log.Fatal(err)
+	}
+	for _, o := range strings.Split(*cors, ",") {
+		if o = strings.TrimSpace(o); o != "" {
+			s.corsOrigins = append(s.corsOrigins, o)
+		}
 	}
 	log.Printf("Saga lauscht auf http://%s  (Daten: %s)", *addr, abs)
 	log.Fatal(http.ListenAndServe(*addr, s.handler()))
@@ -177,12 +185,44 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/state", s.apiState)
 	mux.HandleFunc("GET /api/events", s.apiEvents)
 	mux.HandleFunc("GET /api/jobs/{id}/log", s.apiJobLog)
+	mux.HandleFunc("GET /api/jobs/{id}", s.apiJob)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Write(uiHTML)
 	})
-	return mux
+	return s.cors(mux)
+}
+
+// cors erlaubt einer getrennten Oberfläche, die Lese-API und den Ereignisstrom
+// direkt aus dem Browser zu lesen. Nur GET auf /api/, nur für bekannte Ursprünge.
+func (s *Server) cors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if o := r.Header.Get("Origin"); o != "" && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/") {
+			for _, allowed := range s.corsOrigins {
+				if o == allowed {
+					w.Header().Set("Access-Control-Allow-Origin", o)
+					w.Header().Add("Vary", "Origin")
+					break
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) apiJob(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	j := s.jobs[r.PathValue("id")]
+	if j == nil {
+		s.mu.Unlock()
+		http.NotFound(w, r)
+		return
+	}
+	b, _ := json.Marshal(map[string]any{"job": j, "pipeline": s.pipelines[j.PipelineID]})
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(b)
 }
 
 // ---------- Git ----------
