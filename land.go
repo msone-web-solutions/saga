@@ -38,6 +38,7 @@ type Landing struct {
 	Base       string     `json:"base,omitempty"`      // main beim Mergen
 	Candidate  string     `json:"candidate,omitempty"` // getesteter Stand
 	PipelineID string     `json:"pipeline_id,omitempty"`
+	Host       bool       `json:"host,omitempty"` // angemeldet von einem Token mit Rolle host
 	Attempts   int        `json:"attempts"`
 	FastFwd    bool       `json:"fast_forward,omitempty"`
 	Created    time.Time  `json:"created"`
@@ -121,7 +122,7 @@ func (s *Server) apiLand(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	l := &Landing{ID: s.newID("l"), Repo: repo, Branch: body.Branch, SHA: head, Target: landTarget, By: wer(r),
+	l := &Landing{ID: s.newID("l"), Repo: repo, Branch: body.Branch, SHA: head, Target: landTarget, By: wer(r), Host: darfHostJobs(r),
 		Status: "wartet", Created: time.Now()}
 	s.landings[l.ID] = l
 	s.landOrder = append(s.landOrder, l.ID)
@@ -244,9 +245,13 @@ func (s *Server) landWorker(repo string) {
 				case <-changed:
 				case <-time.After(5 * time.Second):
 				}
-			case "success", "skipped":
+			case "success":
 				s.mu.Unlock()
 				s.commitLanding(l, p)
+			case "skipped":
+				// main bekommt nur getestete Stände – ohne Jobs gibt es nichts, was grün sein könnte.
+				s.finishLanding(l, "abgelehnt", "keine Tests ("+p.Note+") – main bekommt nur getestete Stände")
+				s.mu.Unlock()
 			default: // failed, superseded
 				s.finishLanding(l, "rot", fmt.Sprintf("Lauf %s ist %s – main bleibt auf %s", p.ID, p.Status, short8(l.Base)))
 				s.mu.Unlock()
@@ -350,7 +355,7 @@ func (s *Server) prepareLanding(l *Landing) {
 			return
 		}
 	}
-	p := s.startRun(l.Repo, "land/"+l.Branch, cand)
+	p := s.startRun(l.Repo, "land/"+l.Branch, cand, l.Host)
 	l.PipelineID, l.Status = p.ID, "testet"
 	how := "Merge mit " + landTarget + "@" + short8(base)
 	if ff {
@@ -387,11 +392,7 @@ func (s *Server) commitLanding(l *Landing, p *Pipeline) {
 		Created: now, Finished: &now, JobIDs: []string{}}
 	s.pipelines[mp.ID] = mp
 	s.order = append(s.order, mp.ID)
-	note := fmt.Sprintf("main %s → %s", short8(l.Base), short8(l.Candidate))
-	if p.Status == "skipped" {
-		note += " (ohne Tests: keine .saga.yml)"
-	}
-	s.finishLanding(l, "gelandet", note)
+	s.finishLanding(l, "gelandet", fmt.Sprintf("main %s → %s", short8(l.Base), short8(l.Candidate)))
 }
 
 // ---------- Befehl: saga land ----------

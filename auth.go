@@ -26,16 +26,21 @@ import (
 //	lesen      Lese-API, Ereignisstrom, git clone/fetch
 //	schreiben  zusätzlich git push und saga land
 //	runner     Jobs annehmen und Ergebnisse melden, Quellstand per git holen
+//	host       Pushes dieses Tokens dürfen Jobs ohne image starten (nur in
+//	           freigegebenen Repos) – das ist Code-Ausführung auf dem Rechner
+//
+// Optional ist ein Token auf bestimmte Repos beschränkt (Feld repos).
 //
 // Abgelegt wird nur der SHA-256 des Tokens (data/tokens.json). Das Token selbst
 // sieht man genau einmal, beim Anlegen. Git meldet sich per Basic Auth an
 // (Benutzername egal, Passwort = Token), alles andere per Bearer-Header.
 
-var rollen = []string{"lesen", "schreiben", "runner"}
+var rollen = []string{"lesen", "schreiben", "runner", "host"}
 
 type tokenEintrag struct {
 	Name     string    `json:"name"`
 	Rollen   []string  `json:"rollen"`
+	Repos    []string  `json:"repos,omitempty"` // leer = alle Repos
 	Hash     string    `json:"hash"`
 	Erstellt time.Time `json:"erstellt"`
 }
@@ -173,6 +178,13 @@ func (s *Server) anmeldung(next http.Handler) http.Handler {
 			http.Error(w, "Anmeldung nötig: Token als Passwort (git) oder als Bearer-Header", http.StatusUnauthorized)
 			return
 		}
+		if len(e.Repos) > 0 {
+			repo, ok := repoAusPfad(r.URL.Path)
+			if !ok || !slices.Contains(e.Repos, repo) {
+				http.Error(w, fmt.Sprintf("Token %q gilt nur für: %s", e.Name, strings.Join(e.Repos, ", ")), http.StatusForbidden)
+				return
+			}
+		}
 		if rolle := rolleFuer(r); !e.darf(rolle) {
 			if rolle == "git-lesen" {
 				rolle = "lesen"
@@ -182,8 +194,33 @@ func (s *Server) anmeldung(next http.Handler) http.Handler {
 		}
 		r.Header.Del("Authorization") // nicht an git-http-backend weiterreichen
 		r.Header.Set("X-Saga-Token", e.Name)
+		r.Header.Del("X-Saga-Host")
+		if slices.Contains(e.Rollen, "host") {
+			r.Header.Set("X-Saga-Host", "1")
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// repoAusPfad: Repo einer Anfrage, die genau ein Repo betrifft. Alles Übergreifende
+// (Zustand, Kennzahlen, Ereignisse) gilt als kein Repo – für beschränkte Tokens gesperrt.
+func repoAusPfad(p string) (string, bool) {
+	if rest, ok := strings.CutPrefix(p, "/git/"); ok {
+		if i := strings.Index(rest, ".git/"); i > 0 && repoName.MatchString(rest[:i]) {
+			return rest[:i], true
+		}
+		return "", false
+	}
+	if rest, ok := strings.CutPrefix(p, "/api/repos/"); ok {
+		name, _, _ := strings.Cut(rest, "/")
+		return name, repoName.MatchString(name)
+	}
+	return "", false
+}
+
+// darfHostJobs: Die Anfrage kam von einem Token mit Rolle host (von anmeldung gesetzt).
+func darfHostJobs(r *http.Request) bool {
+	return r.Header.Get("X-Saga-Host") == "1"
 }
 
 // wer liefert den Namen des angemeldeten Tokens (für Ereignisse und Landungen).
@@ -222,7 +259,8 @@ func runToken(args []string) {
 	fs := flag.NewFlagSet("token "+args[0], flag.ExitOnError)
 	data := fs.String("data", "data", "Datenordner des Servers")
 	name := fs.String("name", "", "Name des Tokens (z. B. marcel, brokkr, runner-mac)")
-	rolleArg := fs.String("rollen", "schreiben", "Rollen, kommagetrennt: lesen, schreiben, runner")
+	rolleArg := fs.String("rollen", "schreiben", "Rollen, kommagetrennt: lesen, schreiben, runner, host")
+	repoArg := fs.String("repos", "", "nur diese Repos, kommagetrennt (leer = alle)")
 	datei := fs.String("datei", "", "Token in diese Datei schreiben (0600) statt auszugeben")
 	fs.Parse(args[1:])
 	path := filepath.Join(*data, "tokens.json")
@@ -249,7 +287,17 @@ func runToken(args []string) {
 		// Gleicher Name: altes Token wird ersetzt (Rotation).
 		list = slices.DeleteFunc(list, func(e tokenEintrag) bool { return e.Name == *name })
 		tok := neuesToken()
-		list = append(list, tokenEintrag{Name: *name, Rollen: rs, Hash: tokenHash(tok), Erstellt: time.Now().UTC()})
+		var repos []string
+		for _, r := range strings.Split(*repoArg, ",") {
+			if r = strings.TrimSpace(r); r != "" {
+				if !repoName.MatchString(r) {
+					fmt.Fprintf(os.Stderr, "ungültiger Repo-Name %q\n", r)
+					os.Exit(2)
+				}
+				repos = append(repos, r)
+			}
+		}
+		list = append(list, tokenEintrag{Name: *name, Rollen: rs, Repos: repos, Hash: tokenHash(tok), Erstellt: time.Now().UTC()})
 		if err := writeTokens(path, list); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -269,7 +317,11 @@ func runToken(args []string) {
 		}
 	case "liste":
 		for _, e := range list {
-			fmt.Printf("%-20s %-28s angelegt %s\n", e.Name, strings.Join(e.Rollen, ", "), e.Erstellt.Local().Format("02.01.2006 15:04"))
+			repos := "alle Repos"
+			if len(e.Repos) > 0 {
+				repos = strings.Join(e.Repos, ", ")
+			}
+			fmt.Printf("%-20s %-26s %-24s angelegt %s\n", e.Name, strings.Join(e.Rollen, ", "), repos, e.Erstellt.Local().Format("02.01.2006 15:04"))
 		}
 	case "entziehen":
 		n := len(list)

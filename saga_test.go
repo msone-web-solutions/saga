@@ -39,12 +39,16 @@ func newTestServer(t *testing.T, data string) (*Server, error) {
 	t.Helper()
 	if _, err := os.Stat(filepath.Join(data, "tokens.json")); err != nil {
 		if err := writeTokens(filepath.Join(data, "tokens.json"), []tokenEintrag{
-			{Name: "test", Rollen: []string{"lesen", "schreiben", "runner"}, Hash: tokenHash(testToken)},
+			{Name: "test", Rollen: []string{"lesen", "schreiben", "runner", "host"}, Hash: tokenHash(testToken)},
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return newServer(data)
+	s, err := newServer(data)
+	if err == nil {
+		t.Cleanup(s.Close) // letzten Speichervorgang abwarten, bevor das Temp-Verzeichnis weg ist
+	}
+	return s, err
 }
 
 func git(t *testing.T, dir string, args ...string) string {

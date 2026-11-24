@@ -167,7 +167,7 @@ func TestJobOhneImageBrauchtFreigabe(t *testing.T) {
 		}
 	}
 	s.mu.Unlock()
-	if b, _ := os.ReadFile(s.logPath(hostID)); !strings.Contains(string(b), "nicht freigegeben") {
+	if b, _ := os.ReadFile(s.logPath(hostID)); !strings.Contains(string(b), "Abgelehnt: Jobs ohne image") {
 		t.Fatalf("Begründung fehlt im Log: %q", b)
 	}
 	// Mit Freigabe läuft der Host-Job normal an.
@@ -285,5 +285,89 @@ func TestLandenRotUndKonflikt(t *testing.T) {
 	r = land(t, ts, "k")
 	if r.Landing.Status != "konflikt" || !strings.Contains(r.Landing.Note, "x.txt") {
 		t.Fatalf("erwartet Konflikt in x.txt, bekommen %+v", r.Landing)
+	}
+}
+
+func tokenDazu(t *testing.T, s *Server, e tokenEintrag) string {
+	t.Helper()
+	tok := neuesToken()
+	e.Hash = tokenHash(tok)
+	path := filepath.Join(s.dataDir, "tokens.json")
+	list, _ := readTokens(path)
+	time.Sleep(10 * time.Millisecond)
+	writeTokens(path, append(list, e))
+	return tok
+}
+
+// loki-Fund: Ein Token mit schreiben durfte im freigegebenen Repo Host-Jobs starten.
+func TestHostJobBrauchtRolleHost(t *testing.T) {
+	s, ts, work := setup(t)
+	schreiber := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"schreiben"}})
+	commitFile(t, work, ".saga.yml", "jobs:\n  host:\n    run:\n      - id\n", "Start")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
+	exec.Command("git", "-C", s.repoDir("probe"), "config", "saga.hostjobs", "true").Run()
+
+	pushUnd := func(tok, msg string) string {
+		commitFile(t, work, msg+".txt", msg, msg)
+		if out, err := gitTry(work, gitAuthEnv(tok), "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work"); err != nil {
+			t.Fatalf("Push: %v %s", err, out)
+		}
+		var st stateView
+		getJSON(t, ts.URL+"/api/state", &st)
+		return st.Pipelines[0].Jobs[0].Status
+	}
+	if got := pushUnd(schreiber, "agent"); got != "failed" {
+		t.Fatalf("Host-Job vom schreiben-Token: %s statt failed", got)
+	}
+	if got := pushUnd(testToken, "host"); got != "queued" {
+		t.Fatalf("Host-Job vom host-Token: %s statt queued", got)
+	}
+}
+
+// loki-Fund: Ein Branch ohne .saga.yml landete ungetestet auf main.
+func TestLandenOhneTestsWirdAbgelehnt(t *testing.T) {
+	s, ts, work := setup(t)
+	defer fakeRunner(t, ts.URL, 0)()
+	commitFile(t, work, "a.txt", "a", "Start ohne Pipeline")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	before := strings.TrimSpace(gitOutIn(s.repoDir("probe"), "rev-parse", "main"))
+	git(t, work, "checkout", "-q", "-b", "ungetestet")
+	commitFile(t, work, "b.txt", "b", "Ungetestet")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "ungetestet")
+	r := land(t, ts, "ungetestet")
+	if r.Landing.Status != "abgelehnt" || !strings.Contains(r.Landing.Note, "keine Tests") {
+		t.Fatalf("erwartet Ablehnung ohne Tests, bekommen %+v", r.Landing)
+	}
+	if now := strings.TrimSpace(gitOutIn(s.repoDir("probe"), "rev-parse", "main")); now != before {
+		t.Fatal("main wurde ohne Tests bewegt")
+	}
+}
+
+// loki-Fund: Es gab keine Rechte je Repo.
+func TestTokenNurFuerEinRepo(t *testing.T) {
+	s, ts, work := setup(t)
+	commitFile(t, work, "a.txt", "a", "Start")
+	git(t, work, "push", "-q", ts.URL+"/git/erlaubt.git", "HEAD:refs/heads/work")
+	git(t, work, "push", "-q", ts.URL+"/git/fremd.git", "HEAD:refs/heads/work")
+	tok := tokenDazu(t, s, tokenEintrag{Name: "agent-x", Rollen: []string{"schreiben"}, Repos: []string{"erlaubt"}})
+
+	if out, err := gitTry(work, gitAuthEnv(tok), "push", "-q", ts.URL+"/git/erlaubt.git", "HEAD:refs/heads/x"); err != nil {
+		t.Fatalf("Push ins erlaubte Repo: %v %s", err, out)
+	}
+	if out, err := gitTry(work, gitAuthEnv(tok), "push", "-q", ts.URL+"/git/fremd.git", "HEAD:refs/heads/x"); err == nil {
+		t.Fatalf("Push ins fremde Repo angenommen: %s", out)
+	}
+	if out, err := gitTry(work, gitAuthEnv(tok), "push", "-q", ts.URL+"/git/neu.git", "HEAD:refs/heads/x"); err == nil {
+		t.Fatalf("beschränktes Token durfte ein neues Repo anlegen: %s", out)
+	}
+	for url, want := range map[string]int{
+		"/api/repos/erlaubt/commits?ref=work": 200,
+		"/api/repos/fremd/commits?ref=work":   403,
+		"/api/state":                          403,
+		"/api/metrics":                        403,
+	} {
+		if c := status(t, ohneToken, "GET", ts.URL+url, tok, ""); c != want {
+			t.Errorf("%s: %d statt %d", url, c, want)
+		}
 	}
 }

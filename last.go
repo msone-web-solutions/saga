@@ -21,6 +21,7 @@ import (
 
 const lastYML = `jobs:
   unit:
+    image: alpine:3.20
     run:
       - sh job.sh
   sandbox:

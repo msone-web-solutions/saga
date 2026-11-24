@@ -20,7 +20,7 @@ import (
 //
 //	git push saga HEAD && saga wait
 //
-// Rückgabewert: 0 grün oder übersprungen, 1 rot, 2 überholt, 3 Zeit abgelaufen,
+// Rückgabewert: 0 grün, gelandet oder übersprungen, 1 rot, 2 überholt, 3 Zeit abgelaufen,
 // 4 kein Lauf gefunden oder Server nicht erreichbar.
 
 type waitJob struct {
@@ -245,7 +245,7 @@ func runWait(args []string) {
 	switch {
 	case res.TimedOut:
 		os.Exit(3)
-	case res.Pipeline.Status == "success" || res.Pipeline.Status == "skipped":
+	case res.Pipeline.Status == "success" || res.Pipeline.Status == "skipped" || res.Pipeline.Status == "gelandet":
 		os.Exit(0)
 	case res.Pipeline.Status == "superseded":
 		os.Exit(2)

@@ -130,6 +130,8 @@ type Server struct {
 	landings    map[string]*Landing
 	landOrder   []string
 	landWorkers map[string]bool
+	quit        chan struct{}
+	saverDone   chan struct{}
 }
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -183,6 +185,8 @@ func newServer(abs string) (*Server, error) {
 		tokens:      &tokenStore{path: filepath.Join(abs, "tokens.json")},
 		landings:    map[string]*Landing{},
 		landWorkers: map[string]bool{},
+		quit:        make(chan struct{}),
+		saverDone:   make(chan struct{}),
 	}
 	s.evFile, _ = os.OpenFile(filepath.Join(abs, "events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if old, _ := filepath.Glob(filepath.Join(abs, "push-*")); len(old) > 0 {
@@ -381,11 +385,13 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(changed)
 	for _, ref := range changed {
-		s.onPush(name, ref, before[ref], after[ref])
+		s.onPush(name, ref, before[ref], after[ref], darfHostJobs(r))
 	}
 }
 
-func (s *Server) onPush(repo, ref, old, sha string) {
+// darfHost: Der Push kam von einem Token mit Rolle host. Nur dann dürfen Jobs
+// ohne image laufen – und nur in Repos, die dafür freigegeben sind.
+func (s *Server) onPush(repo, ref, old, sha string, darfHost bool) {
 	dir := s.repoDir(repo)
 	out, _ := exec.Command("git", "-C", dir, "log", "-1", "--format=%an%x00%s", sha).Output()
 	parts := strings.SplitN(strings.TrimSpace(string(out)), "\x00", 2)
@@ -417,7 +423,7 @@ func (s *Server) onPush(repo, ref, old, sha string) {
 			s.publish("pipeline", repo, fmt.Sprintf("Lauf %s überholt von %s – abgebrochen", p.ID, sha[:8]))
 		}
 	}
-	s.startRun(repo, branch, sha)
+	s.startRun(repo, branch, sha, darfHost)
 }
 
 // hostJobsErlaubt: Jobs ohne image laufen als Nutzer direkt auf dem Rechner.
@@ -428,7 +434,7 @@ func (s *Server) hostJobsErlaubt(repo string) bool {
 }
 
 // startRun legt einen Lauf für einen Stand an und reiht seine Jobs ein (unter s.mu).
-func (s *Server) startRun(repo, branch, sha string) *Pipeline {
+func (s *Server) startRun(repo, branch, sha string, darfHost bool) *Pipeline {
 	dir := s.repoDir(repo)
 	out, _ := exec.Command("git", "-C", dir, "log", "-1", "--format=%an%x00%s", sha).Output()
 	parts := strings.SplitN(strings.TrimSpace(string(out)), "\x00", 2)
@@ -455,7 +461,7 @@ func (s *Server) startRun(repo, branch, sha string) *Pipeline {
 		p.Status = "skipped"
 		p.Finished = &now
 	} else {
-		hostOK := s.hostJobsErlaubt(repo)
+		hostOK := darfHost && s.hostJobsErlaubt(repo)
 		names := make([]string, 0, len(cfg.Jobs))
 		for n := range cfg.Jobs {
 			names = append(names, n)
@@ -471,8 +477,9 @@ func (s *Server) startRun(repo, branch, sha string) *Pipeline {
 			p.JobIDs = append(p.JobIDs, j.ID)
 			if c.Image == "" && !hostOK {
 				j.Status, j.ExitCode, j.Finished = "failed", 126, &now
-				s.appendLog(j.ID, []byte("■ Abgelehnt: Jobs ohne image laufen direkt auf dem Rechner und sind für "+repo+
-					" nicht freigegeben.\n  Lösung: image angeben (empfohlen) oder auf dem Server freigeben:\n  git -C <data>/repos/"+repo+".git config saga.hostjobs true\n"))
+				s.appendLog(j.ID, []byte("■ Abgelehnt: Jobs ohne image laufen direkt auf dem Rechner. Das braucht beides:\n"+
+					"  das Repo ist freigegeben (git -C <data>/repos/"+repo+".git config saga.hostjobs true)\n"+
+					"  und der Push kam von einem Token mit Rolle host.\n  Besser: image angeben.\n"))
 			}
 		}
 		s.publish("pipeline", repo, fmt.Sprintf("Lauf %s gestartet: %s", p.ID, strings.Join(names, ", ")))
@@ -928,16 +935,36 @@ func (s *Server) markDirty() {
 	}
 }
 
+// Close speichert den letzten Stand und beendet den Speicherfaden.
+func (s *Server) Close() {
+	close(s.quit)
+	<-s.saverDone
+}
+
 func (s *Server) saver() {
-	for range s.dirty {
-		time.Sleep(300 * time.Millisecond)
-		s.mu.Lock()
-		b, _ := json.Marshal(savedState{s.landings, s.landOrder, s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs})
-		s.mu.Unlock()
-		tmp := filepath.Join(s.dataDir, "state.json.tmp")
-		if writeSynced(tmp, b) == nil {
-			os.Rename(tmp, filepath.Join(s.dataDir, "state.json"))
+	defer close(s.saverDone)
+	for {
+		select {
+		case <-s.dirty:
+		case <-s.quit:
+			s.save()
+			return
 		}
+		select {
+		case <-time.After(300 * time.Millisecond):
+		case <-s.quit:
+		}
+		s.save()
+	}
+}
+
+func (s *Server) save() {
+	s.mu.Lock()
+	b, _ := json.Marshal(savedState{s.landings, s.landOrder, s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs})
+	s.mu.Unlock()
+	tmp := filepath.Join(s.dataDir, "state.json.tmp")
+	if writeSynced(tmp, b) == nil {
+		os.Rename(tmp, filepath.Join(s.dataDir, "state.json"))
 	}
 }
 
@@ -1019,7 +1046,7 @@ func (s *Server) reconcile() {
 			s.mu.Lock()
 			s.publish("pipeline", repo, fmt.Sprintf("Lauf für %s@%s fehlte nach Neustart – wird nachgeholt", branch, heads[ref][:8]))
 			s.mu.Unlock()
-			s.onPush(repo, ref, heads[ref], heads[ref])
+			s.onPush(repo, ref, heads[ref], heads[ref], false) // ohne Pusher: keine Host-Jobs
 		}
 	}
 }
