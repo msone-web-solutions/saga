@@ -2,13 +2,16 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -414,5 +417,144 @@ func TestLeitstandZeigtNurVorhandeneBranches(t *testing.T) {
 	getJSON(t, ts.URL+"/api/metrics", &m)
 	if len(m.Heads) != 1 || m.Heads[0].Ref != "bleibt" {
 		t.Fatalf("erwartet nur bleibt, bekommen %+v", m.Heads)
+	}
+}
+
+// gesteuerterRunner hält alle Jobs fest, bis der Test sie freigibt; urteil
+// entscheidet je Job über grün (0) oder rot (1).
+type gesteuerterRunner struct {
+	mu     sync.Mutex
+	jobs   map[string]*Job
+	urteil func(j *Job) int
+}
+
+func steuerRunner(t *testing.T, base string, urteil func(j *Job) int) *gesteuerterRunner {
+	t.Helper()
+	g := &gesteuerterRunner{jobs: map[string]*Job{}, urteil: urteil}
+	resp, err := http.Get(base + "/runner/connect?name=zug&slots=32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	go func() {
+		dec := json.NewDecoder(resp.Body)
+		for {
+			var m runnerMsg
+			if dec.Decode(&m) != nil {
+				return
+			}
+			if m.Type == "job" {
+				g.mu.Lock()
+				g.jobs[m.Job.ID] = m.Job
+				g.mu.Unlock()
+				a := strconv.Itoa(m.Job.Attempt)
+				if r, err := http.Post(base+"/runner/jobs/"+m.Job.ID+"/started", "application/json", strings.NewReader(`{"attempt":`+a+`}`)); err == nil {
+					r.Body.Close()
+				}
+			}
+		}
+	}()
+	return g
+}
+
+// freigeben meldet alle festgehaltenen Jobs als fertig.
+func (g *gesteuerterRunner) freigeben(t *testing.T, base string) {
+	g.mu.Lock()
+	jobs := g.jobs
+	g.jobs = map[string]*Job{}
+	g.mu.Unlock()
+	for _, j := range jobs {
+		body := fmt.Sprintf(`{"runner":"zug","attempt":%d,"exit":%d}`, j.Attempt, g.urteil(j))
+		if r, err := http.Post(base+"/runner/jobs/"+j.ID+"/done", "application/json", strings.NewReader(body)); err == nil {
+			r.Body.Close()
+		}
+	}
+}
+
+func landungen(t *testing.T, ts *httptest.Server) map[string]Landing {
+	var list []Landing
+	getJSON(t, ts.URL+"/api/landings", &list)
+	m := map[string]Landing{}
+	for _, l := range list {
+		if _, schon := m[l.Branch]; !schon { // neueste zuerst
+			m[l.Branch] = l
+		}
+	}
+	return m
+}
+
+func warteAuf(t *testing.T, was string, ok func() bool) {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		if ok() {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("Zeit abgelaufen: %s", was)
+}
+
+func anmelden(t *testing.T, ts *httptest.Server, branch string) {
+	t.Helper()
+	resp, err := http.Post(ts.URL+"/api/repos/probe/land", "application/json", strings.NewReader(`{"branch":"`+branch+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 202 {
+		t.Fatalf("Anmelden von %s: %s", branch, resp.Status)
+	}
+}
+
+// Merge-Train: drei Landungen testen gleichzeitig auf gestaffelten Kandidaten.
+// Fällt der mittlere durch, landen die anderen beiden trotzdem, ohne dass der
+// rote Stand je auf main war.
+func TestMergeTrainTestetGleichzeitigUndSortiertRotAus(t *testing.T) {
+	s, ts, work := setup(t)
+	commitFile(t, work, ".saga.yml", gruen, "Start")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	for _, b := range []string{"a", "b", "c"} {
+		git(t, work, "checkout", "-q", "-b", b, "main")
+		commitFile(t, work, b+".txt", b, "Agent "+b)
+		git(t, work, "push", "-q", ts.URL+"/git/probe.git", b)
+	}
+	bSHA := git(t, work, "rev-parse", "b")
+	// Alles, was b enthält, ist rot (wie ein echter Fehler in b).
+	g := steuerRunner(t, ts.URL, func(j *Job) int {
+		if exec.Command("git", "-C", s.repoDir("probe"), "merge-base", "--is-ancestor", bSHA, j.SHA).Run() == nil {
+			return 1
+		}
+		return 0
+	})
+	for _, b := range []string{"a", "b", "c"} {
+		anmelden(t, ts, b)
+	}
+
+	// Alle drei Wagen testen gleichzeitig, jeder auf dem davor.
+	warteAuf(t, "drei Wagen im Test", func() bool {
+		m := landungen(t, ts)
+		return m["a"].Status == "testet" && m["b"].Status == "testet" && m["c"].Status == "testet"
+	})
+	m := landungen(t, ts)
+	if m["b"].Base != m["a"].Candidate || m["c"].Base != m["b"].Candidate {
+		t.Fatalf("Wagen nicht gestaffelt: a=%s b-Basis=%s b=%s c-Basis=%s", short8(m["a"].Candidate), short8(m["b"].Base), short8(m["b"].Candidate), short8(m["c"].Base))
+	}
+
+	// Runde 1: a grün und landet; b rot fliegt raus; c (auf b gebaut) wird neu auf a gebaut.
+	warteAuf(t, "a gelandet, b rot", func() bool {
+		g.freigeben(t, ts.URL)
+		m := landungen(t, ts)
+		return m["a"].Status == "gelandet" && m["b"].Status == "rot"
+	})
+	warteAuf(t, "c gelandet", func() bool {
+		g.freigeben(t, ts.URL)
+		return landungen(t, ts)["c"].Status == "gelandet"
+	})
+	files := gitOutIn(s.repoDir("probe"), "ls-tree", "--name-only", "main")
+	if !strings.Contains(files, "a.txt") || !strings.Contains(files, "c.txt") || strings.Contains(files, "b.txt") {
+		t.Fatalf("main sollte a und c enthalten, aber nicht b: %s", files)
+	}
+	if exec.Command("git", "-C", s.repoDir("probe"), "merge-base", "--is-ancestor", bSHA, "main").Run() == nil {
+		t.Fatal("der rote Stand b ist auf main gelandet")
 	}
 }

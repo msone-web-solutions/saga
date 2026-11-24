@@ -21,10 +21,11 @@ import (
 //     und testet genau diesen Stand. Ist der Branch schon auf main aufgebaut und
 //     sein Lauf grün, entfällt der zweite Lauf (Vorspulen).
 //  3. Bei Grün wird main per Compare-and-swap weitergeschoben. Hat sich main
-//     inzwischen bewegt, beginnt die Landung von vorn.
+//     inzwischen bewegt, wird der Kandidat neu gebaut.
 //
-// Je Repo landet immer nur ein Branch gleichzeitig. Direkte Pushes auf main
-// lehnt ein pre-receive-Hook ab; nur die Merge-Queue schreibt main.
+// Mehrere Landungen fahren als Merge-Train: gestaffelte Kandidaten testen
+// gleichzeitig (siehe landWorker). Direkte Pushes auf main lehnt ein
+// pre-receive-Hook ab; nur die Merge-Queue schreibt main.
 
 type Landing struct {
 	ID         string     `json:"id"`
@@ -209,55 +210,37 @@ func (s *Server) finishLanding(l *Landing, status, note string) {
 	s.markDirty()
 }
 
-// landWorker arbeitet die Warteschlange eines Repos ab, eine Landung nach der anderen.
+// zugTiefe begrenzt, wie viele Kandidaten gleichzeitig getestet werden. Fällt ein
+// Kandidat durch, werden die dahinter neu gebaut – zu viele auf Vorrat wären vergeudet.
+const zugTiefe = 8
+
+// landWorker fährt den Merge-Train eines Repos: Jede Landung bekommt einen
+// Kandidaten, der auf dem Kandidaten davor aufbaut (main + A, main + A + B, …).
+// Alle testen gleichzeitig. Der vorderste landet, sobald er grün ist und main
+// noch auf seiner Basis steht; die dahinter sind dann schon fertig getestet.
+// Fällt einer durch, fliegt nur er raus, und alle dahinter werden neu gebaut.
 func (s *Server) landWorker(repo string) {
 	for {
 		s.mu.Lock()
-		var l *Landing
+		var zug []*Landing
 		for _, id := range s.landOrder {
-			if c := s.landings[id]; c.Repo == repo && c.offen() {
-				l = c
-				break
+			if l := s.landings[id]; l.Repo == repo && l.offen() {
+				zug = append(zug, l)
 			}
 		}
-		if l == nil {
+		if len(zug) == 0 {
 			s.landWorkers[repo] = false
 			s.mu.Unlock()
 			return
 		}
-		switch l.Status {
-		case "wartet":
-			s.mu.Unlock()
-			s.prepareLanding(l)
-		case "testet":
-			p := s.pipelines[l.PipelineID]
-			if p == nil {
-				l.Status = "wartet" // Lauf verloren (Neustart): neu vorbereiten
-				s.markDirty()
-				s.mu.Unlock()
-				continue
+		changed := s.changed
+		s.mu.Unlock()
+
+		if !s.zugSchritt(repo, zug) {
+			select {
+			case <-changed:
+			case <-time.After(5 * time.Second):
 			}
-			switch p.Status {
-			case "running":
-				changed := s.changed
-				s.mu.Unlock()
-				select {
-				case <-changed:
-				case <-time.After(5 * time.Second):
-				}
-			case "success":
-				s.mu.Unlock()
-				s.commitLanding(l, p)
-			case "skipped":
-				// main bekommt nur getestete Stände – ohne Jobs gibt es nichts, was grün sein könnte.
-				s.finishLanding(l, "abgelehnt", "keine Tests ("+p.Note+") – main bekommt nur getestete Stände")
-				s.mu.Unlock()
-			default: // failed, superseded
-				s.finishLanding(l, "rot", fmt.Sprintf("Lauf %s ist %s – main bleibt auf %s", p.ID, p.Status, short8(l.Base)))
-				s.mu.Unlock()
-			}
-		default:
-			s.mu.Unlock()
 		}
 	}
 }
@@ -269,34 +252,110 @@ func short8(sha string) string {
 	return sha
 }
 
-// prepareLanding baut den Kandidaten und startet dessen Lauf (ohne s.mu).
-func (s *Server) prepareLanding(l *Landing) {
+// laufGueltig: Der Lauf eines Kandidaten zählt noch (er läuft oder ist entschieden).
+func laufGueltig(p *Pipeline) bool {
+	return p != nil && p.Status != "superseded"
+}
+
+// abbrechenLauf beendet einen Kandidatenlauf, der nicht mehr gebraucht wird (unter s.mu).
+// Branch-Läufe (beim Vorspulen mitbenutzt) bleiben unberührt.
+func (s *Server) abbrechenLauf(p *Pipeline, grund string) {
+	if p == nil || p.Status != "running" || !strings.HasPrefix(p.Ref, "land/") {
+		return
+	}
+	now := time.Now()
+	for _, jid := range p.JobIDs {
+		s.cancelJob(s.jobs[jid])
+	}
+	p.Status, p.Finished = "superseded", &now
+	s.publish("pipeline", p.Repo, fmt.Sprintf("Lauf %s abgebrochen: %s", p.ID, grund))
+}
+
+// zugSchritt entscheidet über den vordersten Wagen und baut den Rest des Zuges
+// (neu) auf. Rückgabe: ob sich etwas getan hat.
+func (s *Server) zugSchritt(repo string, zug []*Landing) bool {
+	dir := s.repoDir(repo)
+	main := strings.TrimSpace(gitOutIn(dir, "rev-parse", "-q", "--verify", "refs/heads/"+landTarget))
+
+	// 1. Der vorderste Wagen: landen, aussortieren oder warten.
+	kopf := zug[0]
+	s.mu.Lock()
+	p := s.pipelines[kopf.PipelineID]
+	if kopf.Status == "testet" && kopf.Base == main && p != nil {
+		switch p.Status {
+		case "success":
+			s.mu.Unlock()
+			return s.commitLanding(kopf, p, len(zug)-1)
+		case "skipped":
+			s.finishLanding(kopf, "abgelehnt", "keine Tests ("+p.Note+") – main bekommt nur getestete Stände")
+			s.mu.Unlock()
+			return true
+		case "failed":
+			s.finishLanding(kopf, "rot", fmt.Sprintf("Lauf %s ist rot – main bleibt auf %s", p.ID, short8(main)))
+			s.mu.Unlock()
+			return true
+		}
+	}
+	s.mu.Unlock()
+
+	// 2. Den Zug von vorn prüfen: Jeder Wagen muss auf dem davor aufbauen.
+	spitze, gebaut := main, false
+	for i, l := range zug {
+		if i >= zugTiefe {
+			break
+		}
+		s.mu.Lock()
+		p := s.pipelines[l.PipelineID]
+		passt := l.Status == "testet" && l.Base == spitze && laufGueltig(p)
+		if passt {
+			spitze = l.Candidate
+			s.mu.Unlock()
+			continue
+		}
+		if l.Status == "testet" { // Basis hat sich geändert: alter Lauf ist wertlos
+			s.abbrechenLauf(p, fmt.Sprintf("Basis von %s hat sich geändert", l.Branch))
+			l.Status, l.PipelineID = "wartet", ""
+			s.markDirty()
+		}
+		s.mu.Unlock()
+		neu, ok := s.baueWagen(l, spitze, main)
+		if ok {
+			spitze = neu
+		}
+		s.mu.Lock()
+		// Fortschritt nur, wenn gebaut oder entschieden – ein Wagen, der auf seinen
+		// Vorgänger wartet, darf die Schleife nicht im Leerlauf drehen lassen.
+		gebaut = gebaut || ok || !l.offen()
+		s.mu.Unlock()
+	}
+	return gebaut
+}
+
+// baueWagen erzeugt den Kandidaten einer Landung auf basis und startet seinen Lauf.
+// ok=false: Die Landung ist erledigt (Konflikt, abgelehnt) oder wartet auf ihre Vorgänger.
+func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	dir := s.repoDir(l.Repo)
-	fail := func(status, note string) {
+	fail := func(status, note string) (string, bool) {
 		s.mu.Lock()
 		s.finishLanding(l, status, note)
 		s.mu.Unlock()
+		return "", false
 	}
-	base := strings.TrimSpace(gitOutIn(dir, "rev-parse", "-q", "--verify", "refs/heads/"+landTarget))
-	if base == "" {
-		fail("abgelehnt", "kein "+landTarget+" im Repo – der erste Stand von main kommt per Push")
-		return
+	if main == "" {
+		return fail("abgelehnt", "kein "+landTarget+" im Repo – der erste Stand von main kommt per Push")
 	}
-	head := strings.TrimSpace(gitOutIn(dir, "rev-parse", "-q", "--verify", "refs/heads/"+l.Branch))
-	if head != l.SHA {
-		fail("abgelehnt", fmt.Sprintf("Branch %s wurde seit dem Anmelden verändert (%s → %s) – neu landen", l.Branch, short8(l.SHA), short8(head)))
-		return
+	if head := strings.TrimSpace(gitOutIn(dir, "rev-parse", "-q", "--verify", "refs/heads/"+l.Branch)); head != l.SHA {
+		return fail("abgelehnt", fmt.Sprintf("Branch %s wurde seit dem Anmelden verändert (%s → %s) – neu landen", l.Branch, short8(l.SHA), short8(head)))
 	}
-	if exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", l.SHA, base).Run() == nil {
-		fail("abgelehnt", "nichts zu landen: "+l.Branch+" ist schon in "+landTarget)
-		return
+	if exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", l.SHA, main).Run() == nil {
+		return fail("abgelehnt", "nichts zu landen: "+l.Branch+" ist schon in "+landTarget)
 	}
 
 	cand, ff := "", false
-	if exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", base, l.SHA).Run() == nil {
-		cand, ff = l.SHA, true // Branch baut auf main auf: Vorspulen möglich
+	if exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", basis, l.SHA).Run() == nil {
+		cand, ff = l.SHA, true // baut auf der Basis auf: Vorspulen
 	} else {
-		out, err := exec.Command("git", "-C", dir, "merge-tree", "--write-tree", "--name-only", "--messages", base, l.SHA).Output()
+		out, err := exec.Command("git", "-C", dir, "merge-tree", "--write-tree", "--name-only", "--messages", basis, l.SHA).Output()
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		if err != nil {
 			var ee *exec.ExitError
@@ -308,22 +367,28 @@ func (s *Server) prepareLanding(l *Landing) {
 					}
 					files = append(files, f)
 				}
-				fail("konflikt", fmt.Sprintf("Konflikt mit %s@%s in: %s – Branch auf main aktualisieren und neu pushen", landTarget, short8(base), strings.Join(files, ", ")))
-				return
+				if basis != main {
+					// Konflikt mit einem Wagen davor: warten, bis der entschieden ist.
+					s.mu.Lock()
+					if l.Note == "" {
+						l.Note = "wartet: Konflikt mit einem Vorgänger im Zug (" + strings.Join(files, ", ") + ")"
+						s.markDirty()
+					}
+					s.mu.Unlock()
+					return "", false
+				}
+				return fail("konflikt", fmt.Sprintf("Konflikt mit %s@%s in: %s – Branch auf main aktualisieren und neu pushen", landTarget, short8(main), strings.Join(files, ", ")))
 			}
-			fail("abgelehnt", "merge-tree fehlgeschlagen: "+err.Error())
-			return
+			return fail("abgelehnt", "merge-tree fehlgeschlagen: "+err.Error())
 		}
-		tree := lines[0]
-		msg := fmt.Sprintf("Merge %s in %s (Saga Merge-Queue, %s)\n\nAngemeldet von %s.\n", l.Branch, landTarget, l.ID, l.By)
-		c := exec.Command("git", "-C", dir, "commit-tree", tree, "-p", base, "-p", l.SHA, "-F", "-")
+		msg := fmt.Sprintf("Merge %s in %s (Saga Merge-Train, %s)\n\nAngemeldet von %s.\n", l.Branch, landTarget, l.ID, l.By)
+		c := exec.Command("git", "-C", dir, "commit-tree", lines[0], "-p", basis, "-p", l.SHA, "-F", "-")
 		c.Stdin = strings.NewReader(msg)
 		c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Saga", "GIT_AUTHOR_EMAIL=saga@localhost",
 			"GIT_COMMITTER_NAME=Saga", "GIT_COMMITTER_EMAIL=saga@localhost")
 		b, err := c.Output()
 		if err != nil {
-			fail("abgelehnt", "commit-tree fehlgeschlagen: "+err.Error())
-			return
+			return fail("abgelehnt", "commit-tree fehlgeschlagen: "+err.Error())
 		}
 		cand = strings.TrimSpace(string(b))
 	}
@@ -333,40 +398,40 @@ func (s *Server) prepareLanding(l *Landing) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !l.offen() {
-		return
+		return "", false
 	}
-	l.Base, l.Candidate, l.FastFwd = base, cand, ff
+	l.Base, l.Candidate, l.FastFwd, l.Note = basis, cand, ff, ""
 	l.Attempts++
-	// Vorspulen: Ist genau dieser Stand schon grün oder läuft sein Branch-Lauf noch,
-	// wird dessen Ergebnis genommen – kein zweiter Lauf für denselben Stand.
-	if ff {
-		for i := len(s.order) - 1; i >= 0; i-- {
-			p := s.pipelines[s.order[i]]
-			if p.Repo != l.Repo || p.SHA != cand || (p.Status != "success" && p.Status != "running") {
-				continue
-			}
+	platz := "vorn im Zug"
+	if basis != main {
+		platz = "hinter einem Vorgänger"
+	}
+	// Ist genau dieser Stand schon grün oder läuft sein Lauf noch, wird er mitbenutzt.
+	for i := len(s.order) - 1; i >= 0; i-- {
+		p := s.pipelines[s.order[i]]
+		if p.Repo == l.Repo && p.SHA == cand && (p.Status == "success" || p.Status == "running") {
 			l.PipelineID, l.Status = p.ID, "testet"
-			how := "ist grün"
-			if p.Status == "running" {
-				how = "wird gerade getestet"
-			}
-			s.publish("land", l.Repo, fmt.Sprintf("Landung %s: %s baut auf main auf und %s (%s) – spult vor", l.ID, l.Branch, how, p.ID))
+			s.publish("land", l.Repo, fmt.Sprintf("Landung %s: %s %s, Stand schon getestet (%s, %s)", l.ID, l.Branch, platz, p.ID, laufName(p.Status)))
 			s.markDirty()
-			return
+			return cand, true
 		}
 	}
 	p := s.startRun(l.Repo, "land/"+l.Branch, cand, l.Host)
 	l.PipelineID, l.Status = p.ID, "testet"
-	how := "Merge mit " + landTarget + "@" + short8(base)
-	if ff {
-		how = "Vorspulen, Stand noch nicht grün getestet"
-	}
-	s.publish("land", l.Repo, fmt.Sprintf("Landung %s: %s wird getestet (%s, Lauf %s)", l.ID, l.Branch, how, p.ID))
+	s.publish("land", l.Repo, fmt.Sprintf("Landung %s: %s %s wird getestet (Lauf %s)", l.ID, l.Branch, platz, p.ID))
 	s.markDirty()
+	return cand, true
 }
 
-// commitLanding schiebt main weiter – nur wenn main noch auf dem Stand steht, auf dem getestet wurde.
-func (s *Server) commitLanding(l *Landing, p *Pipeline) {
+func laufName(st string) string {
+	if st == "running" {
+		return "läuft"
+	}
+	return "grün"
+}
+
+// commitLanding schiebt main weiter – nur wenn main noch auf der Basis steht, auf der getestet wurde.
+func (s *Server) commitLanding(l *Landing, p *Pipeline, dahinter int) bool {
 	dir := s.repoDir(l.Repo)
 	lk := s.repoLock(l.Repo)
 	lk.Lock()
@@ -378,12 +443,12 @@ func (s *Server) commitLanding(l *Landing, p *Pipeline) {
 	if err != nil {
 		if l.Attempts >= 5 {
 			s.finishLanding(l, "abgelehnt", "main hat sich fünfmal während des Tests bewegt – später neu landen")
-			return
+			return true
 		}
-		l.Status = "wartet" // main hat sich bewegt: neu mergen und testen
+		l.Status, l.PipelineID = "wartet", "" // main hat sich bewegt: neu bauen
 		s.publish("land", l.Repo, fmt.Sprintf("Landung %s: main hat sich bewegt – neuer Versuch", l.ID))
 		s.markDirty()
-		return
+		return true
 	}
 	now := time.Now()
 	msg := strings.TrimSpace(gitOutIn(dir, "log", "-1", "--format=%s", l.Candidate))
@@ -392,7 +457,12 @@ func (s *Server) commitLanding(l *Landing, p *Pipeline) {
 		Created: now, Finished: &now, JobIDs: []string{}}
 	s.pipelines[mp.ID] = mp
 	s.order = append(s.order, mp.ID)
-	s.finishLanding(l, "gelandet", fmt.Sprintf("main %s → %s", short8(l.Base), short8(l.Candidate)))
+	note := fmt.Sprintf("main %s → %s", short8(l.Base), short8(l.Candidate))
+	if dahinter > 0 {
+		note += fmt.Sprintf(" · %d weitere im Zug", dahinter)
+	}
+	s.finishLanding(l, "gelandet", note)
+	return true
 }
 
 // ---------- Befehl: saga land ----------
