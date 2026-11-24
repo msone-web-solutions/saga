@@ -335,9 +335,9 @@ func TestWaitMeldetUeberholtenLauf(t *testing.T) {
 }
 
 func TestFehlerzeilenAusDemLog(t *testing.T) {
-	log := "  ✓ parse ok\n  \x1b[31m⨯\x1b[0m canonical form with data set \"npm\"\n   FAILED  Tests\\Unit\\PurlTest > canonical\n  Failed asserting that two strings are identical.\n  -'pkg:npm/foo'\n  +'pkg:npm/Foo'\n  at tests/Unit/PurlTest.php:70\n  irgendein Rauschen\n  Tests:    6 failed, 1 skipped, 1416 passed (12808 assertions)\n--- FAIL: TestX (0.01s)\n    saga_test.go:12: kaputt\n"
+	log := "  ✓ parse ok\n  \x1b[31m⨯\x1b[0m canonical form with data set \"npm\"\n   FAILED  Tests\\Unit\\PurlTest > canonical\n  Failed asserting that two strings are identical.\n  -'pkg:npm/foo'\n  +'pkg:npm/Foo'\n  at tests/Unit/PurlTest.php:70\n  irgendein Rauschen\n  Tests:    6 failed, 1 skipped, 1416 passed (12808 assertions)\n--- FAIL: TestX (0.01s)\n    saga_test.go:12: kaputt\nresources/js/a.tsx(10,26): error TS2307: Cannot find module '@/routes'\n"
 	got := failureLines(log, 60)
-	for _, want := range []string{"⨯ canonical form", "FAILED  Tests", "Failed asserting", "-'pkg:npm/foo'", "+'pkg:npm/Foo'", "PurlTest.php:70", "Tests:    6 failed", "--- FAIL: TestX", "saga_test.go:12: kaputt"} {
+	for _, want := range []string{"⨯ canonical form", "FAILED  Tests", "Failed asserting", "-'pkg:npm/foo'", "+'pkg:npm/Foo'", "PurlTest.php:70", "Tests:    6 failed", "--- FAIL: TestX", "saga_test.go:12: kaputt", "error TS2307"} {
 		if !strings.Contains(strings.Join(got, "\n"), want) {
 			t.Errorf("fehlt: %q in\n%s", want, strings.Join(got, "\n"))
 		}

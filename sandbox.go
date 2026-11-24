@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -146,6 +147,10 @@ func (r *runner) prepare(ctx context.Context, j *Job, dir string, out io.Writer)
 	}
 	key := hex.EncodeToString(h.Sum(nil))[:16]
 	tag := "saga-prep:" + key
+	// Der Platz fasst alle Stände desselben Jobs: Ändert sich nur die Lock-Datei,
+	// ersetzt der neue Stand den alten, statt dass sich Images ansammeln.
+	ps := sha256.Sum256([]byte(j.Repo + "\x00" + j.Name + "\x00" + j.Image + "\x00" + strings.Join(j.Setup.Run, "\n")))
+	slot := hex.EncodeToString(ps[:])[:16]
 
 	// Gleichzeitige Jobs mit demselben Schlüssel warten, statt doppelt zu bauen.
 	r.mu.Lock()
@@ -181,10 +186,11 @@ func (r *runner) prepare(ctx context.Context, j *Job, dir string, out io.Writer)
 	if err := c.Run(); err != nil {
 		return "", fmt.Errorf("setup fehlgeschlagen: %v", err)
 	}
-	if b, err := exec.CommandContext(ctx, "docker", "commit", name, tag).CombinedOutput(); err != nil {
+	if b, err := exec.CommandContext(ctx, "docker", "commit", "--change", "LABEL saga.slot="+slot, name, tag).CombinedOutput(); err != nil {
 		return "", fmt.Errorf("Einfrieren fehlgeschlagen: %v %s", err, b)
 	}
 	fmt.Fprintf(out, "▸ Abhängigkeiten vorbereitet in %d ms → %s\n", time.Since(t0).Milliseconds(), key)
+	go prunePrep(slot, tag, keepPrep)
 	return tag, nil
 }
 
@@ -252,4 +258,33 @@ func exitCode(err error) int {
 		return ee.ExitCode()
 	}
 	return 1
+}
+
+// keepPrep vorbereitete Stände bleiben je Job liegen: der aktuelle und der
+// vorige, damit ein Zurückwechseln (Revert, älterer Branch) nicht neu installiert.
+const keepPrep = 2
+
+// prunePrep löscht ältere vorbereitete Images desselben Platzes. Images, die
+// noch ein Container nutzt (warme Sandbox, laufender Job), lehnt docker ab –
+// sie gehen beim nächsten Durchlauf weg.
+func prunePrep(slot, current string, keep int) {
+	out, err := exec.Command("docker", "images", "--filter", "label=saga.slot="+slot,
+		"--format", "{{.Repository}}:{{.Tag}}\t{{.CreatedAt}}").Output()
+	if err != nil {
+		return
+	}
+	type img struct{ tag, created string }
+	var list []img
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if f := strings.SplitN(line, "\t", 2); len(f) == 2 && f[0] != current {
+			list = append(list, img{f[0], f[1]})
+		}
+	}
+	// Neueste zuerst; CreatedAt ist "2026-11-24 20:16:15 +0100 CET" und sortiert als Text richtig.
+	sort.Slice(list, func(a, b int) bool { return list[a].created > list[b].created })
+	for i, im := range list {
+		if i >= keep-1 {
+			exec.Command("docker", "rmi", im.tag).Run()
+		}
+	}
 }

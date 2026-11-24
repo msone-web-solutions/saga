@@ -31,7 +31,7 @@ type waitJob struct {
 
 var (
 	ansiSeq  = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
-	failLine = regexp.MustCompile(`^\s*(⨯|✗|✘|×|FAILED\b|FAIL\b|--- FAIL|not ok\b|ERROR\b|Error:|error:|error\[|E\s{2,}\S|Fatal\b|panic:|Failed asserting|AssertionError|[-+]'|at \S+:\d+\s*$|\S+:\d+(:\d+)?: )|\bTests:\s+\d|\b\d+ (failed|passed)\b|^(FAIL|ok)\s+\S+\s+[0-9.]+s`)
+	failLine = regexp.MustCompile(`^\s*(⨯|✗|✘|×|FAILED\b|FAIL\b|--- FAIL|not ok\b|ERROR\b|Error:|error:|error\[|E\s{2,}\S|Fatal\b|panic:|Failed asserting|AssertionError|[-+]'|at \S+:\d+\s*$|\S+:\d+(:\d+)?: |\S+\(\d+,\d+\): error)|\berror TS\d+|\bTests:\s+\d|\b\d+ (failed|passed)\b|^(FAIL|ok)\s+\S+\s+[0-9.]+s`)
 )
 
 // failureLines zieht aus dem ganzen Log die Zeilen, die nach Fehler aussehen:

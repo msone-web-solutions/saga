@@ -9,6 +9,15 @@ Schlanker, Git-kompatibler Server mit eingebauter CI für Agenten-Last. POC, lä
     ./saga server                      # http://127.0.0.1:7420
     ./saga runner -name mac -slots 4   # zweites Terminal
 
+Als Dienst (startet mit der Anmeldung, Neustart nach Absturz):
+
+    ./dienste.sh installieren          # danach: status | neustart (nach neuem Build) | entfernen
+                                       # Logs: ~/Library/Logs/saga/
+
+Images für Container-Jobs liegen unter `images/` (z. B. `saga-php-node:8.5` für Laravel mit Vite):
+
+    docker build -t saga-php-node:8.5 images/php-node
+
 ## Benutzen
 
     git remote add saga http://127.0.0.1:7420/git/<repo>.git
@@ -50,10 +59,11 @@ Fundstellen, Summenzeile), das Log-Ende und den Aufruf für das volle Log.
 - Jede Vergabe eines Jobs zählt als Versuch; Meldungen eines abgebrochenen früheren Versuchs werden verworfen
 - Nach einem Absturz holt der Server beim Start Läufe für Branch-Stände ohne Lauf nach; eine unlesbare
   `state.json` wird aufgehoben statt überschrieben
+- Vorbereitete Umgebungen räumen sich selbst auf: je Job bleiben der aktuelle und der vorige Stand
 - Zeitgrenze je Job, damit ein hängender Job keinen Platz dauerhaft belegt
 - Lastwerkzeug: `saga last -server http://127.0.0.1:7421 -minuten 10 -agenten 5` gegen eine eigene Testinstanz
 - Saga prüft sich selbst: `.saga.yml` mit `go vet`, `go test`, `go build`
 
 ## Was fehlt
 
-Anmeldung und Tokens, SSH, Branch-Schutz, Merge-Queue, Testauswahl, Aufräumen alter vorbereiteter Umgebungen, zweiter Knoten mit synchroner Kopie, Auslagerung auf die Storage Box, SQLite statt state.json.
+Anmeldung und Tokens, SSH, Branch-Schutz, Merge-Queue, Testauswahl, zweiter Knoten mit synchroner Kopie, Auslagerung auf die Storage Box, SQLite statt state.json.
