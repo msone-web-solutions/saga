@@ -185,3 +185,33 @@ func TestUngueltigeNamenWerdenAbgelehnt(t *testing.T) {
 		}
 	}
 }
+
+// Pushes über 1 MB schickt git in Häppchen (chunked) – das muss ankommen.
+func TestGrosserPushKommtAn(t *testing.T) {
+	s, err := newServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.handler())
+	defer ts.Close()
+
+	work := t.TempDir()
+	git(t, work, "init", "-q", "-b", "main")
+	big := make([]byte, 3<<20)
+	x := uint32(1)
+	for i := range big { // schlecht komprimierbar, damit das Paket groß bleibt
+		x = x*1664525 + 1013904223
+		big[i] = byte(x >> 24)
+	}
+	if err := os.WriteFile(filepath.Join(work, "gross.bin"), big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sha := commitFile(t, work, "a.txt", "a\n", "Großer Commit")
+	git(t, work, "push", "-q", ts.URL+"/git/gross.git", "main")
+
+	var repos []repoView
+	getJSON(t, ts.URL+"/api/repos", &repos)
+	if len(repos) != 1 || repos[0].Branches[0].SHA != sha {
+		t.Fatalf("großer Push nicht angekommen: %+v", repos)
+	}
+}

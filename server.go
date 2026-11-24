@@ -266,6 +266,24 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 		defer l.Unlock()
 		before = refs(dir)
 	}
+	// Große Pushes kommen in Häppchen (chunked) ohne Längenangabe. Das CGI-Paket
+	// lehnt das ab, deshalb erst in eine Datei schreiben und dann mit Länge weiterreichen.
+	if len(r.TransferEncoding) > 0 {
+		tmp, err := os.CreateTemp(s.dataDir, "push-*")
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		defer os.Remove(tmp.Name())
+		defer tmp.Close()
+		n, err := io.Copy(tmp, r.Body)
+		if err != nil {
+			http.Error(w, "Upload abgebrochen", 400)
+			return
+		}
+		tmp.Seek(0, io.SeekStart)
+		r.Body, r.ContentLength, r.TransferEncoding = tmp, n, nil
+	}
 	h := &cgi.Handler{
 		Path: s.backend,
 		Root: "/git",
