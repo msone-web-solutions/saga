@@ -26,8 +26,6 @@ import (
 //	lesen      Lese-API, Ereignisstrom, git clone/fetch
 //	schreiben  zusätzlich git push und saga land
 //	runner     Jobs annehmen und Ergebnisse melden, Quellstand per git holen
-//	host       Pushes dieses Tokens dürfen Jobs ohne image starten (nur in
-//	           freigegebenen Repos) – das ist Code-Ausführung auf dem Rechner
 //	admin      Repos löschen (sie wandern in den Papierkorb data/papierkorb)
 //
 // Optional ist ein Token auf bestimmte Repos beschränkt (Feld repos).
@@ -36,7 +34,7 @@ import (
 // sieht man genau einmal, beim Anlegen. Git meldet sich per Basic Auth an
 // (Benutzername egal, Passwort = Token), alles andere per Bearer-Header.
 
-var rollen = []string{"lesen", "schreiben", "runner", "host", "admin"}
+var rollen = []string{"lesen", "schreiben", "runner", "admin"}
 
 type tokenEintrag struct {
 	Name     string    `json:"name"`
@@ -221,11 +219,6 @@ func hatRolle(r *http.Request, rolle string) bool {
 	return slices.Contains(strings.Split(r.Header.Get("X-Saga-Rollen"), ","), rolle)
 }
 
-// darfHostJobs: Die Anfrage kam von einem Token mit Rolle host.
-func darfHostJobs(r *http.Request) bool {
-	return hatRolle(r, "host")
-}
-
 // wer liefert den Namen des angemeldeten Tokens (für Ereignisse und Landungen).
 func wer(r *http.Request) string {
 	return r.Header.Get("X-Saga-Token")
@@ -262,7 +255,7 @@ func runToken(args []string) {
 	fs := flag.NewFlagSet("token "+args[0], flag.ExitOnError)
 	data := fs.String("data", "data", "Datenordner des Servers")
 	name := fs.String("name", "", "Name des Tokens (z. B. marcel, brokkr, runner-mac)")
-	rolleArg := fs.String("rollen", "schreiben", "Rollen, kommagetrennt: lesen, schreiben, runner, host")
+	rolleArg := fs.String("rollen", "schreiben", "Rollen, kommagetrennt: lesen, schreiben, runner, admin")
 	repoArg := fs.String("repos", "", "nur diese Repos, kommagetrennt (leer = alle)")
 	datei := fs.String("datei", "", "Token in diese Datei schreiben (0600) statt auszugeben")
 	fs.Parse(args[1:])

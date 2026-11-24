@@ -13,10 +13,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -63,15 +61,6 @@ func runRunner(args []string) {
 	}
 
 	abs, _ := filepath.Abs(*work)
-	// Prozesse direkter Jobs (ohne Container), die einen Absturz des Runners überlebt haben.
-	if left, _ := filepath.Glob(filepath.Join(abs, "*.pgid")); len(left) > 0 {
-		for _, f := range left {
-			b, _ := os.ReadFile(f)
-			if pgid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pgid > 1 {
-				syscall.Kill(-pgid, syscall.SIGKILL)
-			}
-		}
-	}
 	os.RemoveAll(abs)
 	os.MkdirAll(abs, 0o755)
 	r := &runner{server: *server, name: *name, work: abs, slots: *slots, token: tok, cancels: map[string]context.CancelFunc{},
@@ -148,6 +137,23 @@ func (l *logBuf) take() []byte {
 	return b
 }
 
+// postOK schickt eine Meldung und sagt, ob der Server sie angenommen hat
+// (404 zählt auch: den Job gibt es nicht mehr, Wiederholen hilft nicht).
+func (r *runner) postOK(path string, body []byte) bool {
+	req, err := http.NewRequest(http.MethodPost, r.server+path, bytes.NewReader(body))
+	if err != nil {
+		return true
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+r.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode < 500
+}
+
 func (r *runner) post(path string, body []byte) {
 	req, err := http.NewRequest(http.MethodPost, r.server+path, bytes.NewReader(body))
 	if err != nil {
@@ -211,7 +217,14 @@ func (r *runner) run(j *Job) {
 	close(stop)
 	<-flushed
 	body, _ := json.Marshal(map[string]any{"runner": r.name, "exit": exit, "attempt": j.Attempt})
-	r.post("/runner/jobs/"+j.ID+"/done", body)
+	// Die Fertig-Meldung wird wiederholt, bis der Server sie bestätigt: Geht sie
+	// verloren, bliebe der Platz belegt und eine Landung hinge.
+	for versuch, pause := 0, 250*time.Millisecond; versuch < 8; versuch, pause = versuch+1, pause*2 {
+		if r.postOK("/runner/jobs/"+j.ID+"/done", body) {
+			break
+		}
+		time.Sleep(pause)
+	}
 
 	r.mu.Lock()
 	delete(r.cancels, key)
@@ -247,23 +260,9 @@ func (r *runner) execute(ctx context.Context, j *Job, dir string, out *logBuf) i
 
 	script := "set -ex\n" + strings.Join(j.Script, "\n") + "\n"
 	env := []string{"CI=1", "SAGA_REPO=" + j.Repo, "SAGA_REF=" + j.Ref, "SAGA_SHA=" + j.SHA, "SAGA_JOB=" + j.Name}
-	if j.Image != "" {
-		return r.runInSandbox(ctx, j, dir, script, env, out)
+	if j.Image == "" { // der Server lehnt solche Jobs ab; doppelt hält besser
+		fmt.Fprintln(out, "Abgelehnt: Jobs laufen nur in Containern (image fehlt)")
+		return 126
 	}
-	c := exec.CommandContext(ctx, "sh", "-c", script)
-	c.Dir = dir
-	c.Env = append(os.Environ(), env...)
-	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
-	c.Stdout, c.Stderr = out, out
-	c.WaitDelay = 2 * time.Second
-	if err := c.Start(); err != nil {
-		fmt.Fprintln(out, "Start fehlgeschlagen:", err)
-		return 1
-	}
-	pgidFile := dir + ".pgid"
-	os.WriteFile(pgidFile, []byte(strconv.Itoa(c.Process.Pid)), 0o644)
-	defer os.Remove(pgidFile)
-	r.post("/runner/jobs/"+j.ID+"/started", []byte(fmt.Sprintf(`{"attempt":%d}`, j.Attempt)))
-	return exitCode(c.Wait())
+	return r.runInSandbox(ctx, j, dir, script, env, out)
 }

@@ -172,6 +172,7 @@ func (s *Server) apiMetrics(w http.ResponseWriter, r *http.Request) {
 	totalP, totalJ := len(s.order), len(s.jobs)
 	landings := []Landing{}
 	gelandet, offen := 0, 0
+	var landDauer []int64
 	for i := len(s.landOrder) - 1; i >= 0; i-- {
 		l := s.landings[s.landOrder[i]]
 		if len(landings) < 12 {
@@ -182,6 +183,7 @@ func (s *Server) apiMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 		if l.Status == "gelandet" && l.Finished != nil && !l.Finished.Before(first) {
 			gelandet++
+			landDauer = append(landDauer, l.Finished.Sub(l.Created).Milliseconds())
 		}
 	}
 	s.mu.Unlock()
@@ -215,6 +217,7 @@ func (s *Server) apiMetrics(w http.ResponseWriter, r *http.Request) {
 			"pushes": totals["pushes"], "success": totals["success"], "failed": totals["failed"],
 			"superseded": totals["superseded"], "skipped": totals["skipped"], "jobs": totals["jobs"],
 			"warm": totals["warm"], "kalt": totals["kalt"], "gelandet": gelandet, "land_offen": offen,
+			"land_p50": pctl(landDauer, .5), "land_p95": pctl(landDauer, .95),
 			"start_p50": pctl(allStarts, .5), "start_p95": pctl(allStarts, .95),
 			"run_p50": pctl(allRuns, .5), "run_p95": pctl(allRuns, .95),
 		},

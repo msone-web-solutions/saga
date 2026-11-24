@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"flag"
@@ -11,12 +12,14 @@ import (
 	"net/http/cgi"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -159,7 +162,24 @@ func runServer(args []string) {
 		log.Printf("WARNUNG: noch kein Token – niemand kommt rein. Anlegen: saga token neu -data %s -name <name>", abs)
 	}
 	log.Printf("Saga lauscht auf http://%s  (Daten: %s)", *addr, abs)
-	log.Fatal(http.ListenAndServe(*addr, s.handler()))
+	srv := &http.Server{Addr: *addr, Handler: s.handler()}
+	go func() {
+		// launchd beendet mit SIGTERM: angenommene Pushes und Landungen noch speichern.
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+		<-sig
+		log.Print("Saga wird beendet – speichere den Zustand")
+		ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+		srv.Shutdown(ctx)
+		stop()
+		s.Close()
+		os.Exit(0)
+	}()
+	go s.waechter()
+	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+	select {} // Shutdown läuft, der Signal-Handler beendet den Prozess
 }
 
 func newServer(abs string) (*Server, error) {
@@ -344,13 +364,6 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	dir := s.repoDir(name)
 	isPush := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-receive-pack")
-	var before map[string]string
-	if isPush {
-		l := s.repoLock(name)
-		l.Lock()
-		defer l.Unlock()
-		before = refs(dir)
-	}
 	// Große Pushes kommen in Häppchen (chunked) ohne Längenangabe. Das CGI-Paket
 	// lehnt das ab, deshalb erst in eine Datei schreiben und dann mit Länge weiterreichen.
 	if len(r.TransferEncoding) > 0 {
@@ -368,6 +381,15 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		tmp.Seek(0, io.SeekStart)
 		r.Body, r.ContentLength, r.TransferEncoding = tmp, n, nil
+	}
+	// Die Repo-Sperre erst nach dem Upload: Ein langsamer Push hält weder andere
+	// Pushes noch Landungen auf.
+	var before map[string]string
+	if isPush {
+		l := s.repoLock(name)
+		l.Lock()
+		defer l.Unlock()
+		before = refs(dir)
 	}
 	h := &cgi.Handler{
 		Path: s.backend,
@@ -388,20 +410,12 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(changed)
 	for _, ref := range changed {
-		s.onPush(name, ref, before[ref], after[ref], darfHostJobs(r))
+		s.onPush(name, ref, before[ref], after[ref])
 	}
 }
 
-// darfHost: Der Push kam von einem Token mit Rolle host. Nur dann dürfen Jobs
-// ohne image laufen – und nur in Repos, die dafür freigegeben sind.
-func (s *Server) onPush(repo, ref, old, sha string, darfHost bool) {
-	dir := s.repoDir(repo)
-	out, _ := exec.Command("git", "-C", dir, "log", "-1", "--format=%an%x00%s", sha).Output()
-	parts := strings.SplitN(strings.TrimSpace(string(out)), "\x00", 2)
-	author, msg := "", ""
-	if len(parts) == 2 {
-		author, msg = parts[0], parts[1]
-	}
+func (s *Server) onPush(repo, ref, old, sha string) {
+	plan := s.planeLauf(repo, sha, sha) // git-Aufrufe vor der Sperre
 	branch := strings.TrimPrefix(ref, "refs/heads/")
 	now := time.Now()
 	if old == "" {
@@ -412,7 +426,7 @@ func (s *Server) onPush(repo, ref, old, sha string, darfHost bool) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.publish("push", repo, fmt.Sprintf("%s → %s (%s → %s) %s", author, branch, old, sha[:8], msg))
+	s.publish("push", repo, fmt.Sprintf("%s → %s (%s → %s) %s", plan.author, branch, old, sha[:8], plan.msg))
 
 	// Überholte Läufe auf demselben Branch abbrechen.
 	for _, pid := range s.order {
@@ -426,63 +440,66 @@ func (s *Server) onPush(repo, ref, old, sha string, darfHost bool) {
 			s.publish("pipeline", repo, fmt.Sprintf("Lauf %s überholt von %s – abgebrochen", p.ID, sha[:8]))
 		}
 	}
-	s.startRun(repo, branch, sha, darfHost)
+	s.startRun(repo, branch, sha, plan)
 }
 
-// hostJobsErlaubt: Jobs ohne image laufen als Nutzer direkt auf dem Rechner.
-// Das darf nur, wer ausdrücklich freigegeben ist (git config saga.hostjobs true
-// im Repo auf dem Server – nur mit Zugriff auf den Datenordner zu setzen).
-func (s *Server) hostJobsErlaubt(repo string) bool {
-	return strings.TrimSpace(gitOutIn(s.repoDir(repo), "config", "--bool", "saga.hostjobs")) == "true"
+// laufPlan ist alles, was ein Lauf aus git braucht – gelesen ohne s.mu.
+type laufPlan struct {
+	author, msg, note string
+	cfg               pipelineCfg
 }
 
-// startRun legt einen Lauf für einen Stand an und reiht seine Jobs ein (unter s.mu).
-func (s *Server) startRun(repo, branch, sha string, darfHost bool) *Pipeline {
+// planeLauf liest Autor und Nachricht von sha und die Pipeline aus cfgVon.
+// Für Landungen ist cfgVon main: Ein Branch kann seine eigenen Tests nicht
+// entschärfen, um grün zu landen.
+func (s *Server) planeLauf(repo, sha, cfgVon string) laufPlan {
 	dir := s.repoDir(repo)
+	var pl laufPlan
 	out, _ := exec.Command("git", "-C", dir, "log", "-1", "--format=%an%x00%s", sha).Output()
-	parts := strings.SplitN(strings.TrimSpace(string(out)), "\x00", 2)
-	author, msg := "", ""
-	if len(parts) == 2 {
-		author, msg = parts[0], parts[1]
+	if parts := strings.SplitN(strings.TrimSpace(string(out)), "\x00", 2); len(parts) == 2 {
+		pl.author, pl.msg = parts[0], parts[1]
 	}
-	var cfg pipelineCfg
-	note := ""
-	raw, err := exec.Command("git", "-C", dir, "show", sha+":.saga.yml").Output()
-	if err != nil {
-		note = "keine .saga.yml im Commit"
-	} else if e := yaml.Unmarshal(raw, &cfg); e != nil {
-		note = ".saga.yml nicht lesbar: " + e.Error()
-	} else if len(cfg.Jobs) == 0 {
-		note = ".saga.yml ohne Jobs"
+	raw, err := exec.Command("git", "-C", dir, "show", cfgVon+":.saga.yml").Output()
+	switch {
+	case err != nil:
+		pl.note = "keine .saga.yml im Commit"
+	case yaml.Unmarshal(raw, &pl.cfg) != nil:
+		e := yaml.Unmarshal(raw, &pl.cfg)
+		pl.note = ".saga.yml nicht lesbar: " + e.Error()
+	case len(pl.cfg.Jobs) == 0:
+		pl.note = ".saga.yml ohne Jobs"
 	}
+	return pl
+}
+
+// startRun legt einen Lauf an und reiht seine Jobs ein (unter s.mu).
+func (s *Server) startRun(repo, branch, sha string, pl laufPlan) *Pipeline {
 	now := time.Now()
-	p := &Pipeline{ID: s.newID("p"), Repo: repo, Ref: branch, SHA: sha, Message: msg, Author: author,
-		Status: "running", Note: note, Created: now, JobIDs: []string{}}
+	p := &Pipeline{ID: s.newID("p"), Repo: repo, Ref: branch, SHA: sha, Message: pl.msg, Author: pl.author,
+		Status: "running", Note: pl.note, Created: now, JobIDs: []string{}}
 	s.pipelines[p.ID] = p
 	s.order = append(s.order, p.ID)
-	if note != "" {
+	if pl.note != "" {
 		p.Status = "skipped"
 		p.Finished = &now
 	} else {
-		hostOK := darfHost && s.hostJobsErlaubt(repo)
-		names := make([]string, 0, len(cfg.Jobs))
-		for n := range cfg.Jobs {
+		names := make([]string, 0, len(pl.cfg.Jobs))
+		for n := range pl.cfg.Jobs {
 			names = append(names, n)
 		}
 		sort.Strings(names)
 		for _, n := range names {
-			c := cfg.Jobs[n]
+			c := pl.cfg.Jobs[n]
 			j := &Job{ID: s.newID("j"), PipelineID: p.ID, Repo: repo, Ref: branch, SHA: sha, Name: n,
 				Image: c.Image, Setup: c.Setup, Script: c.Run, Timeout: c.Timeout, Netz: c.Netz, Status: "queued", Queued: now}
 			os.Remove(s.logPath(j.ID))
 			s.jobs[j.ID] = j
 			s.jobOrder = append(s.jobOrder, j.ID)
 			p.JobIDs = append(p.JobIDs, j.ID)
-			if c.Image == "" && !hostOK {
+			if c.Image == "" {
+				// Jobs laufen nur noch in Containern – nie direkt auf dem Rechner.
 				j.Status, j.ExitCode, j.Finished = "failed", 126, &now
-				s.appendLog(j.ID, []byte("■ Abgelehnt: Jobs ohne image laufen direkt auf dem Rechner. Das braucht beides:\n"+
-					"  das Repo ist freigegeben (git -C <data>/repos/"+repo+".git config saga.hostjobs true)\n"+
-					"  und der Push kam von einem Token mit Rolle host.\n  Besser: image angeben.\n"))
+				s.appendLog(j.ID, []byte("■ Abgelehnt: Jeder Job braucht ein image. Jobs direkt auf dem Rechner gibt es in Saga nicht.\n"))
 			}
 		}
 		s.publish("pipeline", repo, fmt.Sprintf("Lauf %s gestartet: %s", p.ID, strings.Join(names, ", ")))
@@ -518,10 +535,22 @@ func (s *Server) cancelJob(j *Job) {
 	}
 }
 
+// dispatch vergibt wartende Jobs an freie Runner-Plätze. Lande-Jobs (Ref land/…)
+// gehen vor: Sie entscheiden, wann main weiterrückt, und damit über die Zeit
+// bis deploy-bereit.
 func (s *Server) dispatch() {
+	for runde := 0; runde < 2; runde++ {
+		if !s.dispatchRunde(runde == 0) {
+			return
+		}
+	}
+}
+
+// dispatchRunde vergibt Lande-Jobs (nurLanden) oder alle übrigen; false = kein Platz mehr frei.
+func (s *Server) dispatchRunde(nurLanden bool) bool {
 	for _, id := range s.jobOrder {
 		j := s.jobs[id]
-		if j.Status != "queued" {
+		if j.Status != "queued" || strings.HasPrefix(j.Ref, "land/") != nurLanden {
 			continue
 		}
 		var pick *RunnerInfo
@@ -531,7 +560,7 @@ func (s *Server) dispatch() {
 			}
 		}
 		if pick == nil {
-			return
+			return false
 		}
 		cp := *j
 		cp.Attempt++
@@ -546,9 +575,10 @@ func (s *Server) dispatch() {
 				s.appendLog(j.ID, []byte(fmt.Sprintf("\n── Versuch %d (Job wurde neu eingereiht) ──\n", j.Attempt)))
 			}
 		default:
-			return
+			return false
 		}
 	}
+	return true
 }
 
 func (s *Server) updatePipeline(p *Pipeline) {
@@ -1049,7 +1079,47 @@ func (s *Server) reconcile() {
 			s.mu.Lock()
 			s.publish("pipeline", repo, fmt.Sprintf("Lauf für %s@%s fehlte nach Neustart – wird nachgeholt", branch, heads[ref][:8]))
 			s.mu.Unlock()
-			s.onPush(repo, ref, heads[ref], heads[ref], false) // ohne Pusher: keine Host-Jobs
+			s.onPush(repo, ref, heads[ref], heads[ref])
 		}
 	}
+}
+
+// waechter beendet Jobs, von denen der Runner nichts mehr meldet: Ohne ihn
+// bliebe ein Platz belegt und eine Landung hinge, bis der Runner neu verbindet.
+func (s *Server) waechter() {
+	for {
+		time.Sleep(30 * time.Second)
+		s.pruefeVerschollene(time.Now())
+	}
+}
+
+// pruefeVerschollene setzt Jobs auf rot, die länger als ihre Zeitgrenze plus
+// zwei Minuten laufen (unter s.mu).
+func (s *Server) pruefeVerschollene(jetzt time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, j := range s.jobs {
+		if j.Status != "running" || j.Started == nil {
+			continue
+		}
+		grenze := time.Duration(j.Timeout) * time.Second
+		if grenze <= 0 {
+			grenze = 30 * time.Minute
+		}
+		if jetzt.Sub(*j.Started) < grenze+2*time.Minute {
+			continue
+		}
+		j.Status, j.ExitCode, j.Finished = "failed", 124, &jetzt
+		if j.slot {
+			j.slot = false
+			if ri := s.runners[j.Runner]; ri != nil && ri.Busy > 0 {
+				ri.Busy--
+			}
+		}
+		s.appendLog(j.ID, []byte("\n■ Keine Rückmeldung vom Runner über die Zeitgrenze hinaus – als rot gewertet\n"))
+		s.publish("job", j.Repo, fmt.Sprintf("Job %s (%s): keine Rückmeldung vom Runner – rot", j.Name, j.ID))
+		s.updatePipeline(s.pipelines[j.PipelineID])
+	}
+	s.dispatch()
+	s.markDirty()
 }

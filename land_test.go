@@ -149,9 +149,9 @@ func TestMainIstGeschuetzt(t *testing.T) {
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/feature")
 }
 
-func TestJobOhneImageBrauchtFreigabe(t *testing.T) {
+func TestJobOhneImageWirdAbgelehnt(t *testing.T) {
 	s, ts, work := setup(t)
-	commitFile(t, work, ".saga.yml", "jobs:\n  host:\n    run:\n      - echo auf dem Mac\n  kiste:\n    image: alpine:3.20\n    run:\n      - echo ok\n", "Start")
+	commitFile(t, work, ".saga.yml", "jobs:\n  host:\n    run:\n      - id\n  kiste:\n    image: alpine:3.20\n    run:\n      - echo ok\n", "Start")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
 	var st stateView
 	getJSON(t, ts.URL+"/api/state", &st)
@@ -162,25 +162,14 @@ func TestJobOhneImageBrauchtFreigabe(t *testing.T) {
 	if jobs["host"] != "failed" || jobs["kiste"] != "queued" {
 		t.Fatalf("erwartet host=failed, kiste=queued, bekommen %v", jobs)
 	}
-	hostID := ""
-	s.mu.Lock()
-	for id, j := range s.jobs {
-		if j.Name == "host" {
-			hostID = id
-		}
-	}
-	s.mu.Unlock()
-	if b, _ := os.ReadFile(s.logPath(hostID)); !strings.Contains(string(b), "Abgelehnt: Jobs ohne image") {
-		t.Fatalf("Begründung fehlt im Log: %q", b)
-	}
-	// Mit Freigabe läuft der Host-Job normal an.
+	// Auch eine alte Freigabe im Repo ändert nichts mehr.
 	exec.Command("git", "-C", s.repoDir("probe"), "config", "saga.hostjobs", "true").Run()
 	commitFile(t, work, "b.txt", "b", "Zwei")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
 	getJSON(t, ts.URL+"/api/state", &st)
 	for _, j := range st.Pipelines[0].Jobs {
-		if j.Status != "queued" {
-			t.Fatalf("nach Freigabe: %s ist %s", j.Name, j.Status)
+		if j.Name == "host" && j.Status != "failed" {
+			t.Fatalf("Job ohne image trotz alter Freigabe: %s", j.Status)
 		}
 	}
 }
@@ -300,31 +289,6 @@ func tokenDazu(t *testing.T, s *Server, e tokenEintrag) string {
 	time.Sleep(10 * time.Millisecond)
 	writeTokens(path, append(list, e))
 	return tok
-}
-
-// loki-Fund: Ein Token mit schreiben durfte im freigegebenen Repo Host-Jobs starten.
-func TestHostJobBrauchtRolleHost(t *testing.T) {
-	s, ts, work := setup(t)
-	schreiber := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"schreiben"}})
-	commitFile(t, work, ".saga.yml", "jobs:\n  host:\n    run:\n      - id\n", "Start")
-	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
-	exec.Command("git", "-C", s.repoDir("probe"), "config", "saga.hostjobs", "true").Run()
-
-	pushUnd := func(tok, msg string) string {
-		commitFile(t, work, msg+".txt", msg, msg)
-		if out, err := gitTry(work, gitAuthEnv(tok), "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work"); err != nil {
-			t.Fatalf("Push: %v %s", err, out)
-		}
-		var st stateView
-		getJSON(t, ts.URL+"/api/state", &st)
-		return st.Pipelines[0].Jobs[0].Status
-	}
-	if got := pushUnd(schreiber, "agent"); got != "failed" {
-		t.Fatalf("Host-Job vom schreiben-Token: %s statt failed", got)
-	}
-	if got := pushUnd(testToken, "host"); got != "queued" {
-		t.Fatalf("Host-Job vom host-Token: %s statt queued", got)
-	}
 }
 
 // loki-Fund: Ein Branch ohne .saga.yml landete ungetestet auf main.
@@ -556,5 +520,149 @@ func TestMergeTrainTestetGleichzeitigUndSortiertRotAus(t *testing.T) {
 	}
 	if exec.Command("git", "-C", s.repoDir("probe"), "merge-base", "--is-ancestor", bSHA, "main").Run() == nil {
 		t.Fatal("der rote Stand b ist auf main gelandet")
+	}
+}
+
+// mimir/Fable: Auf dem Mac ist refs/heads/MAIN dieselbe Datei wie refs/heads/main.
+func TestMainSchutzUnabhaengigVonSchreibweise(t *testing.T) {
+	_, ts, work := setup(t)
+	commitFile(t, work, "a.txt", "a", "Start")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	commitFile(t, work, "a.txt", "b", "Vorbei am Schutz?")
+	for _, ziel := range []string{"HEAD:refs/heads/MAIN", "HEAD:refs/heads/Main", "HEAD:refs/heads/land/x"} {
+		if out, err := gitTry(work, gitAuthEnv(testToken), "push", "-q", ts.URL+"/git/probe.git", ziel); err == nil {
+			t.Errorf("%s wurde angenommen: %s", ziel, out)
+		}
+	}
+}
+
+// Fable: Ein Branch darf seine eigenen Tests nicht entschärfen, um grün zu landen.
+func TestLandungNimmtTestsAusMain(t *testing.T) {
+	s, ts, work := setup(t)
+	commitFile(t, work, ".saga.yml", "jobs:\n  streng:\n    image: alpine:3.20\n    run:\n      - echo streng\n", "Start")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	git(t, work, "checkout", "-q", "-b", "schummeln")
+	commitFile(t, work, ".saga.yml", "jobs:\n  locker:\n    image: alpine:3.20\n    run:\n      - true\n", "Tests entschärft")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "schummeln")
+	g := steuerRunner(t, ts.URL, func(j *Job) int {
+		if j.Name == "streng" {
+			return 1 // die echten Tests schlagen fehl
+		}
+		return 0
+	})
+	anmelden(t, ts, "schummeln")
+	warteAuf(t, "Landung entschieden", func() bool {
+		g.freigeben(t, ts.URL)
+		st := landungen(t, ts)["schummeln"].Status
+		return st != "" && st != "wartet" && st != "testet"
+	})
+	if l := landungen(t, ts)["schummeln"]; l.Status != "rot" {
+		t.Fatalf("erwartet rot mit den Tests aus main, bekommen %+v", l)
+	}
+	if strings.Contains(gitOutIn(s.repoDir("probe"), "show", "main:.saga.yml"), "locker") {
+		t.Fatal("entschärfte Tests sind auf main gelandet")
+	}
+}
+
+// Fable: Lande-Jobs gehen vor Branch-Läufen an freie Plätze.
+func TestLandeJobsHabenVorrang(t *testing.T) {
+	s, ts, _ := setup(t)
+	s.mu.Lock()
+	jetzt := time.Now()
+	for _, j := range []*Job{
+		{ID: "j901", Repo: "probe", Ref: "work", SHA: strings.Repeat("a", 40), Name: "branch", Image: "alpine", Status: "queued", Queued: jetzt},
+		{ID: "j902", Repo: "probe", Ref: "land/a", SHA: strings.Repeat("b", 40), Name: "landen", Image: "alpine", Status: "queued", Queued: jetzt},
+	} {
+		s.jobs[j.ID] = j
+		s.jobOrder = append(s.jobOrder, j.ID) // der Branch-Job steht vorn
+	}
+	s.mu.Unlock()
+	resp, err := http.Get(ts.URL + "/runner/connect?name=eng&slots=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	dec := json.NewDecoder(resp.Body)
+	for {
+		var m runnerMsg
+		if err := dec.Decode(&m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Type == "job" {
+			if m.Job.Ref != "land/a" {
+				t.Fatalf("erster Job ist %s (%s), erwartet der Lande-Job", m.Job.Name, m.Job.Ref)
+			}
+			return
+		}
+	}
+}
+
+// Fable: Von einem Job kommt nie eine Fertig-Meldung – der Platz darf nicht ewig belegt bleiben.
+func TestVerschollenerJobWirdRot(t *testing.T) {
+	s, ts, work := setup(t)
+	commitFile(t, work, ".saga.yml", gruen, "Start")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
+	g := steuerRunner(t, ts.URL, func(*Job) int { return 0 }) // nimmt an, meldet nie fertig
+	_ = g
+	warteAuf(t, "Job läuft", func() bool {
+		var st stateView
+		getJSON(t, ts.URL+"/api/state", &st)
+		return st.Pipelines[0].Jobs[0].Status == "running"
+	})
+	s.pruefeVerschollene(time.Now().Add(10 * time.Minute)) // noch in der Frist
+	var st stateView
+	getJSON(t, ts.URL+"/api/state", &st)
+	if st.Pipelines[0].Jobs[0].Status != "running" {
+		t.Fatal("Job vor Ablauf der Frist beendet")
+	}
+	s.pruefeVerschollene(time.Now().Add(40 * time.Minute))
+	getJSON(t, ts.URL+"/api/state", &st)
+	if st.Pipelines[0].Jobs[0].Status != "failed" || st.Pipelines[0].Status != "failed" {
+		t.Fatalf("verschollener Job nicht rot: %+v", st.Pipelines[0])
+	}
+	s.mu.Lock()
+	busy := s.runners["zug"].Busy
+	s.mu.Unlock()
+	if busy != 0 {
+		t.Fatalf("Platz nicht freigegeben: busy=%d", busy)
+	}
+}
+
+// Fable: Absturz zwischen dem Tausch auf main und dem Speichern – die Landung
+// darf danach nicht als „nichts zu landen“ abgelehnt werden.
+func TestGelandetNachAbsturzErkannt(t *testing.T) {
+	s, ts, work := setup(t)
+	defer fakeRunner(t, ts.URL, 0)()
+	commitFile(t, work, ".saga.yml", gruen, "Start")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	git(t, work, "checkout", "-q", "-b", "a")
+	commitFile(t, work, "a.txt", "a", "a")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "a")
+	git(t, work, "checkout", "-q", "main")
+	git(t, work, "checkout", "-q", "-b", "b")
+	commitFile(t, work, "b.txt", "b", "b")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "b")
+	if r := land(t, ts, "a"); r.Landing.Status != "gelandet" {
+		t.Fatalf("a: %+v", r.Landing)
+	}
+	r := land(t, ts, "b")
+	if r.Landing.Status != "gelandet" {
+		t.Fatalf("b: %+v", r.Landing)
+	}
+	// Zustand wie nach dem Absturz: main steht auf dem Kandidaten, die Landung gilt als offen.
+	s.mu.Lock()
+	l := s.landings[r.Landing.ID]
+	l.Status, l.Finished, l.Note = "wartet", nil, ""
+	s.kickLanding("probe")
+	s.mu.Unlock()
+	warteAuf(t, "Landung entschieden", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return !l.offen()
+	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l.Status != "gelandet" || !strings.Contains(l.Note, "nach Neustart") {
+		t.Fatalf("erwartet gelandet (nach Neustart erkannt), bekommen %s: %s", l.Status, l.Note)
 	}
 }

@@ -1,12 +1,23 @@
-# Saga prüft sich selbst.
+# Saga prüft sich selbst – im Container wie jedes andere Repo (keine Jobs direkt auf dem Rechner).
 jobs:
   vet:
+    image: golang:1.27-trixie
+    setup: &vorbereitung
+      files: [go.sum]
+      run:
+        - go mod download
+        - go build ./... # Abhängigkeiten einmal übersetzen, landen im Build-Cache
     run:
       - go vet ./...
   test:
+    image: golang:1.27-trixie
+    timeout: 900
+    setup: *vorbereitung
     run:
-      - go test -count=1 -v ./...
+      - go test -race -count=1 ./...
   build:
+    image: golang:1.27-trixie
+    setup: *vorbereitung
     run:
       - go build -o saga .
       - ./saga 2>&1 | grep -q Aufruf

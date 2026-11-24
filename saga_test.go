@@ -39,7 +39,7 @@ func newTestServer(t *testing.T, data string) (*Server, error) {
 	t.Helper()
 	if _, err := os.Stat(filepath.Join(data, "tokens.json")); err != nil {
 		if err := writeTokens(filepath.Join(data, "tokens.json"), []tokenEintrag{
-			{Name: "test", Rollen: []string{"lesen", "schreiben", "runner", "host"}, Hash: tokenHash(testToken)},
+			{Name: "test", Rollen: []string{"lesen", "schreiben", "runner"}, Hash: tokenHash(testToken)},
 		}); err != nil {
 			t.Fatal(err)
 		}
