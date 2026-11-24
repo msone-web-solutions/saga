@@ -67,7 +67,7 @@ Fundstellen, Summenzeile), das Log-Ende und den Aufruf für das volle Log.
 
     jobs:
       test:
-        image: alpine:3.20   # optional, ohne image läuft der Job direkt auf dem Runner
+        image: alpine:3.20   # Pflicht: Jobs laufen nur in Containern
         setup:               # optional: einmal ausführen und einfrieren,
           files: [composer.lock]   # solange diese Dateien gleich bleiben
           run:
