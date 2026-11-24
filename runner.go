@@ -27,6 +27,7 @@ type runner struct {
 	mu        sync.Mutex
 	cancels   map[string]context.CancelFunc
 	pool      *pool
+	images    string
 	prepLocks map[string]*sync.Mutex
 }
 
@@ -39,6 +40,7 @@ func runRunner(args []string) {
 	work := fs.String("work", "data/runner", "Arbeitsordner")
 	warm := fs.Int("warm", 2, "vorgehaltene warme Sandboxes je Repo und Image (0 = aus)")
 	tokenDatei := fs.String("token-datei", "", "Datei mit dem Runner-Token (Rolle runner); sonst SAGA_TOKEN")
+	images := fs.String("images", "images", "Ordner mit den Saga-Images (ausgang)")
 	fs.Parse(args)
 	tok := strings.TrimSpace(os.Getenv("SAGA_TOKEN"))
 	if *tokenDatei != "" {
@@ -57,14 +59,17 @@ func runRunner(args []string) {
 	}, *name) + "-"
 	cleanupSandboxes(prefix)
 	if err := ensureJobNetz(); err != nil {
-		log.Printf("WARNUNG: abgeschottetes Job-Netz %s fehlt (%v) – Container-Jobs schlagen fehl, bis Docker läuft", jobNetz, err)
+		log.Printf("WARNUNG: Job-Netz %s fehlt (%v) – Container-Jobs werden neu eingereiht, bis Docker läuft", jobNetz, err)
+	}
+	if err := ensureAusgang(*images); err != nil {
+		log.Printf("WARNUNG: Ausgangs-Proxy fehlt (%v) – Jobs mit Netz werden neu eingereiht, bis er läuft", err)
 	}
 
 	abs, _ := filepath.Abs(*work)
 	os.RemoveAll(abs)
 	os.MkdirAll(abs, 0o755)
 	r := &runner{server: *server, name: *name, work: abs, slots: *slots, token: tok, cancels: map[string]context.CancelFunc{},
-		pool: newPool(prefix, *warm), prepLocks: map[string]*sync.Mutex{}}
+		pool: newPool(prefix, *warm), images: *images, prepLocks: map[string]*sync.Mutex{}}
 	for {
 		err := r.connect()
 		log.Printf("Verbindung beendet (%v) – neuer Versuch in 1 s", err)
