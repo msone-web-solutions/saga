@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -39,13 +40,28 @@ func runRunner(args []string) {
 	work := fs.String("work", "data/runner", "Arbeitsordner")
 	warm := fs.Int("warm", 2, "vorgehaltene warme Sandboxes je Repo und Image (0 = aus)")
 	fs.Parse(args)
-	cleanupSandboxes()
+	prefix := "saga-" + strings.Map(func(c rune) rune {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+			return c
+		}
+		return '_'
+	}, *name) + "-"
+	cleanupSandboxes(prefix)
 
 	abs, _ := filepath.Abs(*work)
+	// Prozesse direkter Jobs (ohne Container), die einen Absturz des Runners überlebt haben.
+	if left, _ := filepath.Glob(filepath.Join(abs, "*.pgid")); len(left) > 0 {
+		for _, f := range left {
+			b, _ := os.ReadFile(f)
+			if pgid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pgid > 1 {
+				syscall.Kill(-pgid, syscall.SIGKILL)
+			}
+		}
+	}
 	os.RemoveAll(abs)
 	os.MkdirAll(abs, 0o755)
 	r := &runner{server: *server, name: *name, work: abs, slots: *slots, cancels: map[string]context.CancelFunc{},
-		pool: newPool(*warm), prepLocks: map[string]*sync.Mutex{}}
+		pool: newPool(prefix, *warm), prepLocks: map[string]*sync.Mutex{}}
 	for {
 		err := r.connect()
 		log.Printf("Verbindung beendet (%v) – neuer Versuch in 1 s", err)
@@ -78,8 +94,10 @@ func (r *runner) connect() error {
 			go r.run(m.Job)
 		case "cancel":
 			r.mu.Lock()
-			if c := r.cancels[m.ID]; c != nil {
-				c()
+			for key, c := range r.cancels {
+				if strings.HasPrefix(key, m.ID+"/") {
+					c()
+				}
 			}
 			r.mu.Unlock()
 		}
@@ -123,13 +141,23 @@ func (r *runner) post(path string, body []byte) {
 	}
 }
 
+// defaultTimeout gilt, wenn der Job keine eigene Zeitgrenze nennt – ein
+// hängender Job darf keinen Platz für immer belegen.
+const defaultTimeout = 30 * time.Minute
+
 func (r *runner) run(j *Job) {
-	ctx, cancel := context.WithCancel(context.Background())
+	limit := defaultTimeout
+	if j.Timeout > 0 {
+		limit = time.Duration(j.Timeout) * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	key := fmt.Sprintf("%s/%d", j.ID, j.Attempt)
 	r.mu.Lock()
-	r.cancels[j.ID] = cancel
+	r.cancels[key] = cancel
 	r.mu.Unlock()
-	dir := filepath.Join(r.work, j.ID)
+	dir := filepath.Join(r.work, fmt.Sprintf("%s-%d", j.ID, j.Attempt))
 	out := &logBuf{}
+	logPath := fmt.Sprintf("/runner/jobs/%s/log?attempt=%d", j.ID, j.Attempt)
 
 	// Log in kleinen Häppchen laufend an den Server schicken.
 	stop := make(chan struct{})
@@ -142,11 +170,11 @@ func (r *runner) run(j *Job) {
 			select {
 			case <-t.C:
 				if b := out.take(); b != nil {
-					r.post("/runner/jobs/"+j.ID+"/log", b)
+					r.post(logPath, b)
 				}
 			case <-stop:
 				if b := out.take(); b != nil {
-					r.post("/runner/jobs/"+j.ID+"/log", b)
+					r.post(logPath, b)
 				}
 				return
 			}
@@ -154,16 +182,19 @@ func (r *runner) run(j *Job) {
 	}()
 
 	exit := r.execute(ctx, j, dir, out)
-	if ctx.Err() != nil {
+	if ctx.Err() == context.DeadlineExceeded {
+		fmt.Fprintf(out, "■ Zeitgrenze von %d s überschritten – abgebrochen\n", int(limit.Seconds()))
+		exit = 124
+	} else if ctx.Err() != nil {
 		fmt.Fprintln(out, "■ abgebrochen")
 	}
 	close(stop)
 	<-flushed
-	body, _ := json.Marshal(map[string]any{"runner": r.name, "exit": exit})
+	body, _ := json.Marshal(map[string]any{"runner": r.name, "exit": exit, "attempt": j.Attempt})
 	r.post("/runner/jobs/"+j.ID+"/done", body)
 
 	r.mu.Lock()
-	delete(r.cancels, j.ID)
+	delete(r.cancels, key)
 	r.mu.Unlock()
 	cancel()
 	os.RemoveAll(dir)
@@ -209,6 +240,9 @@ func (r *runner) execute(ctx context.Context, j *Job, dir string, out *logBuf) i
 		fmt.Fprintln(out, "Start fehlgeschlagen:", err)
 		return 1
 	}
-	r.post("/runner/jobs/"+j.ID+"/started", nil)
+	pgidFile := dir + ".pgid"
+	os.WriteFile(pgidFile, []byte(strconv.Itoa(c.Process.Pid)), 0o644)
+	defer os.Remove(pgidFile)
+	r.post("/runner/jobs/"+j.ID+"/started", []byte(fmt.Sprintf(`{"attempt":%d}`, j.Attempt)))
 	return exitCode(c.Wait())
 }

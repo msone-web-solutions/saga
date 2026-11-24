@@ -25,7 +25,36 @@ import (
 
 type waitJob struct {
 	*Job
-	LogTail string `json:"log_tail,omitempty"`
+	Failures []string `json:"failures,omitempty"` // auffällige Zeilen aus dem ganzen Log
+	LogTail  string   `json:"log_tail,omitempty"`
+}
+
+var (
+	ansiSeq  = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+	failLine = regexp.MustCompile(`^\s*(⨯|✗|✘|×|FAILED\b|FAIL\b|--- FAIL|not ok\b|ERROR\b|Error:|error:|error\[|E\s{2,}\S|Fatal\b|panic:|Failed asserting|AssertionError|[-+]'|at \S+:\d+\s*$|\S+:\d+(:\d+)?: )|\bTests:\s+\d|\b\d+ (failed|passed)\b|^(FAIL|ok)\s+\S+\s+[0-9.]+s`)
+)
+
+// failureLines zieht aus dem ganzen Log die Zeilen, die nach Fehler aussehen:
+// rote Tests, Abweichungen, Fundstellen und Summenzeilen. So reicht die Ausgabe
+// von "saga wait" auch dann, wenn das Log-Ende nur die letzten Fehler zeigt.
+func failureLines(log string, limit int) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(ansiSeq.ReplaceAllString(log, ""), "\n") {
+		line = strings.TrimRight(line, " \t\r")
+		if len(line) > 300 {
+			line = line[:300] + "…"
+		}
+		if !failLine.MatchString(line) || seen[line] {
+			continue
+		}
+		seen[line] = true
+		if len(out) == limit {
+			return append(out, "… weitere Fehlerzeilen im vollen Log")
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 type waitResult struct {
@@ -84,6 +113,11 @@ func (s *Server) apiWait(w http.ResponseWriter, r *http.Request) {
 			for i := range res.Jobs {
 				if st := res.Jobs[i].Status; st == "failed" || (res.TimedOut && st == "running") {
 					res.Jobs[i].LogTail = tailFile(s.logPath(res.Jobs[i].ID), lines)
+					if st == "failed" {
+						if b, err := os.ReadFile(s.logPath(res.Jobs[i].ID)); err == nil && len(b) <= 8<<20 {
+							res.Jobs[i].Failures = failureLines(string(b), 60)
+						}
+					}
 				}
 			}
 			writeJSON(w, res)
@@ -170,7 +204,7 @@ func runWait(args []string) {
 	server := fs.String("server", envOr("SAGA_SERVER", "http://127.0.0.1:7420"), "Adresse des Servers")
 	repo := fs.String("repo", "", "Repo-Name (Standard: aus den Remotes des Arbeitsordners)")
 	timeout := fs.Int("timeout", 600, "höchstens so viele Sekunden warten")
-	lines := fs.Int("lines", 40, "Log-Zeilen je rotem Job")
+	lines := fs.Int("lines", 25, "Zeilen vom Log-Ende je rotem Job")
 	asJSON := fs.Bool("json", false, "Ergebnis als JSON ausgeben")
 	fs.Parse(args)
 
@@ -206,7 +240,7 @@ func runWait(args []string) {
 		os.Stdout.Write(bytes.TrimSpace(body))
 		fmt.Println()
 	} else {
-		printWait(&res)
+		printWait(&res, *server)
 	}
 	switch {
 	case res.TimedOut:
@@ -231,7 +265,7 @@ func secs(ms int64) string {
 	return strings.Replace(fmt.Sprintf("%.1f s", float64(ms)/1000), ".", ",", 1)
 }
 
-func printWait(res *waitResult) {
+func printWait(res *waitResult, server string) {
 	p := res.Pipeline
 	status := p.Status
 	if res.TimedOut {
@@ -260,8 +294,14 @@ func printWait(res *waitResult) {
 		fmt.Printf("  %s %-16s %-9s %s%s\n", mark, j.Name, j.Status, secs(j.DurationMs), extra)
 	}
 	for _, j := range res.Jobs {
+		if len(j.Failures) > 0 {
+			fmt.Printf("\n── %s (%s): Fehlerzeilen aus dem ganzen Log ──\n%s\n", j.Name, j.ID, strings.Join(j.Failures, "\n"))
+		}
 		if j.LogTail != "" {
-			fmt.Printf("\n── Log %s (%s), Ende ──\n%s\n", j.Name, j.ID, j.LogTail)
+			fmt.Printf("\n── %s (%s): Log-Ende ──\n%s\n", j.Name, j.ID, j.LogTail)
+		}
+		if j.Status == "failed" || j.LogTail != "" {
+			fmt.Printf("\nVolles Log: curl -s %s/api/jobs/%s/log\n", server, j.ID)
 		}
 	}
 }

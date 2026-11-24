@@ -22,20 +22,22 @@ const sandboxSleep = "2147483647"
 
 type pool struct {
 	mu       sync.Mutex
+	prefix   string // "saga-<runner>-", damit sich mehrere Runner nicht in die Quere kommen
 	size     int
 	seq      int
 	ready    map[string][]string
 	starting map[string]int
 }
 
-func newPool(size int) *pool {
-	return &pool{size: size, ready: map[string][]string{}, starting: map[string]int{}}
+func newPool(prefix string, size int) *pool {
+	return &pool{prefix: prefix, size: size, ready: map[string][]string{}, starting: map[string]int{}}
 }
 
-// cleanupSandboxes räumt Container aus früheren Läufen weg.
-func cleanupSandboxes() {
-	for _, prefix := range []string{"saga-warm-", "saga-job-", "saga-prep-build-"} {
-		out, _ := exec.Command("docker", "ps", "-aq", "--filter", "name="+prefix).Output()
+// cleanupSandboxes räumt Container aus früheren Läufen dieses Runners weg –
+// nur die eigenen, andere Runner auf demselben Rechner bleiben unberührt.
+func cleanupSandboxes(prefix string) {
+	for _, kind := range []string{"warm-", "job-", "prep-build-"} {
+		out, _ := exec.Command("docker", "ps", "-aq", "--filter", "name=^/"+prefix+kind).Output()
 		if ids := strings.Fields(string(out)); len(ids) > 0 {
 			exec.Command("docker", append([]string{"rm", "-f"}, ids...)...).Run()
 		}
@@ -76,7 +78,7 @@ func (p *pool) fill(key, repo, image string) {
 		}
 		p.starting[key]++
 		p.seq++
-		name := fmt.Sprintf("saga-warm-%d-%d", os.Getpid(), p.seq)
+		name := fmt.Sprintf("%swarm-%d-%d", p.prefix, os.Getpid(), p.seq)
 		p.mu.Unlock()
 
 		err := startSandbox(context.Background(), name, repo, image)
@@ -161,7 +163,7 @@ func (r *runner) prepare(ctx context.Context, j *Job, dir string, out io.Writer)
 		return tag, nil
 	}
 	t0 := time.Now()
-	name := "saga-prep-build-" + key
+	name := r.pool.prefix + "prep-build-" + key
 	removeSandbox(name)
 	if err := startSandbox(ctx, name, j.Repo, j.Image); err != nil {
 		return "", err
@@ -206,7 +208,7 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 	} else {
 		kind = "kalt"
 		t0 := time.Now()
-		name = "saga-job-" + j.ID
+		name = fmt.Sprintf("%sjob-%s-%d", r.pool.prefix, j.ID, j.Attempt)
 		removeSandbox(name)
 		if err := startSandbox(ctx, name, j.Repo, image); err != nil {
 			fmt.Fprintln(out, "Sandbox starten fehlgeschlagen:", err)
@@ -238,7 +240,7 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		fmt.Fprintln(out, "Start fehlgeschlagen:", err)
 		return 1
 	}
-	r.post("/runner/jobs/"+j.ID+"/started", []byte(`{"sandbox":"`+kind+`"}`))
+	r.post("/runner/jobs/"+j.ID+"/started", []byte(fmt.Sprintf(`{"sandbox":%q,"attempt":%d}`, kind, j.Attempt)))
 	return exitCode(c.Wait())
 }
 

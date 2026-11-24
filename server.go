@@ -44,8 +44,12 @@ type Job struct {
 	Started    *time.Time `json:"started,omitempty"`
 	Finished   *time.Time `json:"finished,omitempty"`
 	ExitCode   int        `json:"exit_code"`
-	StartMs    int64      `json:"start_ms"`    // Push fertig → Skript läuft
-	DurationMs int64      `json:"duration_ms"` // Skript-Laufzeit
+	StartMs    int64      `json:"start_ms"`          // Push fertig → Skript läuft
+	DurationMs int64      `json:"duration_ms"`       // Skript-Laufzeit
+	Attempt    int        `json:"attempt"`           // zählt jede Vergabe an einen Runner
+	Timeout    int        `json:"timeout,omitempty"` // Zeitgrenze in Sekunden (0 = Standard des Runners)
+
+	slot bool // belegt gerade einen Platz beim Runner
 }
 
 // Setup beschreibt Schritte, deren Ergebnis eingefroren und wiederverwendet wird,
@@ -93,9 +97,10 @@ type Event struct {
 
 type pipelineCfg struct {
 	Jobs map[string]struct {
-		Image string   `yaml:"image"`
-		Setup *Setup   `yaml:"setup"`
-		Run   []string `yaml:"run"`
+		Image   string   `yaml:"image"`
+		Setup   *Setup   `yaml:"setup"`
+		Run     []string `yaml:"run"`
+		Timeout int      `yaml:"timeout"`
 	} `yaml:"jobs"`
 }
 
@@ -169,7 +174,13 @@ func newServer(abs string) (*Server, error) {
 		changed:   make(chan struct{}),
 	}
 	s.evFile, _ = os.OpenFile(filepath.Join(abs, "events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if old, _ := filepath.Glob(filepath.Join(abs, "push-*")); len(old) > 0 {
+		for _, f := range old { // Reste abgebrochener Uploads
+			os.Remove(f)
+		}
+	}
 	s.load()
+	s.reconcile()
 	go s.saver()
 	return s, nil
 }
@@ -409,7 +420,8 @@ func (s *Server) onPush(repo, ref, old, sha string) {
 		for _, n := range names {
 			c := cfg.Jobs[n]
 			j := &Job{ID: s.newID("j"), PipelineID: p.ID, Repo: repo, Ref: branch, SHA: sha, Name: n,
-				Image: c.Image, Setup: c.Setup, Script: c.Run, Status: "queued", Queued: now}
+				Image: c.Image, Setup: c.Setup, Script: c.Run, Timeout: c.Timeout, Status: "queued", Queued: now}
+			os.Remove(s.logPath(j.ID))
 			s.jobs[j.ID] = j
 			s.jobOrder = append(s.jobOrder, j.ID)
 			p.JobIDs = append(p.JobIDs, j.ID)
@@ -461,11 +473,17 @@ func (s *Server) dispatch() {
 			return
 		}
 		cp := *j
+		cp.Attempt++
 		select {
 		case pick.ch <- runnerMsg{Type: "job", Job: &cp}:
 			pick.Busy++
 			j.Status = "running"
 			j.Runner = pick.Name
+			j.Attempt = cp.Attempt
+			j.slot = true
+			if j.Attempt > 1 {
+				s.appendLog(j.ID, []byte(fmt.Sprintf("\n── Versuch %d (Job wurde neu eingereiht) ──\n", j.Attempt)))
+			}
 		default:
 			return
 		}
@@ -507,6 +525,10 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	ri := &RunnerInfo{Name: name, Slots: slots, Connected: time.Now(), ch: make(chan runnerMsg, 256)}
 	s.mu.Lock()
+	if s.runners[name] != nil {
+		// Derselbe Runner meldet sich neu, bevor die alte Verbindung als tot erkannt ist.
+		s.requeueRunner(name)
+	}
 	s.runners[name] = ri
 	s.publish("runner", "", fmt.Sprintf("Runner %s verbunden (%d Plätze)", name, slots))
 	s.dispatch()
@@ -530,11 +552,7 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 			s.mu.Lock()
 			if s.runners[name] == ri {
 				delete(s.runners, name)
-				for _, j := range s.jobs {
-					if j.Runner == name && j.Status == "running" {
-						j.Status, j.Runner, j.Started = "queued", "", nil
-					}
-				}
+				s.requeueRunner(name)
 				s.publish("runner", "", fmt.Sprintf("Runner %s getrennt – seine Jobs zurück in die Warteschlange", name))
 				s.dispatch()
 				s.markDirty()
@@ -545,15 +563,37 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// requeueRunner stellt die laufenden Jobs eines weggefallenen Runners zurück
+// in die Warteschlange (unter s.mu).
+func (s *Server) requeueRunner(name string) {
+	for _, j := range s.jobs {
+		if j.Runner != name {
+			continue
+		}
+		j.slot = false
+		if j.Status == "running" {
+			j.Status, j.Runner, j.Started = "queued", "", nil
+		}
+	}
+}
+
+func (s *Server) appendLog(id string, chunk []byte) {
+	if f, err := os.OpenFile(s.logPath(id), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		f.Write(chunk)
+		f.Close()
+	}
+}
+
 func (s *Server) runnerStarted(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Sandbox string `json:"sandbox"`
+		Attempt int    `json:"attempt"`
 	}
 	json.NewDecoder(r.Body).Decode(&body)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j := s.jobs[r.PathValue("id")]
-	if j == nil || j.Status != "running" {
+	if j == nil || j.Status != "running" || body.Attempt != j.Attempt {
 		return
 	}
 	now := time.Now()
@@ -580,14 +620,15 @@ func (s *Server) runnerLog(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.jobs[id] == nil {
+	j := s.jobs[id]
+	if j == nil {
 		http.NotFound(w, r)
 		return
 	}
-	if f, err := os.OpenFile(s.logPath(id), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
-		f.Write(chunk)
-		f.Close()
+	if a, _ := strconv.Atoi(r.URL.Query().Get("attempt")); a != j.Attempt {
+		return // Nachzügler eines früheren Versuchs
 	}
+	s.appendLog(id, chunk)
 	for ch := range s.logSubs[id] {
 		select {
 		case ch <- chunk:
@@ -598,8 +639,9 @@ func (s *Server) runnerLog(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) runnerDone(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Runner string `json:"runner"`
-		Exit   int    `json:"exit"`
+		Runner  string `json:"runner"`
+		Exit    int    `json:"exit"`
+		Attempt int    `json:"attempt"`
 	}
 	json.NewDecoder(r.Body).Decode(&body)
 	s.mu.Lock()
@@ -609,10 +651,16 @@ func (s *Server) runnerDone(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if ri := s.runners[body.Runner]; ri != nil && ri.Busy > 0 {
-		ri.Busy--
+	// Nur die Meldung des aktuellen Versuchs zählt – Nachzügler eines
+	// abgebrochenen Versuchs dürfen weder das Ergebnis noch die Plätze verfälschen.
+	current := body.Attempt == j.Attempt && j.Runner == body.Runner
+	if current && j.slot {
+		j.slot = false
+		if ri := s.runners[body.Runner]; ri != nil && ri.Busy > 0 {
+			ri.Busy--
+		}
 	}
-	if j.Status == "running" && j.Runner == body.Runner {
+	if current && j.Status == "running" {
 		now := time.Now()
 		j.Finished = &now
 		j.ExitCode = body.Exit
@@ -809,6 +857,7 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 // ---------- Speichern ----------
 
 type savedState struct {
+	Seq       int                  `json:"seq"`
 	NextID    int                  `json:"next_id"`
 	Order     []string             `json:"order"`
 	JobOrder  []string             `json:"job_order"`
@@ -830,29 +879,91 @@ func (s *Server) saver() {
 	for range s.dirty {
 		time.Sleep(300 * time.Millisecond)
 		s.mu.Lock()
-		b, _ := json.Marshal(savedState{s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs})
+		b, _ := json.Marshal(savedState{s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs})
 		s.mu.Unlock()
 		tmp := filepath.Join(s.dataDir, "state.json.tmp")
-		if os.WriteFile(tmp, b, 0o644) == nil {
+		if writeSynced(tmp, b) == nil {
 			os.Rename(tmp, filepath.Join(s.dataDir, "state.json"))
 		}
 	}
 }
 
+func writeSynced(path string, b []byte) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	return err
+}
+
 func (s *Server) load() {
-	b, err := os.ReadFile(filepath.Join(s.dataDir, "state.json"))
+	path := filepath.Join(s.dataDir, "state.json")
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return
 	}
 	var st savedState
-	if json.Unmarshal(b, &st) != nil || st.Pipelines == nil {
+	if json.Unmarshal(b, &st) != nil || st.Pipelines == nil || st.Jobs == nil {
+		// Nicht stillschweigend leer starten: Datei aufheben und laut melden.
+		bad := path + ".kaputt-" + time.Now().Format("20060102-150405")
+		os.Rename(path, bad)
+		log.Printf("WARNUNG: state.json nicht lesbar, aufgehoben als %s – Läufe werden aus den Repos nachgeholt", bad)
 		return
 	}
-	s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs = st.NextID, st.Order, st.JobOrder, st.Pipelines, st.Jobs
+	s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs = st.Seq, st.NextID, st.Order, st.JobOrder, st.Pipelines, st.Jobs
 	// Läufe, die beim Beenden liefen, kommen zurück in die Warteschlange.
 	for _, j := range s.jobs {
 		if j.Status == "running" {
 			j.Status, j.Runner, j.Started = "queued", "", nil
+		}
+	}
+}
+
+// reconcile gleicht nach dem Start Repos und Läufe ab: Der Zustand wird mit
+// kurzer Verzögerung gespeichert, ein Absturz direkt nach einem Push kann den
+// Lauf also verlieren – der Commit liegt aber sicher im Repo. Für jeden
+// Branch-Stand ohne Lauf wird der Lauf nachgeholt.
+func (s *Server) reconcile() {
+	entries, _ := os.ReadDir(filepath.Join(s.dataDir, "repos"))
+	for _, e := range entries {
+		repo, ok := strings.CutSuffix(e.Name(), ".git")
+		if !ok || !e.IsDir() {
+			continue
+		}
+		known := map[string]bool{}
+		for _, p := range s.pipelines {
+			if p.Repo == repo {
+				known[p.Ref+"\x00"+p.SHA] = true
+			}
+		}
+		heads := refs(s.repoDir(repo))
+		names := make([]string, 0, len(heads))
+		for ref := range heads {
+			names = append(names, ref)
+		}
+		sort.Strings(names)
+		for _, ref := range names {
+			branch, ok := strings.CutPrefix(ref, "refs/heads/")
+			if !ok || known[branch+"\x00"+heads[ref]] {
+				continue
+			}
+			// Die höchste vergebene Nummer kann mit verloren gegangen sein.
+			for {
+				if _, err := os.Stat(s.logPath("j" + strconv.Itoa(s.nextID+1))); err != nil {
+					break
+				}
+				s.nextID++
+			}
+			s.mu.Lock()
+			s.publish("pipeline", repo, fmt.Sprintf("Lauf für %s@%s fehlte nach Neustart – wird nachgeholt", branch, heads[ref][:8]))
+			s.mu.Unlock()
+			s.onPush(repo, ref, heads[ref], heads[ref])
 		}
 	}
 }

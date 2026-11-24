@@ -18,6 +18,8 @@ func main() {
 		runRunner(os.Args[2:])
 	case "wait":
 		runWait(os.Args[2:])
+	case "last":
+		runLast(os.Args[2:])
 	default:
 		fmt.Fprintln(os.Stderr, "unbekannter Befehl:", os.Args[1])
 		os.Exit(2)

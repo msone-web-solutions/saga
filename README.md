@@ -14,6 +14,14 @@ Schlanker, Git-kompatibler Server mit eingebauter CI für Agenten-Last. POC, lä
     git remote add saga http://127.0.0.1:7420/git/<repo>.git
     git push saga main                 # Repo entsteht beim ersten Push
 
+Auf das Ergebnis warten (für Agenten: pushen, warten, bei Rot nachbessern):
+
+    git push saga HEAD && saga wait    # 0 grün, 1 rot, 2 überholt, 3 Wartezeit um, 4 kein Lauf
+    saga wait -json <sha>              # dasselbe als JSON, Optionen: -repo -timeout -lines
+
+Bei Rot zeigt `saga wait` die Fehlerzeilen aus dem ganzen Log (rote Tests, Abweichungen,
+Fundstellen, Summenzeile), das Log-Ende und den Aufruf für das volle Log.
+
 `.saga.yml` im Repo:
 
     jobs:
@@ -25,6 +33,7 @@ Schlanker, Git-kompatibler Server mit eingebauter CI für Agenten-Last. POC, lä
             - composer install
         run:
           - sh test.sh
+        timeout: 600         # optional, Sekunden; Standard 30 Minuten
 
 ## Was der POC kann
 
@@ -37,6 +46,12 @@ Schlanker, Git-kompatibler Server mit eingebauter CI für Agenten-Last. POC, lä
 - Lese-API für Commits: `/api/repos`, `/api/repos/<repo>/commits?ref=`, `/api/repos/<repo>/commits/<sha>`
 - Warme Sandboxes: der Runner hält je Repo und Image vorgestartete Container vor (`-warm 2`), jeder wird einmal benutzt
 - Vorbereitete Abhängigkeiten: `setup`-Schritte werden als Image eingefroren, Schlüssel ist der Hash aus Image, Schritten und `files`
+- Mehrere Runner auf einem Rechner: Containernamen tragen den Runner-Namen, jeder räumt nur seine eigenen weg
+- Jede Vergabe eines Jobs zählt als Versuch; Meldungen eines abgebrochenen früheren Versuchs werden verworfen
+- Nach einem Absturz holt der Server beim Start Läufe für Branch-Stände ohne Lauf nach; eine unlesbare
+  `state.json` wird aufgehoben statt überschrieben
+- Zeitgrenze je Job, damit ein hängender Job keinen Platz dauerhaft belegt
+- Lastwerkzeug: `saga last -server http://127.0.0.1:7421 -minuten 10 -agenten 5` gegen eine eigene Testinstanz
 - Saga prüft sich selbst: `.saga.yml` mit `go vet`, `go test`, `go build`
 
 ## Was fehlt

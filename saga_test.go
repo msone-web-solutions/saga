@@ -241,9 +241,10 @@ func fakeRunner(t *testing.T, base string, exit int) (stop func()) {
 					r.Body.Close()
 				}
 			}
-			post("/started", `{}`)
-			post("/log", "zeile eins\nFEHLER: kaputt\n")
-			post("/done", `{"runner":"fake","exit":`+strconv.Itoa(exit)+`}`)
+			a := strconv.Itoa(m.Job.Attempt)
+			post("/started", `{"attempt":`+a+`}`)
+			post("/log?attempt="+a, "zeile eins\nFEHLER: kaputt\n")
+			post("/done", `{"runner":"fake","attempt":`+a+`,"exit":`+strconv.Itoa(exit)+`}`)
 		}
 	}()
 	return func() { resp.Body.Close() }
@@ -329,5 +330,118 @@ func TestWaitMeldetUeberholtenLauf(t *testing.T) {
 	getJSON(t, ts.URL+"/api/repos/probe/commits/"+sha2+"/wait?timeout=1", &res)
 	if !res.TimedOut || res.Pipeline.Status != "running" {
 		t.Fatalf("erwartet timed_out bei laufendem Lauf, bekommen %+v", res)
+	}
+}
+
+func TestFehlerzeilenAusDemLog(t *testing.T) {
+	log := "  ✓ parse ok\n  \x1b[31m⨯\x1b[0m canonical form with data set \"npm\"\n   FAILED  Tests\\Unit\\PurlTest > canonical\n  Failed asserting that two strings are identical.\n  -'pkg:npm/foo'\n  +'pkg:npm/Foo'\n  at tests/Unit/PurlTest.php:70\n  irgendein Rauschen\n  Tests:    6 failed, 1 skipped, 1416 passed (12808 assertions)\n--- FAIL: TestX (0.01s)\n    saga_test.go:12: kaputt\n"
+	got := failureLines(log, 60)
+	for _, want := range []string{"⨯ canonical form", "FAILED  Tests", "Failed asserting", "-'pkg:npm/foo'", "+'pkg:npm/Foo'", "PurlTest.php:70", "Tests:    6 failed", "--- FAIL: TestX", "saga_test.go:12: kaputt"} {
+		if !strings.Contains(strings.Join(got, "\n"), want) {
+			t.Errorf("fehlt: %q in\n%s", want, strings.Join(got, "\n"))
+		}
+	}
+	if strings.Contains(strings.Join(got, "\n"), "Rauschen") || strings.Contains(strings.Join(got, "\n"), "parse ok") {
+		t.Errorf("unauffällige Zeilen dürfen nicht dabei sein:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// Meldet ein abgebrochener früherer Versuch sein Ende erst, nachdem der Job
+// neu vergeben wurde, darf das weder das Ergebnis noch die Platzzählung ändern.
+func TestNachzueglerEinesAltenVersuchsWirdIgnoriert(t *testing.T) {
+	s, err := newServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.handler())
+	defer ts.Close()
+	work := t.TempDir()
+	git(t, work, "init", "-q", "-b", "main")
+	commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    run:\n      - echo ok\n", "Eins")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+
+	connect := func() (*http.Response, *Job) {
+		resp, err := http.Get(ts.URL + "/runner/connect?name=r&slots=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec := json.NewDecoder(resp.Body)
+		for {
+			var m runnerMsg
+			if err := dec.Decode(&m); err != nil {
+				t.Fatal(err)
+			}
+			if m.Type == "job" {
+				return resp, m.Job
+			}
+		}
+	}
+	post := func(path, body string) {
+		r, err := http.Post(ts.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+	}
+	first, j1 := connect()
+	defer first.Body.Close()
+	// Derselbe Runner meldet sich neu, die alte Verbindung steht noch.
+	second, j2 := connect()
+	defer second.Body.Close()
+	if j1.ID != j2.ID || j1.Attempt != 1 || j2.Attempt != 2 {
+		t.Fatalf("erwartet denselben Job als Versuch 1 und 2, bekommen %s/%d und %s/%d", j1.ID, j1.Attempt, j2.ID, j2.Attempt)
+	}
+	post("/runner/jobs/"+j1.ID+"/log?attempt=1", "alter Versuch\n")
+	post("/runner/jobs/"+j1.ID+"/done", `{"runner":"r","attempt":1,"exit":1}`)
+	var st stateView
+	getJSON(t, ts.URL+"/api/state", &st)
+	if st.Pipelines[0].Jobs[0].Status != "running" {
+		t.Fatalf("Nachzügler hat den Job beendet: %s", st.Pipelines[0].Jobs[0].Status)
+	}
+	s.mu.Lock()
+	busy := s.runners["r"].Busy
+	s.mu.Unlock()
+	if busy != 1 {
+		t.Fatalf("Platzzählung verfälscht: busy=%d", busy)
+	}
+	post("/runner/jobs/"+j2.ID+"/done", `{"runner":"r","attempt":2,"exit":0}`)
+	getJSON(t, ts.URL+"/api/state", &st)
+	if st.Pipelines[0].Status != "success" {
+		t.Fatalf("erwartet success, bekommen %s", st.Pipelines[0].Status)
+	}
+	if b, _ := os.ReadFile(s.logPath(j1.ID)); strings.Contains(string(b), "alter Versuch") {
+		t.Fatal("Log des alten Versuchs wurde angenommen")
+	}
+}
+
+// Geht der Zustand verloren, holt der Server beim Start die Läufe für alle
+// Branch-Stände nach, statt Commits ungeprüft zu lassen.
+func TestNeustartHoltFehlendeLaeufeNach(t *testing.T) {
+	data := t.TempDir()
+	s, err := newServer(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.handler())
+	work := t.TempDir()
+	git(t, work, "init", "-q", "-b", "main")
+	sha := commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    run:\n      - echo ok\n", "Eins")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	ts.Close()
+	os.WriteFile(filepath.Join(data, "state.json"), []byte(`{"kaputt`), 0o644)
+
+	s2, err := newServer(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts2 := httptest.NewServer(s2.handler())
+	defer ts2.Close()
+	var st stateView
+	getJSON(t, ts2.URL+"/api/state", &st)
+	if len(st.Pipelines) != 1 || st.Pipelines[0].SHA != sha || st.Pipelines[0].Status != "running" {
+		t.Fatalf("erwartet nachgeholten Lauf für %s, bekommen %+v", sha, st.Pipelines)
+	}
+	if m, _ := filepath.Glob(filepath.Join(data, "state.json.kaputt-*")); len(m) != 1 {
+		t.Fatalf("kaputte Zustandsdatei nicht aufgehoben: %v", m)
 	}
 }
