@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,7 +54,8 @@ type Job struct {
 	Timeout    int        `json:"timeout,omitempty"` // Zeitgrenze in Sekunden (0 = Standard des Runners)
 	Netz       bool       `json:"netz,omitempty"`    // Container mit Netz (sonst abgeschottet: kein Internet, kein Zugriff auf den Rechner)
 
-	slot bool // belegt gerade einen Platz beim Runner
+	slot     bool  // belegt gerade einen Platz beim Runner
+	logBytes int64 // bisher geschriebene Log-Bytes des aktuellen Versuchs
 }
 
 // Setup beschreibt Schritte, deren Ergebnis eingefroren und wiederverwendet wird,
@@ -358,7 +360,14 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := rest[:i]
-	if err := s.ensureRepo(name); err != nil {
+	isReceive := strings.HasSuffix(r.URL.Path, "/git-receive-pack") || r.URL.Query().Get("service") == "git-receive-pack"
+	if !isReceive {
+		// Lesen legt nie ein Repo an (sonst entstünde ein gelöschtes Repo leer neu).
+		if _, err := os.Stat(s.repoDir(name)); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+	} else if err := s.ensureRepo(name); err != nil {
 		http.Error(w, err.Error(), 500)
 		return
 	}
@@ -440,6 +449,13 @@ func (s *Server) onPush(repo, ref, old, sha string) {
 			s.publish("pipeline", repo, fmt.Sprintf("Lauf %s überholt von %s – abgebrochen", p.ID, sha[:8]))
 		}
 	}
+	// Eine offene Landung eines älteren Stands dieses Branches ist überholt.
+	for _, id := range s.landOrder {
+		if l := s.landings[id]; l.Repo == repo && l.Branch == branch && l.offen() && l.SHA != sha {
+			s.abbrechenLauf(s.pipelines[l.PipelineID], "Branch neu gepusht")
+			s.finishLanding(l, "abgelehnt", fmt.Sprintf("Branch %s neu gepusht (%s → %s) – neu landen", branch, short8(l.SHA), sha[:8]))
+		}
+	}
 	s.startRun(repo, branch, sha, plan)
 }
 
@@ -496,10 +512,13 @@ func (s *Server) startRun(repo, branch, sha string, pl laufPlan) *Pipeline {
 			s.jobs[j.ID] = j
 			s.jobOrder = append(s.jobOrder, j.ID)
 			p.JobIDs = append(p.JobIDs, j.ID)
-			if c.Image == "" {
-				// Jobs laufen nur noch in Containern – nie direkt auf dem Rechner.
+			if j.Timeout <= 0 || j.Timeout > maxTimeout {
+				j.Timeout = maxTimeout
+			}
+			if c.Image == "" || !imageName.MatchString(c.Image) {
+				// Jobs laufen nur in Containern – nie direkt auf dem Rechner, und der Name darf keine docker-Option sein.
 				j.Status, j.ExitCode, j.Finished = "failed", 126, &now
-				s.appendLog(j.ID, []byte("■ Abgelehnt: Jeder Job braucht ein image. Jobs direkt auf dem Rechner gibt es in Saga nicht.\n"))
+				s.appendLog(j.ID, []byte("■ Abgelehnt: Jeder Job braucht ein gültiges image (z. B. alpine:3.20). Jobs direkt auf dem Rechner gibt es in Saga nicht.\n"))
 			}
 		}
 		s.publish("pipeline", repo, fmt.Sprintf("Lauf %s gestartet: %s", p.ID, strings.Join(names, ", ")))
@@ -509,6 +528,19 @@ func (s *Server) startRun(repo, branch, sha string, pl laufPlan) *Pipeline {
 	s.markDirty()
 	return p
 }
+
+// exitStoerung meldet der Runner, wenn der Job gar nicht erst lief (Docker,
+// Container, Quelle). Der Server wertet das nicht als Rot, sondern reiht neu ein.
+const exitStoerung = 125
+
+// maxLog begrenzt das Log je Job.
+const maxLog = 5 << 20
+
+// maxTimeout begrenzt die Zeitgrenze, die eine .saga.yml setzen darf.
+const maxTimeout = 30 * 60
+
+// imageName: nur gewöhnliche Image-Namen – nichts, was docker als Option liest.
+var imageName = regexp.MustCompile(`^[a-z0-9][a-z0-9._/:@-]{0,199}$`)
 
 // ---------- Planer (alle Aufrufe unter s.mu) ----------
 
@@ -571,6 +603,7 @@ func (s *Server) dispatchRunde(nurLanden bool) bool {
 			j.Runner = pick.Name
 			j.Attempt = cp.Attempt
 			j.slot = true
+			j.logBytes = 0
 			if j.Attempt > 1 {
 				s.appendLog(j.ID, []byte(fmt.Sprintf("\n── Versuch %d (Job wurde neu eingereiht) ──\n", j.Attempt)))
 			}
@@ -719,6 +752,14 @@ func (s *Server) runnerLog(w http.ResponseWriter, r *http.Request) {
 	if a, _ := strconv.Atoi(r.URL.Query().Get("attempt")); a != j.Attempt {
 		return // Nachzügler eines früheren Versuchs
 	}
+	// Höchstens maxLog je Job: Ein Job mit Endlos-Ausgabe darf die Platte nicht füllen.
+	if j.logBytes >= maxLog {
+		return
+	}
+	if j.logBytes+int64(len(chunk)) > maxLog {
+		chunk = append(chunk[:maxLog-j.logBytes], []byte("\n■ Log bei 5 MB gekürzt – weitere Ausgabe wird verworfen\n")...)
+	}
+	j.logBytes += int64(len(chunk))
 	s.appendLog(id, chunk)
 	for ch := range s.logSubs[id] {
 		select {
@@ -750,6 +791,15 @@ func (s *Server) runnerDone(w http.ResponseWriter, r *http.Request) {
 		if ri := s.runners[body.Runner]; ri != nil && ri.Busy > 0 {
 			ri.Busy--
 		}
+	}
+	if current && j.Status == "running" && body.Exit == exitStoerung && j.Attempt < 3 {
+		// Docker weg, Container tot, Quelle nicht geholt: das sagt nichts über den Code.
+		j.Status, j.Runner, j.Started = "queued", "", nil
+		s.appendLog(j.ID, []byte(fmt.Sprintf("\n■ Störung beim Runner (kein Testergebnis) – Job wird neu eingereiht (Versuch %d von 3)\n", j.Attempt)))
+		s.publish("job", j.Repo, fmt.Sprintf("Job %s (%s): Störung beim Runner – neu eingereiht", j.Name, j.ID))
+		s.dispatch()
+		s.markDirty()
+		return
 	}
 	if current && j.Status == "running" {
 		now := time.Now()
@@ -851,13 +901,14 @@ func (s *Server) apiJobLog(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	data, _ := os.ReadFile(s.logPath(id))
 	if r.URL.Query().Get("follow") == "" {
-		s.mu.Unlock()
+		s.mu.Unlock() // Datei ohne die globale Sperre lesen
+		data, _ := os.ReadFile(s.logPath(id))
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write(data)
 		return
 	}
+	data, _ := os.ReadFile(s.logPath(id)) // mit Sperre, damit kein Häppchen zwischen Lesen und Abo fehlt
 	done := j.Status != "queued" && j.Status != "running"
 	var ch chan []byte
 	if !done {
@@ -996,8 +1047,12 @@ func (s *Server) save() {
 	b, _ := json.Marshal(savedState{s.landings, s.landOrder, s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs})
 	s.mu.Unlock()
 	tmp := filepath.Join(s.dataDir, "state.json.tmp")
-	if writeSynced(tmp, b) == nil {
-		os.Rename(tmp, filepath.Join(s.dataDir, "state.json"))
+	err := writeSynced(tmp, b)
+	if err == nil {
+		err = os.Rename(tmp, filepath.Join(s.dataDir, "state.json"))
+	}
+	if err != nil {
+		log.Printf("FEHLER: Zustand nicht gespeichert: %v", err)
 	}
 }
 
@@ -1090,7 +1145,71 @@ func (s *Server) waechter() {
 	for {
 		time.Sleep(30 * time.Second)
 		s.pruefeVerschollene(time.Now())
+		s.aufraeumen(behalteLaeufe)
 	}
+}
+
+// behalteLaeufe abgeschlossene Läufe je Repo bleiben; ältere werden samt Jobs
+// und Logs entfernt. Der letzte Lauf jedes Branches und alles, woran eine offene
+// Landung hängt, bleibt immer.
+const behalteLaeufe = 300
+
+func (s *Server) aufraeumen(behalte int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	geschuetzt := map[string]bool{}
+	for _, l := range s.landings {
+		if l.offen() {
+			geschuetzt[l.PipelineID] = true
+		}
+	}
+	letzter := map[string]bool{}
+	jeRepo := map[string]int{}
+	weg := map[string]bool{}
+	for i := len(s.order) - 1; i >= 0; i-- { // neueste zuerst
+		p := s.pipelines[s.order[i]]
+		branch := p.Repo + "\x00" + p.Ref
+		if !letzter[branch] {
+			letzter[branch] = true
+			continue
+		}
+		if p.Status == "running" || geschuetzt[p.ID] {
+			continue
+		}
+		jeRepo[p.Repo]++
+		if jeRepo[p.Repo] <= behalte {
+			continue
+		}
+		for _, jid := range p.JobIDs {
+			if j := s.jobs[jid]; j != nil && (j.Status == "queued" || j.Status == "running") {
+				continue
+			}
+			delete(s.jobs, jid)
+			os.Remove(s.logPath(jid))
+		}
+		delete(s.pipelines, p.ID)
+		weg[p.ID] = true
+	}
+	// Abgeschlossene Landungen: nur die letzten 500 behalten.
+	if n := len(s.landOrder); n > 500 {
+		for _, id := range s.landOrder[:n-500] {
+			if l := s.landings[id]; l != nil && !l.offen() {
+				delete(s.landings, id)
+			}
+		}
+		s.landOrder = slices.DeleteFunc(s.landOrder, func(id string) bool { return s.landings[id] == nil })
+	}
+	// Der Planer braucht nur Jobs, die noch nicht fertig sind.
+	s.jobOrder = slices.DeleteFunc(s.jobOrder, func(id string) bool {
+		j := s.jobs[id]
+		return j == nil || (j.Status != "queued" && j.Status != "running")
+	})
+	if len(weg) == 0 {
+		return
+	}
+	s.order = slices.DeleteFunc(s.order, func(id string) bool { return weg[id] })
+	s.publish("betrieb", "", fmt.Sprintf("%d alte Läufe aufgeräumt", len(weg)))
+	s.markDirty()
 }
 
 // pruefeVerschollene setzt Jobs auf rot, die länger als ihre Zeitgrenze plus

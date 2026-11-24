@@ -666,3 +666,156 @@ func TestGelandetNachAbsturzErkannt(t *testing.T) {
 		t.Fatalf("erwartet gelandet (nach Neustart erkannt), bekommen %s: %s", l.Status, l.Note)
 	}
 }
+
+// Fable H1: Ändert ein Vorgänger im Zug die Pipeline, testet der Wagen dahinter
+// schon mit der neuen – so wie main sie nach dessen Landung hat.
+func TestZugTestetMitPipelineDesVorgaengers(t *testing.T) {
+	s, ts, work := setup(t)
+	commitFile(t, work, ".saga.yml", gruen, "Start")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	git(t, work, "checkout", "-q", "-b", "a")
+	commitFile(t, work, ".saga.yml", gruen+"  neu:\n    image: alpine:3.20\n    run:\n      - echo neu\n", "A verschärft die Pipeline")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "a")
+	git(t, work, "checkout", "-q", "main")
+	git(t, work, "checkout", "-q", "-b", "b")
+	commitFile(t, work, "b.txt", "b", "B")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "b")
+	g := steuerRunner(t, ts.URL, func(j *Job) int {
+		if j.Name == "neu" {
+			return 1 // die neue Prüfung schlägt bei B an
+		}
+		return 0
+	})
+	anmelden(t, ts, "a")
+	anmelden(t, ts, "b")
+	warteAuf(t, "beide entschieden", func() bool {
+		g.freigeben(t, ts.URL)
+		m := landungen(t, ts)
+		return m["a"].Status == "gelandet" && (m["b"].Status == "rot" || m["b"].Status == "gelandet")
+	})
+	if st := landungen(t, ts)["b"].Status; st != "rot" {
+		t.Fatalf("B muss mit der Pipeline von A getestet werden und rot sein, ist %s", st)
+	}
+	_ = s
+}
+
+// Fable M6: Pusht ein Agent seinen Branch neu, ist die offene Landung des alten Stands erledigt.
+func TestNeuerPushBeendetOffeneLandung(t *testing.T) {
+	_, ts, work := setup(t)
+	commitFile(t, work, ".saga.yml", gruen, "Start")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	git(t, work, "checkout", "-q", "-b", "x")
+	commitFile(t, work, "x.txt", "1", "Stand 1")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "x")
+	steuerRunner(t, ts.URL, func(*Job) int { return 0 }) // hält alles fest
+	anmelden(t, ts, "x")
+	warteAuf(t, "Landung im Test", func() bool { return landungen(t, ts)["x"].Status == "testet" })
+	commitFile(t, work, "x.txt", "2", "Stand 2")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "x")
+	l := landungen(t, ts)["x"]
+	if l.Status != "abgelehnt" || !strings.Contains(l.Note, "neu gepusht") {
+		t.Fatalf("alte Landung nicht beendet: %+v", l)
+	}
+}
+
+// Fable H4: Ein Job mit Endlos-Ausgabe darf die Platte nicht füllen.
+func TestLogWirdGedeckelt(t *testing.T) {
+	s, ts, work := setup(t)
+	commitFile(t, work, ".saga.yml", gruen, "Start")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
+	g := steuerRunner(t, ts.URL, func(*Job) int { return 0 })
+	var job *Job
+	warteAuf(t, "Job vergeben", func() bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for _, j := range g.jobs {
+			job = j
+		}
+		return job != nil
+	})
+	brocken := strings.Repeat("x", 3<<20)
+	for i := 0; i < 4; i++ { // 12 MB Ausgabe
+		r, err := http.Post(fmt.Sprintf("%s/runner/jobs/%s/log?attempt=%d", ts.URL, job.ID, job.Attempt), "text/plain", strings.NewReader(brocken))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+	}
+	fi, err := os.Stat(s.logPath(job.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() > maxLog+200 {
+		t.Fatalf("Log ist %d Bytes groß, erlaubt sind %d", fi.Size(), maxLog)
+	}
+}
+
+// Fable H5: Eine Störung beim Runner (Docker weg) ist kein rotes Testergebnis.
+func TestStoerungWirdNeuEingereiht(t *testing.T) {
+	_, ts, work := setup(t)
+	commitFile(t, work, ".saga.yml", gruen, "Start")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
+	versuche := 0
+	g := steuerRunner(t, ts.URL, func(j *Job) int {
+		versuche++
+		return exitStoerung
+	})
+	warteAuf(t, "drei Versuche, dann rot", func() bool {
+		g.freigeben(t, ts.URL)
+		var st stateView
+		getJSON(t, ts.URL+"/api/state", &st)
+		return st.Pipelines[0].Status == "failed"
+	})
+	if versuche != 3 {
+		t.Fatalf("erwartet 3 Versuche, bekommen %d", versuche)
+	}
+}
+
+// Fable M11 und Niedrig: Lesen legt kein Repo an; Image-Namen sind keine docker-Optionen; Zeitgrenzen sind gedeckelt.
+func TestEinreihenPrueftEingaben(t *testing.T) {
+	s, ts, work := setup(t)
+	if c := status(t, http.DefaultClient, "GET", ts.URL+"/git/gibtsnicht.git/info/refs?service=git-upload-pack", "", ""); c != 404 {
+		t.Fatalf("Lesen eines fehlenden Repos: %d statt 404", c)
+	}
+	if _, err := os.Stat(s.repoDir("gibtsnicht")); err == nil {
+		t.Fatal("Lesen hat das Repo angelegt")
+	}
+	commitFile(t, work, ".saga.yml", "jobs:\n  boese:\n    image: \"--privileged\"\n    run:\n      - id\n  lang:\n    image: alpine:3.20\n    timeout: 999999\n    run:\n      - true\n", "Start")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, j := range s.jobs {
+		switch j.Name {
+		case "boese":
+			if j.Status != "failed" {
+				t.Errorf("Image als docker-Option angenommen: %s", j.Status)
+			}
+		case "lang":
+			if j.Timeout != maxTimeout {
+				t.Errorf("Zeitgrenze nicht gedeckelt: %d", j.Timeout)
+			}
+		}
+	}
+}
+
+// Fable H6: Alte Läufe werden aufgeräumt, der letzte je Branch bleibt.
+func TestAufraeumenBehaeltLetztenJeBranch(t *testing.T) {
+	s, ts, work := setup(t)
+	commitFile(t, work, ".saga.yml", gruen, "Start")
+	for i := 0; i < 6; i++ {
+		commitFile(t, work, "n.txt", strconv.Itoa(i), "Stand "+strconv.Itoa(i))
+		git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
+	}
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/anders")
+	s.aufraeumen(2)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.order) != 4 { // letzter je Branch (2) + 2 weitere
+		t.Fatalf("erwartet 4 Läufe, übrig %d", len(s.order))
+	}
+	for _, id := range s.jobOrder {
+		if j := s.jobs[id]; j == nil || (j.Status != "queued" && j.Status != "running") {
+			t.Fatalf("Planerliste enthält fertigen oder fehlenden Job %s", id)
+		}
+	}
+}

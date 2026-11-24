@@ -27,6 +27,7 @@ type runner struct {
 	mu        sync.Mutex
 	cancels   map[string]context.CancelFunc
 	pool      *pool
+	images    string
 	prepLocks map[string]*sync.Mutex
 }
 
@@ -39,6 +40,7 @@ func runRunner(args []string) {
 	work := fs.String("work", "data/runner", "Arbeitsordner")
 	warm := fs.Int("warm", 2, "vorgehaltene warme Sandboxes je Repo und Image (0 = aus)")
 	tokenDatei := fs.String("token-datei", "", "Datei mit dem Runner-Token (Rolle runner); sonst SAGA_TOKEN")
+	images := fs.String("images", "images", "Ordner mit den Saga-Images (ausgang)")
 	fs.Parse(args)
 	tok := strings.TrimSpace(os.Getenv("SAGA_TOKEN"))
 	if *tokenDatei != "" {
@@ -57,14 +59,17 @@ func runRunner(args []string) {
 	}, *name) + "-"
 	cleanupSandboxes(prefix)
 	if err := ensureJobNetz(); err != nil {
-		log.Printf("WARNUNG: abgeschottetes Job-Netz %s fehlt (%v) – Container-Jobs schlagen fehl, bis Docker läuft", jobNetz, err)
+		log.Printf("WARNUNG: Job-Netz %s fehlt (%v) – Container-Jobs werden neu eingereiht, bis Docker läuft", jobNetz, err)
+	}
+	if err := ensureAusgang(*images); err != nil {
+		log.Printf("WARNUNG: Ausgangs-Proxy fehlt (%v) – Jobs mit Netz werden neu eingereiht, bis er läuft", err)
 	}
 
 	abs, _ := filepath.Abs(*work)
 	os.RemoveAll(abs)
 	os.MkdirAll(abs, 0o755)
 	r := &runner{server: *server, name: *name, work: abs, slots: *slots, token: tok, cancels: map[string]context.CancelFunc{},
-		pool: newPool(prefix, *warm), prepLocks: map[string]*sync.Mutex{}}
+		pool: newPool(prefix, *warm), images: *images, prepLocks: map[string]*sync.Mutex{}}
 	for {
 		err := r.connect()
 		log.Printf("Verbindung beendet (%v) – neuer Versuch in 1 s", err)
@@ -94,7 +99,8 @@ func (r *runner) connect() error {
 		}
 		switch m.Type {
 		case "job":
-			go r.run(m.Job)
+			ctx, cancel := r.anmelden(m.Job) // synchron: ein sofortiges cancel findet den Job
+			go r.run(m.Job, ctx, cancel)
 		case "cancel":
 			r.mu.Lock()
 			for key, c := range r.cancels {
@@ -171,16 +177,25 @@ func (r *runner) post(path string, body []byte) {
 // hängender Job darf keinen Platz für immer belegen.
 const defaultTimeout = 30 * time.Minute
 
-func (r *runner) run(j *Job) {
+// anmelden legt Zeitgrenze und Abbruch eines Jobs an, bevor er startet.
+func (r *runner) anmelden(j *Job) (context.Context, context.CancelFunc) {
 	limit := defaultTimeout
 	if j.Timeout > 0 {
 		limit = time.Duration(j.Timeout) * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
-	key := fmt.Sprintf("%s/%d", j.ID, j.Attempt)
 	r.mu.Lock()
-	r.cancels[key] = cancel
+	r.cancels[fmt.Sprintf("%s/%d", j.ID, j.Attempt)] = cancel
 	r.mu.Unlock()
+	return ctx, cancel
+}
+
+func (r *runner) run(j *Job, ctx context.Context, cancel context.CancelFunc) {
+	limit := defaultTimeout
+	if j.Timeout > 0 {
+		limit = time.Duration(j.Timeout) * time.Second
+	}
+	key := fmt.Sprintf("%s/%d", j.ID, j.Attempt)
 	dir := filepath.Join(r.work, fmt.Sprintf("%s-%d", j.ID, j.Attempt))
 	out := &logBuf{}
 	logPath := fmt.Sprintf("/runner/jobs/%s/log?attempt=%d", j.ID, j.Attempt)
@@ -253,9 +268,12 @@ func (r *runner) execute(ctx context.Context, j *Job, dir string, out *logBuf) i
 		c.Stdout, c.Stderr = out, out
 		if err := c.Run(); err != nil {
 			fmt.Fprintln(out, "Quelle holen fehlgeschlagen:", err)
-			return 1
+			return exitStoerung
 		}
 	}
+	// export-ignore/export-subst aus dem Commit gelten im Test nicht: Sonst könnte ein
+	// Branch Dateien aus dem Test nehmen, die trotzdem auf main landen.
+	os.WriteFile(filepath.Join(dir, ".git", "info", "attributes"), []byte("* -export-ignore -export-subst\n"), 0o644)
 	fmt.Fprintf(out, "▸ %s@%s geholt in %d ms\n", j.Repo, j.SHA[:8], time.Since(t0).Milliseconds())
 
 	script := "set -ex\n" + strings.Join(j.Script, "\n") + "\n"
