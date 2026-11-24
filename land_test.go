@@ -78,6 +78,9 @@ func TestAnmeldungUndRollen(t *testing.T) {
 	if c := status(t, ohneToken, "GET", ts.URL+"/api/state", runner, ""); c != 403 {
 		t.Errorf("Runner-Token auf Lese-API: %d statt 403", c)
 	}
+	if c := status(t, ohneToken, "POST", ts.URL+"/api/repos/probe/land", runner, ""); c != 403 {
+		t.Errorf("Runner-Token beim Landen: %d statt 403", c)
+	}
 	// DNS-Rebinding: fremder Host-Name wird abgewiesen, auch mit gültigem Token.
 	if c := status(t, ohneToken, "GET", ts.URL+"/api/state", testToken, "boese.example:7420"); c != http.StatusMisdirectedRequest {
 		t.Errorf("fremder Host: %d statt 421", c)
@@ -94,6 +97,16 @@ func TestAnmeldungUndRollen(t *testing.T) {
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/work")
 	if out, err := gitTry(t.TempDir(), gitAuthEnv(lesen), "clone", "-q", ts.URL+"/git/probe.git", "k"); err != nil {
 		t.Fatalf("Clone mit Lesetoken: %v %s", err, out)
+	}
+	// Der Runner holt den Quellstand per git, darf aber nicht pushen.
+	sha := git(t, work, "rev-parse", "HEAD")
+	rdir := t.TempDir()
+	gitTry(rdir, nil, "init", "-q")
+	if out, err := gitTry(rdir, gitAuthEnv(runner), "fetch", "-q", "--depth", "1", ts.URL+"/git/probe.git", sha); err != nil {
+		t.Fatalf("Runner kann den Quellstand nicht holen: %v %s", err, out)
+	}
+	if out, err := gitTry(work, gitAuthEnv(runner), "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/runner"); err == nil {
+		t.Fatalf("Push mit Runner-Token angenommen: %s", out)
 	}
 
 	// Entziehen wirkt sofort.

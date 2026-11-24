@@ -332,15 +332,22 @@ func (s *Server) prepareLanding(l *Landing) {
 	}
 	l.Base, l.Candidate, l.FastFwd = base, cand, ff
 	l.Attempts++
-	// Vorspulen auf einen Stand, der schon grün getestet ist: kein zweiter Lauf.
+	// Vorspulen: Ist genau dieser Stand schon grün oder läuft sein Branch-Lauf noch,
+	// wird dessen Ergebnis genommen – kein zweiter Lauf für denselben Stand.
 	if ff {
 		for i := len(s.order) - 1; i >= 0; i-- {
-			if p := s.pipelines[s.order[i]]; p.Repo == l.Repo && p.SHA == cand && p.Status == "success" {
-				l.PipelineID, l.Status = p.ID, "testet"
-				s.publish("land", l.Repo, fmt.Sprintf("Landung %s: %s baut auf main auf und ist grün (%s) – spult vor", l.ID, l.Branch, p.ID))
-				s.markDirty()
-				return
+			p := s.pipelines[s.order[i]]
+			if p.Repo != l.Repo || p.SHA != cand || (p.Status != "success" && p.Status != "running") {
+				continue
 			}
+			l.PipelineID, l.Status = p.ID, "testet"
+			how := "ist grün"
+			if p.Status == "running" {
+				how = "wird gerade getestet"
+			}
+			s.publish("land", l.Repo, fmt.Sprintf("Landung %s: %s baut auf main auf und %s (%s) – spult vor", l.ID, l.Branch, how, p.ID))
+			s.markDirty()
+			return
 		}
 	}
 	p := s.startRun(l.Repo, "land/"+l.Branch, cand)

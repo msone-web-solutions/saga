@@ -25,7 +25,7 @@ import (
 //
 //	lesen      Lese-API, Ereignisstrom, git clone/fetch
 //	schreiben  zusätzlich git push und saga land
-//	runner     Jobs annehmen und Ergebnisse melden
+//	runner     Jobs annehmen und Ergebnisse melden, Quellstand per git holen
 //
 // Abgelegt wird nur der SHA-256 des Tokens (data/tokens.json). Das Token selbst
 // sieht man genau einmal, beim Anlegen. Git meldet sich per Basic Auth an
@@ -101,10 +101,13 @@ func (t *tokenStore) lookup(tok string) (tokenEintrag, bool) {
 }
 
 func (e tokenEintrag) darf(rolle string) bool {
-	if slices.Contains(e.Rollen, rolle) {
-		return true
+	switch rolle {
+	case "git-lesen": // clone/fetch: alle Rollen, auch der Runner, der den Quellstand holt
+		return len(e.Rollen) > 0
+	case "lesen":
+		return slices.Contains(e.Rollen, "lesen") || slices.Contains(e.Rollen, "schreiben")
 	}
-	return rolle == "lesen" && slices.Contains(e.Rollen, "schreiben")
+	return slices.Contains(e.Rollen, rolle)
 }
 
 // ---------- Middleware ----------
@@ -143,7 +146,7 @@ func rolleFuer(r *http.Request) string {
 		if strings.HasSuffix(p, "/git-receive-pack") || r.URL.Query().Get("service") == "git-receive-pack" {
 			return "schreiben"
 		}
-		return "lesen"
+		return "git-lesen"
 	case r.Method != http.MethodGet && r.Method != http.MethodHead:
 		return "schreiben"
 	default:
@@ -171,6 +174,9 @@ func (s *Server) anmeldung(next http.Handler) http.Handler {
 			return
 		}
 		if rolle := rolleFuer(r); !e.darf(rolle) {
+			if rolle == "git-lesen" {
+				rolle = "lesen"
+			}
 			http.Error(w, fmt.Sprintf("Token %q fehlt die Rolle %q", e.Name, rolle), http.StatusForbidden)
 			return
 		}
