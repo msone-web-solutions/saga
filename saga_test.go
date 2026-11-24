@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -213,5 +215,119 @@ func TestGrosserPushKommtAn(t *testing.T) {
 	getJSON(t, ts.URL+"/api/repos", &repos)
 	if len(repos) != 1 || repos[0].Branches[0].SHA != sha {
 		t.Fatalf("großer Push nicht angekommen: %+v", repos)
+	}
+}
+
+// fakeRunner verbindet sich wie ein Runner und meldet jeden Job mit dem
+// gegebenen Ergebnis und einer Log-Zeile zurück.
+func fakeRunner(t *testing.T, base string, exit int) (stop func()) {
+	t.Helper()
+	resp, err := http.Get(base + "/runner/connect?name=fake&slots=4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		dec := json.NewDecoder(resp.Body)
+		for {
+			var m runnerMsg
+			if dec.Decode(&m) != nil {
+				return
+			}
+			if m.Type != "job" {
+				continue
+			}
+			post := func(path, body string) {
+				if r, err := http.Post(base+"/runner/jobs/"+m.Job.ID+path, "application/json", strings.NewReader(body)); err == nil {
+					r.Body.Close()
+				}
+			}
+			post("/started", `{}`)
+			post("/log", "zeile eins\nFEHLER: kaputt\n")
+			post("/done", `{"runner":"fake","exit":`+strconv.Itoa(exit)+`}`)
+		}
+	}()
+	return func() { resp.Body.Close() }
+}
+
+// wait blockiert bis zum Ergebnis und liefert bei Rot das Log-Ende mit.
+func TestWaitLiefertErgebnisUndLogEnde(t *testing.T) {
+	s, err := newServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.handler())
+	defer ts.Close()
+
+	work := t.TempDir()
+	git(t, work, "init", "-q", "-b", "main")
+	sha := commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    run:\n      - false\n", "Rot")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+
+	done := make(chan waitResult, 1)
+	go func() {
+		var res waitResult
+		getJSON(t, ts.URL+"/api/repos/probe/commits/"+sha[:10]+"/wait?timeout=20", &res)
+		done <- res
+	}()
+	select {
+	case <-done:
+		t.Fatal("wait kam zurück, bevor der Job fertig war")
+	case <-time.After(300 * time.Millisecond):
+	}
+	defer fakeRunner(t, ts.URL, 1)()
+	select {
+	case res := <-done:
+		if res.Pipeline.Status != "failed" || len(res.Jobs) != 1 || !strings.Contains(res.Jobs[0].LogTail, "FEHLER: kaputt") {
+			t.Fatalf("erwartet failed mit Log-Ende, bekommen %+v / %+v", res.Pipeline, res.Jobs)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("wait kam nicht zurück")
+	}
+
+	// Unbekannter Commit: nach kurzer Geduld 404. Ablaufende Wartezeit: timed_out.
+	resp, err := http.Get(ts.URL + "/api/repos/probe/commits/0123456789abcdef/wait")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("unbekannter Commit: erwartet 404, bekommen %s", resp.Status)
+	}
+}
+
+func TestWaitMeldetUeberholtenLauf(t *testing.T) {
+	s, err := newServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.handler())
+	defer ts.Close()
+
+	work := t.TempDir()
+	git(t, work, "init", "-q", "-b", "main")
+	sha := commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    run:\n      - echo ok\n", "Eins")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	done := make(chan waitResult, 1)
+	go func() {
+		var res waitResult
+		getJSON(t, ts.URL+"/api/repos/probe/commits/"+sha+"/wait?timeout=20", &res)
+		done <- res
+	}()
+	time.Sleep(200 * time.Millisecond)
+	sha2 := commitFile(t, work, "a.txt", "a\n", "Zwei")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	select {
+	case res := <-done:
+		if res.Pipeline.Status != "superseded" {
+			t.Fatalf("erwartet superseded, bekommen %s", res.Pipeline.Status)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("wait kam nicht zurück")
+	}
+	// Wartezeit 1 s auf den noch laufenden zweiten Lauf: timed_out.
+	var res waitResult
+	getJSON(t, ts.URL+"/api/repos/probe/commits/"+sha2+"/wait?timeout=1", &res)
+	if !res.TimedOut || res.Pipeline.Status != "running" {
+		t.Fatalf("erwartet timed_out bei laufendem Lauf, bekommen %+v", res)
 	}
 }

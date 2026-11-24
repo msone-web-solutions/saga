@@ -118,6 +118,7 @@ type Server struct {
 	logSubs   map[string]map[chan []byte]struct{}
 	repoLocks map[string]*sync.Mutex
 	dirty     chan struct{}
+	changed   chan struct{} // wird bei jeder Zustandsänderung geschlossen und ersetzt
 
 	corsOrigins []string
 }
@@ -165,6 +166,7 @@ func newServer(abs string) (*Server, error) {
 		logSubs:   map[string]map[chan []byte]struct{}{},
 		repoLocks: map[string]*sync.Mutex{},
 		dirty:     make(chan struct{}, 1),
+		changed:   make(chan struct{}),
 	}
 	s.evFile, _ = os.OpenFile(filepath.Join(abs, "events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	s.load()
@@ -177,6 +179,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/repos", s.apiRepos)
 	mux.HandleFunc("GET /api/repos/{repo}/commits", s.apiCommits)
 	mux.HandleFunc("GET /api/repos/{repo}/commits/{sha}", s.apiCommit)
+	mux.HandleFunc("GET /api/repos/{repo}/commits/{sha}/wait", s.apiWait)
 	mux.HandleFunc("/git/", s.gitHandler)
 	mux.HandleFunc("GET /runner/connect", s.runnerConnect)
 	mux.HandleFunc("POST /runner/jobs/{id}/started", s.runnerStarted)
@@ -813,7 +816,10 @@ type savedState struct {
 	Jobs      map[string]*Job      `json:"jobs"`
 }
 
+// markDirty wird immer unter s.mu aufgerufen.
 func (s *Server) markDirty() {
+	close(s.changed)
+	s.changed = make(chan struct{})
 	select {
 	case s.dirty <- struct{}{}:
 	default:

@@ -8,7 +8,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "Aufruf: saga server|runner [Optionen]")
+		fmt.Fprintln(os.Stderr, "Aufruf: saga server|runner|wait [Optionen]")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -16,6 +16,8 @@ func main() {
 		runServer(os.Args[2:])
 	case "runner":
 		runRunner(os.Args[2:])
+	case "wait":
+		runWait(os.Args[2:])
 	default:
 		fmt.Fprintln(os.Stderr, "unbekannter Befehl:", os.Args[1])
 		os.Exit(2)
