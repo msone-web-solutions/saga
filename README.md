@@ -19,6 +19,10 @@ Schlanker, Git-kompatibler Server mit eingebauter CI für Agenten-Last. POC, lä
     jobs:
       test:
         image: alpine:3.20   # optional, ohne image läuft der Job direkt auf dem Runner
+        setup:               # optional: einmal ausführen und einfrieren,
+          files: [composer.lock]   # solange diese Dateien gleich bleiben
+          run:
+            - composer install
         run:
           - sh test.sh
 
@@ -31,9 +35,10 @@ Schlanker, Git-kompatibler Server mit eingebauter CI für Agenten-Last. POC, lä
 - Ereignisstrom (`/api/events`, `data/events.jsonl`), Lese-API (`/api/state`, `/api/jobs/<id>/log`)
 - Live-Anzeige ohne Bedienfunktionen unter `/`: Commits je Repo und Branch mit Lauf-Status, Diff, Läufe, Log, Ereignisse
 - Lese-API für Commits: `/api/repos`, `/api/repos/<repo>/commits?ref=`, `/api/repos/<repo>/commits/<sha>`
+- Warme Sandboxes: der Runner hält je Repo und Image vorgestartete Container vor (`-warm 2`), jeder wird einmal benutzt
+- Vorbereitete Abhängigkeiten: `setup`-Schritte werden als Image eingefroren, Schlüssel ist der Hash aus Image, Schritten und `files`
 - Saga prüft sich selbst: `.saga.yml` mit `go vet`, `go test`, `go build`
 
 ## Was fehlt
 
-Anmeldung und Tokens, SSH, Branch-Schutz, Merge-Queue, warme Sandboxes, Cache nach Lockfile-Hash,
-Testauswahl, zweiter Knoten mit synchroner Kopie, Auslagerung auf die Storage Box, SQLite statt state.json.
+Anmeldung und Tokens, SSH, Branch-Schutz, Merge-Queue, Testauswahl, Aufräumen alter vorbereiteter Umgebungen, zweiter Knoten mit synchroner Kopie, Auslagerung auf die Storage Box, SQLite statt state.json.

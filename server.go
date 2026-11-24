@@ -36,7 +36,9 @@ type Job struct {
 	Name       string     `json:"name"`
 	Image      string     `json:"image,omitempty"`
 	Script     []string   `json:"script"`
-	Status     string     `json:"status"` // queued, running, success, failed, canceled
+	Setup      *Setup     `json:"setup,omitempty"`
+	Sandbox    string     `json:"sandbox,omitempty"` // warm, kalt oder leer (ohne Container)
+	Status     string     `json:"status"`            // queued, running, success, failed, canceled
 	Runner     string     `json:"runner,omitempty"`
 	Queued     time.Time  `json:"queued"`
 	Started    *time.Time `json:"started,omitempty"`
@@ -44,6 +46,13 @@ type Job struct {
 	ExitCode   int        `json:"exit_code"`
 	StartMs    int64      `json:"start_ms"`    // Push fertig → Skript läuft
 	DurationMs int64      `json:"duration_ms"` // Skript-Laufzeit
+}
+
+// Setup beschreibt Schritte, deren Ergebnis eingefroren und wiederverwendet wird,
+// solange sich die genannten Dateien (z. B. Lock-Dateien) nicht ändern.
+type Setup struct {
+	Files []string `json:"files" yaml:"files"`
+	Run   []string `json:"run" yaml:"run"`
 }
 
 type Pipeline struct {
@@ -85,6 +94,7 @@ type Event struct {
 type pipelineCfg struct {
 	Jobs map[string]struct {
 		Image string   `yaml:"image"`
+		Setup *Setup   `yaml:"setup"`
 		Run   []string `yaml:"run"`
 	} `yaml:"jobs"`
 }
@@ -338,7 +348,7 @@ func (s *Server) onPush(repo, ref, old, sha string) {
 		for _, n := range names {
 			c := cfg.Jobs[n]
 			j := &Job{ID: s.newID("j"), PipelineID: p.ID, Repo: repo, Ref: branch, SHA: sha, Name: n,
-				Image: c.Image, Script: c.Run, Status: "queued", Queued: now}
+				Image: c.Image, Setup: c.Setup, Script: c.Run, Status: "queued", Queued: now}
 			s.jobs[j.ID] = j
 			s.jobOrder = append(s.jobOrder, j.ID)
 			p.JobIDs = append(p.JobIDs, j.ID)
@@ -475,6 +485,10 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runnerStarted(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Sandbox string `json:"sandbox"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j := s.jobs[r.PathValue("id")]
@@ -484,7 +498,12 @@ func (s *Server) runnerStarted(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	j.Started = &now
 	j.StartMs = now.Sub(j.Queued).Milliseconds()
-	s.publish("job", j.Repo, fmt.Sprintf("Job %s (%s) läuft auf %s – Start nach %d ms", j.Name, j.ID, j.Runner, j.StartMs))
+	j.Sandbox = body.Sandbox
+	extra := ""
+	if j.Sandbox != "" {
+		extra = ", Sandbox " + j.Sandbox
+	}
+	s.publish("job", j.Repo, fmt.Sprintf("Job %s (%s) läuft auf %s – Start nach %d ms%s", j.Name, j.ID, j.Runner, j.StartMs, extra))
 	s.markDirty()
 }
 

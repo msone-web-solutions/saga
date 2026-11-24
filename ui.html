@@ -103,7 +103,7 @@ let selJob = null, selSha = null, pinned = false, logSrc = null, timer = null;
 const jobChips = jobs => jobs.map(j => `
   <button class="job ${j.id === selJob ? 'sel' : ''}" data-job="${esc(j.id)}" data-name="${esc(j.name)}">
     <i class="${j.status}">${icon[j.status] || '○'}</i>${esc(j.name)}
-    <span>${j.started ? 'Start ' + ms(j.start_ms) : label[j.status]}${j.finished && j.started ? ' · ' + ms(j.duration_ms) : ''}</span>
+    <span>${j.sandbox ? esc(j.sandbox) + ' · ' : ''}${j.started ? 'Start ' + ms(j.start_ms) : label[j.status]}${j.finished && j.started ? ' · ' + ms(j.duration_ms) : ''}</span>
   </button>`).join('');
 
 function renderState(st) {

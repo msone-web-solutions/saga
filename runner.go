@@ -20,12 +20,14 @@ import (
 )
 
 type runner struct {
-	server  string
-	name    string
-	work    string
-	slots   int
-	mu      sync.Mutex
-	cancels map[string]context.CancelFunc
+	server    string
+	name      string
+	work      string
+	slots     int
+	mu        sync.Mutex
+	cancels   map[string]context.CancelFunc
+	pool      *pool
+	prepLocks map[string]*sync.Mutex
 }
 
 func runRunner(args []string) {
@@ -35,12 +37,15 @@ func runRunner(args []string) {
 	name := fs.String("name", strings.Split(host, ".")[0], "Name des Runners")
 	slots := fs.Int("slots", max(2, runtime.NumCPU()/2), "parallele Jobs")
 	work := fs.String("work", "data/runner", "Arbeitsordner")
+	warm := fs.Int("warm", 2, "vorgehaltene warme Sandboxes je Repo und Image (0 = aus)")
 	fs.Parse(args)
+	cleanupSandboxes()
 
 	abs, _ := filepath.Abs(*work)
 	os.RemoveAll(abs)
 	os.MkdirAll(abs, 0o755)
-	r := &runner{server: *server, name: *name, work: abs, slots: *slots, cancels: map[string]context.CancelFunc{}}
+	r := &runner{server: *server, name: *name, work: abs, slots: *slots, cancels: map[string]context.CancelFunc{},
+		pool: newPool(*warm), prepLocks: map[string]*sync.Mutex{}}
 	for {
 		err := r.connect()
 		log.Printf("Verbindung beendet (%v) – neuer Versuch in 1 s", err)
@@ -190,27 +195,14 @@ func (r *runner) execute(ctx context.Context, j *Job, dir string, out *logBuf) i
 
 	script := "set -ex\n" + strings.Join(j.Script, "\n") + "\n"
 	env := []string{"CI=1", "SAGA_REPO=" + j.Repo, "SAGA_REF=" + j.Ref, "SAGA_SHA=" + j.SHA, "SAGA_JOB=" + j.Name}
-	var c *exec.Cmd
-	if j.Image == "" {
-		c = exec.CommandContext(ctx, "sh", "-c", script)
-		c.Dir = dir
-		c.Env = append(os.Environ(), env...)
-		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
-	} else {
-		cname := "saga-" + j.ID
-		a := []string{"run", "--rm", "--name", cname, "-v", dir + ":/work", "-w", "/work",
-			"-v", "saga-cache-" + j.Repo + ":/cache"}
-		for _, e := range env {
-			a = append(a, "-e", e)
-		}
-		a = append(a, j.Image, "sh", "-c", script)
-		c = exec.CommandContext(ctx, "docker", a...)
-		c.Cancel = func() error {
-			exec.Command("docker", "kill", cname).Run()
-			return c.Process.Kill()
-		}
+	if j.Image != "" {
+		return r.runInSandbox(ctx, j, dir, script, env, out)
 	}
+	c := exec.CommandContext(ctx, "sh", "-c", script)
+	c.Dir = dir
+	c.Env = append(os.Environ(), env...)
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 	c.Stdout, c.Stderr = out, out
 	c.WaitDelay = 2 * time.Second
 	if err := c.Start(); err != nil {
@@ -218,12 +210,5 @@ func (r *runner) execute(ctx context.Context, j *Job, dir string, out *logBuf) i
 		return 1
 	}
 	r.post("/runner/jobs/"+j.ID+"/started", nil)
-	err := c.Wait()
-	if err == nil {
-		return 0
-	}
-	if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() > 0 {
-		return ee.ExitCode()
-	}
-	return 1
+	return exitCode(c.Wait())
 }
