@@ -404,13 +404,16 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	}
 	// Der Kandidat bekommt eine eigene Ref, damit der Runner ihn holen kann.
 	exec.Command("git", "-C", dir, "update-ref", "refs/saga/land/"+l.ID, cand).Run()
-	// Die Tests kommen aus main, nicht aus dem Branch: Wer landen will, kann sie nicht entschärfen.
-	// Nur wenn main noch keine .saga.yml hat, zählt die des Kandidaten.
-	cfgVon := main
-	if exec.Command("git", "-C", dir, "cat-file", "-e", main+":.saga.yml").Run() != nil {
+	// Die Tests kommen aus der Basis (main oder dem Kandidaten davor), nicht aus dem
+	// Branch: Wer landen will, kann sie nicht entschärfen. Ändert ein Vorgänger im Zug
+	// die Pipeline, testen die Wagen dahinter schon mit der neuen – so wie main sie
+	// nach dessen Landung hat. Nur ohne .saga.yml in der Basis zählt die des Kandidaten.
+	cfgVon := basis
+	if exec.Command("git", "-C", dir, "cat-file", "-e", basis+":.saga.yml").Run() != nil {
 		cfgVon = cand
 	}
 	plan := s.planeLauf(l.Repo, cand, cfgVon)
+	gleicheTests := cfgVon == cand || exec.Command("git", "-C", dir, "diff", "--quiet", basis, cand, "--", ".saga.yml").Run() == nil
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -424,8 +427,7 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 		platz = "hinter einem Vorgänger"
 	}
 	// Ist genau dieser Stand schon grün oder läuft sein Lauf noch, wird er mitbenutzt –
-	// aber nur, wenn dort dieselbe Pipeline lief (Tests aus main, nicht aus dem Branch).
-	gleicheTests := cfgVon == cand || exec.Command("git", "-C", dir, "diff", "--quiet", main, cand, "--", ".saga.yml").Run() == nil
+	// aber nur, wenn dort dieselbe Pipeline lief (Tests aus der Basis, nicht aus dem Branch).
 	for i := len(s.order) - 1; gleicheTests && i >= 0; i-- {
 		p := s.pipelines[s.order[i]]
 		if p.Repo == l.Repo && p.SHA == cand && (p.Status == "success" || p.Status == "running") {

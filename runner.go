@@ -94,7 +94,8 @@ func (r *runner) connect() error {
 		}
 		switch m.Type {
 		case "job":
-			go r.run(m.Job)
+			ctx, cancel := r.anmelden(m.Job) // synchron: ein sofortiges cancel findet den Job
+			go r.run(m.Job, ctx, cancel)
 		case "cancel":
 			r.mu.Lock()
 			for key, c := range r.cancels {
@@ -171,16 +172,25 @@ func (r *runner) post(path string, body []byte) {
 // hängender Job darf keinen Platz für immer belegen.
 const defaultTimeout = 30 * time.Minute
 
-func (r *runner) run(j *Job) {
+// anmelden legt Zeitgrenze und Abbruch eines Jobs an, bevor er startet.
+func (r *runner) anmelden(j *Job) (context.Context, context.CancelFunc) {
 	limit := defaultTimeout
 	if j.Timeout > 0 {
 		limit = time.Duration(j.Timeout) * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
-	key := fmt.Sprintf("%s/%d", j.ID, j.Attempt)
 	r.mu.Lock()
-	r.cancels[key] = cancel
+	r.cancels[fmt.Sprintf("%s/%d", j.ID, j.Attempt)] = cancel
 	r.mu.Unlock()
+	return ctx, cancel
+}
+
+func (r *runner) run(j *Job, ctx context.Context, cancel context.CancelFunc) {
+	limit := defaultTimeout
+	if j.Timeout > 0 {
+		limit = time.Duration(j.Timeout) * time.Second
+	}
+	key := fmt.Sprintf("%s/%d", j.ID, j.Attempt)
 	dir := filepath.Join(r.work, fmt.Sprintf("%s-%d", j.ID, j.Attempt))
 	out := &logBuf{}
 	logPath := fmt.Sprintf("/runner/jobs/%s/log?attempt=%d", j.ID, j.Attempt)
@@ -253,9 +263,12 @@ func (r *runner) execute(ctx context.Context, j *Job, dir string, out *logBuf) i
 		c.Stdout, c.Stderr = out, out
 		if err := c.Run(); err != nil {
 			fmt.Fprintln(out, "Quelle holen fehlgeschlagen:", err)
-			return 1
+			return exitStoerung
 		}
 	}
+	// export-ignore/export-subst aus dem Commit gelten im Test nicht: Sonst könnte ein
+	// Branch Dateien aus dem Test nehmen, die trotzdem auf main landen.
+	os.WriteFile(filepath.Join(dir, ".git", "info", "attributes"), []byte("* -export-ignore -export-subst\n"), 0o644)
 	fmt.Fprintf(out, "▸ %s@%s geholt in %d ms\n", j.Repo, j.SHA[:8], time.Since(t0).Milliseconds())
 
 	script := "set -ex\n" + strings.Join(j.Script, "\n") + "\n"

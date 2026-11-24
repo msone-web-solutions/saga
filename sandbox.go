@@ -228,7 +228,7 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 	if !j.Netz {
 		if err := ensureJobNetz(); err != nil { // Docker kann nach dem Runner gestartet sein
 			fmt.Fprintln(out, "Abgeschottetes Job-Netz fehlt:", err)
-			return 1
+			return exitStoerung
 		}
 	}
 	key := fmt.Sprintf("%s|%s|%t", j.Repo, image, j.Netz)
@@ -243,7 +243,7 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		removeSandbox(name)
 		if err := startSandbox(ctx, name, j.Repo, image, j.Netz); err != nil {
 			fmt.Fprintln(out, "Sandbox starten fehlgeschlagen:", err)
-			return 1
+			return exitStoerung
 		}
 		fmt.Fprintf(out, "▸ Sandbox kalt gestartet in %d ms\n", time.Since(t0).Milliseconds())
 	}
@@ -252,8 +252,8 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		go r.pool.fill(key, j.Repo, image, j.Netz)
 	}
 	if err := copySource(ctx, dir, name, out); err != nil {
-		fmt.Fprintln(out, "Quelle kopieren fehlgeschlagen:", err)
-		return 1
+		fmt.Fprintln(out, "Quelle kopieren fehlgeschlagen (Container nicht bereit):", err)
+		return exitStoerung
 	}
 	args := []string{"exec", "-w", "/work"}
 	for _, e := range env {
@@ -269,10 +269,16 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 	c.WaitDelay = 2 * time.Second
 	if err := c.Start(); err != nil {
 		fmt.Fprintln(out, "Start fehlgeschlagen:", err)
-		return 1
+		return exitStoerung
 	}
 	r.post("/runner/jobs/"+j.ID+"/started", []byte(fmt.Sprintf(`{"sandbox":%q,"attempt":%d}`, kind, j.Attempt)))
-	return exitCode(c.Wait())
+	code := exitCode(c.Wait())
+	if code != 0 && ctx.Err() == nil && !laeuft(name) {
+		// Der Container ist während des Jobs verschwunden (Docker neu gestartet o. Ä.).
+		fmt.Fprintln(out, "■ Container während des Jobs verschwunden – Störung, kein Testergebnis")
+		return exitStoerung
+	}
+	return code
 }
 
 func exitCode(err error) int {
@@ -312,4 +318,12 @@ func prunePrep(slot, current string, keep int) {
 			exec.Command("docker", "rmi", im.tag).Run()
 		}
 	}
+}
+
+// laeuft prüft, ob ein Container noch läuft.
+func laeuft(name string) bool {
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	out, err := exec.CommandContext(ctx, "docker", "inspect", "-f", "{{.State.Running}}", name).Output()
+	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
