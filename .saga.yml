@@ -1,0 +1,12 @@
+# Saga prüft sich selbst.
+jobs:
+  vet:
+    run:
+      - go vet ./...
+  test:
+    run:
+      - go test -count=1 -v ./...
+  build:
+    run:
+      - go build -o saga .
+      - ./saga 2>&1 | grep -q Aufruf

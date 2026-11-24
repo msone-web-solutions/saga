@@ -119,14 +119,23 @@ func runServer(args []string) {
 	fs.Parse(args)
 
 	abs, _ := filepath.Abs(*data)
+	s, err := newServer(abs)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("Saga lauscht auf http://%s  (Daten: %s)", *addr, abs)
+	log.Fatal(http.ListenAndServe(*addr, s.handler()))
+}
+
+func newServer(abs string) (*Server, error) {
 	for _, d := range []string{"repos", "logs"} {
 		if err := os.MkdirAll(filepath.Join(abs, d), 0o755); err != nil {
-			log.Fatal(err)
+			return nil, err
 		}
 	}
 	execPath, err := exec.Command("git", "--exec-path").Output()
 	if err != nil {
-		log.Fatal("git nicht gefunden: ", err)
+		return nil, fmt.Errorf("git nicht gefunden: %v", err)
 	}
 	s := &Server{
 		dataDir:   abs,
@@ -142,8 +151,14 @@ func runServer(args []string) {
 	s.evFile, _ = os.OpenFile(filepath.Join(abs, "events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	s.load()
 	go s.saver()
+	return s, nil
+}
 
+func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/repos", s.apiRepos)
+	mux.HandleFunc("GET /api/repos/{repo}/commits", s.apiCommits)
+	mux.HandleFunc("GET /api/repos/{repo}/commits/{sha}", s.apiCommit)
 	mux.HandleFunc("/git/", s.gitHandler)
 	mux.HandleFunc("GET /runner/connect", s.runnerConnect)
 	mux.HandleFunc("POST /runner/jobs/{id}/started", s.runnerStarted)
@@ -157,8 +172,7 @@ func runServer(args []string) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Write(uiHTML)
 	})
-	log.Printf("Saga lauscht auf http://%s  (Daten: %s)", *addr, abs)
-	log.Fatal(http.ListenAndServe(*addr, mux))
+	return mux
 }
 
 // ---------- Git ----------

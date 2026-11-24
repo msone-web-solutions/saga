@@ -1,0 +1,168 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Lese-API für die Anzeige: Repos, Historie und Diff. Alles kommt direkt aus git.
+
+var (
+	refName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+	shaName = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+)
+
+type branchView struct {
+	Name string `json:"name"`
+	SHA  string `json:"sha"`
+}
+
+type repoView struct {
+	Name     string       `json:"name"`
+	Branches []branchView `json:"branches"`
+	Commits  int          `json:"commits"`
+}
+
+type commitView struct {
+	SHA      string `json:"sha"`
+	Author   string `json:"author"`
+	Time     string `json:"time"`
+	Subject  string `json:"subject"`
+	Pipeline any    `json:"pipeline,omitempty"`
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) apiRepos(w http.ResponseWriter, r *http.Request) {
+	entries, _ := os.ReadDir(filepath.Join(s.dataDir, "repos"))
+	out := []repoView{}
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.Name(), ".git")
+		if !ok || !e.IsDir() {
+			continue
+		}
+		dir := s.repoDir(name)
+		v := repoView{Name: name, Branches: []branchView{}}
+		for ref, sha := range refs(dir) {
+			if b, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+				v.Branches = append(v.Branches, branchView{b, sha})
+			}
+		}
+		// main zuerst, danach nach Name.
+		sort.Slice(v.Branches, func(a, b int) bool {
+			x, y := v.Branches[a].Name, v.Branches[b].Name
+			if (x == "main") != (y == "main") {
+				return x == "main"
+			}
+			return x < y
+		})
+		if n, err := exec.Command("git", "-C", dir, "rev-list", "--count", "--all").Output(); err == nil {
+			v.Commits, _ = strconv.Atoi(strings.TrimSpace(string(n)))
+		}
+		out = append(out, v)
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Name < out[b].Name })
+	writeJSON(w, out)
+}
+
+func (s *Server) repoFromPath(w http.ResponseWriter, r *http.Request) (string, bool) {
+	name := r.PathValue("repo")
+	if !repoName.MatchString(name) {
+		http.NotFound(w, r)
+		return "", false
+	}
+	if _, err := os.Stat(s.repoDir(name)); err != nil {
+		http.NotFound(w, r)
+		return "", false
+	}
+	return name, true
+}
+
+func (s *Server) apiCommits(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.repoFromPath(w, r)
+	if !ok {
+		return
+	}
+	ref := r.URL.Query().Get("ref")
+	if ref == "" {
+		ref = "main"
+	}
+	if !refName.MatchString(ref) || strings.Contains(ref, "..") {
+		http.Error(w, "ungültiger Branch", 400)
+		return
+	}
+	raw, err := exec.Command("git", "-C", s.repoDir(repo), "log", "-n", "100",
+		"--format=%H%x1f%an%x1f%aI%x1f%s%x1e", "refs/heads/"+ref, "--").Output()
+	if err != nil {
+		writeJSON(w, []commitView{})
+		return
+	}
+
+	// Je Commit den neuesten Lauf dazulegen.
+	type pipeView struct {
+		*Pipeline
+		Jobs []*Job `json:"jobs"`
+	}
+	s.mu.Lock()
+	latest := map[string]pipeView{}
+	for _, pid := range s.order {
+		p := s.pipelines[pid]
+		if p.Repo != repo {
+			continue
+		}
+		v := pipeView{Pipeline: p, Jobs: []*Job{}}
+		for _, jid := range p.JobIDs {
+			v.Jobs = append(v.Jobs, s.jobs[jid])
+		}
+		latest[p.SHA] = v
+	}
+	out := []commitView{}
+	for _, rec := range strings.Split(string(raw), "\x1e") {
+		f := strings.Split(strings.TrimSpace(rec), "\x1f")
+		if len(f) != 4 {
+			continue
+		}
+		c := commitView{SHA: f[0], Author: f[1], Time: f[2], Subject: f[3]}
+		if p, ok := latest[c.SHA]; ok {
+			c.Pipeline = p
+		}
+		out = append(out, c)
+	}
+	b, _ := json.Marshal(out)
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(b)
+}
+
+func (s *Server) apiCommit(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.repoFromPath(w, r)
+	if !ok {
+		return
+	}
+	sha := r.PathValue("sha")
+	if !shaName.MatchString(sha) {
+		http.Error(w, "ungültiger Commit", 400)
+		return
+	}
+	out, err := exec.Command("git", "-C", s.repoDir(repo), "show", "--stat", "--patch",
+		"--format=commit %H%nAutor:  %an%nDatum:  %aI%n%n    %s%n%n%b", sha, "--").Output()
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if len(out) > 2<<20 {
+		out = append(out[:2<<20], []byte("\n… gekürzt (Diff größer als 2 MB)\n")...)
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Write(out)
+}
