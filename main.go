@@ -1,0 +1,23 @@
+// Munin – schlanker Git-Server mit CI. POC, nur lokal.
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "Aufruf: munin server|runner [Optionen]")
+		os.Exit(2)
+	}
+	switch os.Args[1] {
+	case "server":
+		runServer(os.Args[2:])
+	case "runner":
+		runRunner(os.Args[2:])
+	default:
+		fmt.Fprintln(os.Stderr, "unbekannter Befehl:", os.Args[1])
+		os.Exit(2)
+	}
+}

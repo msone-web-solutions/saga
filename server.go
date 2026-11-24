@@ -1,0 +1,761 @@
+package main
+
+import (
+	_ "embed"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/cgi"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+//go:embed ui.html
+var uiHTML []byte
+
+// ---------- Datenmodell ----------
+
+type Job struct {
+	ID         string     `json:"id"`
+	PipelineID string     `json:"pipeline_id"`
+	Repo       string     `json:"repo"`
+	Ref        string     `json:"ref"`
+	SHA        string     `json:"sha"`
+	Name       string     `json:"name"`
+	Image      string     `json:"image,omitempty"`
+	Script     []string   `json:"script"`
+	Status     string     `json:"status"` // queued, running, success, failed, canceled
+	Runner     string     `json:"runner,omitempty"`
+	Queued     time.Time  `json:"queued"`
+	Started    *time.Time `json:"started,omitempty"`
+	Finished   *time.Time `json:"finished,omitempty"`
+	ExitCode   int        `json:"exit_code"`
+	StartMs    int64      `json:"start_ms"`    // Push fertig → Skript läuft
+	DurationMs int64      `json:"duration_ms"` // Skript-Laufzeit
+}
+
+type Pipeline struct {
+	ID       string     `json:"id"`
+	Repo     string     `json:"repo"`
+	Ref      string     `json:"ref"`
+	SHA      string     `json:"sha"`
+	Message  string     `json:"message"`
+	Author   string     `json:"author"`
+	Status   string     `json:"status"` // running, success, failed, superseded, skipped
+	Note     string     `json:"note,omitempty"`
+	Created  time.Time  `json:"created"`
+	Finished *time.Time `json:"finished,omitempty"`
+	JobIDs   []string   `json:"job_ids"`
+}
+
+type runnerMsg struct {
+	Type string `json:"type"` // job, cancel, ping
+	Job  *Job   `json:"job,omitempty"`
+	ID   string `json:"id,omitempty"`
+}
+
+type RunnerInfo struct {
+	Name      string    `json:"name"`
+	Slots     int       `json:"slots"`
+	Busy      int       `json:"busy"`
+	Connected time.Time `json:"connected"`
+	ch        chan runnerMsg
+}
+
+type Event struct {
+	Seq  int       `json:"seq"`
+	Time time.Time `json:"time"`
+	Type string    `json:"type"`
+	Repo string    `json:"repo,omitempty"`
+	Text string    `json:"text"`
+}
+
+type pipelineCfg struct {
+	Jobs map[string]struct {
+		Image string   `yaml:"image"`
+		Run   []string `yaml:"run"`
+	} `yaml:"jobs"`
+}
+
+// ---------- Server ----------
+
+type Server struct {
+	mu        sync.Mutex
+	dataDir   string
+	backend   string
+	pipelines map[string]*Pipeline
+	order     []string // Pipeline-IDs, älteste zuerst
+	jobs      map[string]*Job
+	jobOrder  []string
+	runners   map[string]*RunnerInfo
+	nextID    int
+	seq       int
+	recent    []Event
+	evSubs    map[chan Event]struct{}
+	evFile    *os.File
+	logSubs   map[string]map[chan []byte]struct{}
+	repoLocks map[string]*sync.Mutex
+	dirty     chan struct{}
+}
+
+var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+func runServer(args []string) {
+	fs := flag.NewFlagSet("server", flag.ExitOnError)
+	addr := fs.String("addr", "127.0.0.1:7420", "Adresse (POC: nur lokal, ohne Anmeldung)")
+	data := fs.String("data", "data", "Datenordner")
+	fs.Parse(args)
+
+	abs, _ := filepath.Abs(*data)
+	for _, d := range []string{"repos", "logs"} {
+		if err := os.MkdirAll(filepath.Join(abs, d), 0o755); err != nil {
+			log.Fatal(err)
+		}
+	}
+	execPath, err := exec.Command("git", "--exec-path").Output()
+	if err != nil {
+		log.Fatal("git nicht gefunden: ", err)
+	}
+	s := &Server{
+		dataDir:   abs,
+		backend:   filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend"),
+		pipelines: map[string]*Pipeline{},
+		jobs:      map[string]*Job{},
+		runners:   map[string]*RunnerInfo{},
+		evSubs:    map[chan Event]struct{}{},
+		logSubs:   map[string]map[chan []byte]struct{}{},
+		repoLocks: map[string]*sync.Mutex{},
+		dirty:     make(chan struct{}, 1),
+	}
+	s.evFile, _ = os.OpenFile(filepath.Join(abs, "events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	s.load()
+	go s.saver()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/git/", s.gitHandler)
+	mux.HandleFunc("GET /runner/connect", s.runnerConnect)
+	mux.HandleFunc("POST /runner/jobs/{id}/started", s.runnerStarted)
+	mux.HandleFunc("POST /runner/jobs/{id}/log", s.runnerLog)
+	mux.HandleFunc("POST /runner/jobs/{id}/done", s.runnerDone)
+	mux.HandleFunc("GET /api/state", s.apiState)
+	mux.HandleFunc("GET /api/events", s.apiEvents)
+	mux.HandleFunc("GET /api/jobs/{id}/log", s.apiJobLog)
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Write(uiHTML)
+	})
+	log.Printf("Munin lauscht auf http://%s  (Daten: %s)", *addr, abs)
+	log.Fatal(http.ListenAndServe(*addr, mux))
+}
+
+// ---------- Git ----------
+
+func (s *Server) repoDir(name string) string {
+	return filepath.Join(s.dataDir, "repos", name+".git")
+}
+
+func (s *Server) repoLock(name string) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.repoLocks[name]
+	if l == nil {
+		l = &sync.Mutex{}
+		s.repoLocks[name] = l
+	}
+	return l
+}
+
+func (s *Server) ensureRepo(name string) error {
+	dir := s.repoDir(name)
+	if _, err := os.Stat(dir); err == nil {
+		return nil
+	}
+	l := s.repoLock(name)
+	l.Lock()
+	defer l.Unlock()
+	if _, err := os.Stat(dir); err == nil {
+		return nil
+	}
+	if out, err := exec.Command("git", "init", "-q", "--bare", "-b", "main", dir).CombinedOutput(); err != nil {
+		return fmt.Errorf("git init: %v %s", err, out)
+	}
+	for _, kv := range [][2]string{
+		{"http.receivepack", "true"},
+		{"uploadpack.allowAnySHA1InWant", "true"},
+		{"core.fsync", "all"}, // Push erst bestätigen, wenn er auf der Platte liegt
+		{"core.logAllRefUpdates", "always"},
+		{"gc.reflogExpire", "never"}, // überschriebene Stände bleiben wiederherstellbar
+		{"gc.reflogExpireUnreachable", "never"},
+	} {
+		exec.Command("git", "-C", dir, "config", kv[0], kv[1]).Run()
+	}
+	s.mu.Lock()
+	s.publish("repo", name, "Repo angelegt")
+	s.mu.Unlock()
+	return nil
+}
+
+func refs(dir string) map[string]string {
+	m := map[string]string{}
+	out, _ := exec.Command("git", "-C", dir, "for-each-ref", "--format=%(refname) %(objectname)").Output()
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if f := strings.Fields(line); len(f) == 2 {
+			m[f[0]] = f[1]
+		}
+	}
+	return m
+}
+
+// gitHandler reicht Push und Pull an das normale git durch. Nach einem Push
+// vergleicht es die Refs und stößt die Jobs im selben Prozess an.
+func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/git/")
+	i := strings.Index(rest, ".git/")
+	if i <= 0 || !repoName.MatchString(rest[:i]) {
+		http.NotFound(w, r)
+		return
+	}
+	name := rest[:i]
+	if err := s.ensureRepo(name); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	dir := s.repoDir(name)
+	isPush := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-receive-pack")
+	var before map[string]string
+	if isPush {
+		l := s.repoLock(name)
+		l.Lock()
+		defer l.Unlock()
+		before = refs(dir)
+	}
+	h := &cgi.Handler{
+		Path: s.backend,
+		Root: "/git",
+		Dir:  filepath.Join(s.dataDir, "repos"),
+		Env:  []string{"GIT_PROJECT_ROOT=" + filepath.Join(s.dataDir, "repos"), "GIT_HTTP_EXPORT_ALL=1"},
+	}
+	h.ServeHTTP(w, r)
+	if !isPush {
+		return
+	}
+	after := refs(dir)
+	var changed []string
+	for ref, sha := range after {
+		if strings.HasPrefix(ref, "refs/heads/") && before[ref] != sha {
+			changed = append(changed, ref)
+		}
+	}
+	sort.Strings(changed)
+	for _, ref := range changed {
+		s.onPush(name, ref, before[ref], after[ref])
+	}
+}
+
+func (s *Server) onPush(repo, ref, old, sha string) {
+	dir := s.repoDir(repo)
+	out, _ := exec.Command("git", "-C", dir, "log", "-1", "--format=%an%x00%s", sha).Output()
+	parts := strings.SplitN(strings.TrimSpace(string(out)), "\x00", 2)
+	author, msg := "", ""
+	if len(parts) == 2 {
+		author, msg = parts[0], parts[1]
+	}
+	var cfg pipelineCfg
+	note := ""
+	raw, err := exec.Command("git", "-C", dir, "show", sha+":.munin.yml").Output()
+	if err != nil {
+		note = "keine .munin.yml im Commit"
+	} else if e := yaml.Unmarshal(raw, &cfg); e != nil {
+		note = ".munin.yml nicht lesbar: " + e.Error()
+	} else if len(cfg.Jobs) == 0 {
+		note = ".munin.yml ohne Jobs"
+	}
+	branch := strings.TrimPrefix(ref, "refs/heads/")
+	now := time.Now()
+	if old == "" {
+		old = "neu"
+	} else {
+		old = old[:8]
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.publish("push", repo, fmt.Sprintf("%s → %s (%s → %s) %s", author, branch, old, sha[:8], msg))
+
+	// Überholte Läufe auf demselben Branch abbrechen.
+	for _, pid := range s.order {
+		p := s.pipelines[pid]
+		if p.Repo == repo && p.Ref == branch && p.Status == "running" {
+			for _, jid := range p.JobIDs {
+				s.cancelJob(s.jobs[jid])
+			}
+			p.Status = "superseded"
+			p.Finished = &now
+			s.publish("pipeline", repo, fmt.Sprintf("Lauf %s überholt von %s – abgebrochen", p.ID, sha[:8]))
+		}
+	}
+
+	p := &Pipeline{ID: s.newID("p"), Repo: repo, Ref: branch, SHA: sha, Message: msg, Author: author,
+		Status: "running", Note: note, Created: now, JobIDs: []string{}}
+	s.pipelines[p.ID] = p
+	s.order = append(s.order, p.ID)
+	if note != "" {
+		p.Status = "skipped"
+		p.Finished = &now
+	} else {
+		names := make([]string, 0, len(cfg.Jobs))
+		for n := range cfg.Jobs {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			c := cfg.Jobs[n]
+			j := &Job{ID: s.newID("j"), PipelineID: p.ID, Repo: repo, Ref: branch, SHA: sha, Name: n,
+				Image: c.Image, Script: c.Run, Status: "queued", Queued: now}
+			s.jobs[j.ID] = j
+			s.jobOrder = append(s.jobOrder, j.ID)
+			p.JobIDs = append(p.JobIDs, j.ID)
+		}
+		s.publish("pipeline", repo, fmt.Sprintf("Lauf %s gestartet: %s", p.ID, strings.Join(names, ", ")))
+	}
+	s.dispatch()
+	s.markDirty()
+}
+
+// ---------- Planer (alle Aufrufe unter s.mu) ----------
+
+func (s *Server) newID(prefix string) string {
+	s.nextID++
+	return prefix + strconv.Itoa(s.nextID)
+}
+
+func (s *Server) cancelJob(j *Job) {
+	now := time.Now()
+	switch j.Status {
+	case "queued":
+		j.Status = "canceled"
+		j.Finished = &now
+	case "running":
+		j.Status = "canceled"
+		j.Finished = &now
+		if ri := s.runners[j.Runner]; ri != nil {
+			select {
+			case ri.ch <- runnerMsg{Type: "cancel", ID: j.ID}:
+			default:
+			}
+		}
+	}
+}
+
+func (s *Server) dispatch() {
+	for _, id := range s.jobOrder {
+		j := s.jobs[id]
+		if j.Status != "queued" {
+			continue
+		}
+		var pick *RunnerInfo
+		for _, ri := range s.runners {
+			if ri.Busy < ri.Slots && (pick == nil || ri.Slots-ri.Busy > pick.Slots-pick.Busy) {
+				pick = ri
+			}
+		}
+		if pick == nil {
+			return
+		}
+		cp := *j
+		select {
+		case pick.ch <- runnerMsg{Type: "job", Job: &cp}:
+			pick.Busy++
+			j.Status = "running"
+			j.Runner = pick.Name
+		default:
+			return
+		}
+	}
+}
+
+func (s *Server) updatePipeline(p *Pipeline) {
+	if p.Status != "running" {
+		return
+	}
+	failed := false
+	for _, jid := range p.JobIDs {
+		switch s.jobs[jid].Status {
+		case "queued", "running":
+			return
+		case "failed", "canceled":
+			failed = true
+		}
+	}
+	now := time.Now()
+	p.Finished = &now
+	p.Status = "success"
+	if failed {
+		p.Status = "failed"
+	}
+	s.publish("pipeline", p.Repo, fmt.Sprintf("Lauf %s (%s, %s): %s nach %d ms",
+		p.ID, p.Ref, p.SHA[:8], p.Status, now.Sub(p.Created).Milliseconds()))
+}
+
+// ---------- Runner-Schnittstelle ----------
+
+func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	slots, _ := strconv.Atoi(r.URL.Query().Get("slots"))
+	fl, ok := w.(http.Flusher)
+	if name == "" || slots < 1 || !ok {
+		http.Error(w, "name und slots nötig", 400)
+		return
+	}
+	ri := &RunnerInfo{Name: name, Slots: slots, Connected: time.Now(), ch: make(chan runnerMsg, 256)}
+	s.mu.Lock()
+	s.runners[name] = ri
+	s.publish("runner", "", fmt.Sprintf("Runner %s verbunden (%d Plätze)", name, slots))
+	s.dispatch()
+	s.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	enc := json.NewEncoder(w)
+	enc.Encode(runnerMsg{Type: "ping"})
+	fl.Flush()
+	tick := time.NewTicker(15 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case m := <-ri.ch:
+			enc.Encode(m)
+			fl.Flush()
+		case <-tick.C:
+			enc.Encode(runnerMsg{Type: "ping"})
+			fl.Flush()
+		case <-r.Context().Done():
+			s.mu.Lock()
+			if s.runners[name] == ri {
+				delete(s.runners, name)
+				for _, j := range s.jobs {
+					if j.Runner == name && j.Status == "running" {
+						j.Status, j.Runner, j.Started = "queued", "", nil
+					}
+				}
+				s.publish("runner", "", fmt.Sprintf("Runner %s getrennt – seine Jobs zurück in die Warteschlange", name))
+				s.dispatch()
+				s.markDirty()
+			}
+			s.mu.Unlock()
+			return
+		}
+	}
+}
+
+func (s *Server) runnerStarted(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.jobs[r.PathValue("id")]
+	if j == nil || j.Status != "running" {
+		return
+	}
+	now := time.Now()
+	j.Started = &now
+	j.StartMs = now.Sub(j.Queued).Milliseconds()
+	s.publish("job", j.Repo, fmt.Sprintf("Job %s (%s) läuft auf %s – Start nach %d ms", j.Name, j.ID, j.Runner, j.StartMs))
+	s.markDirty()
+}
+
+func (s *Server) logPath(id string) string {
+	return filepath.Join(s.dataDir, "logs", id+".log")
+}
+
+func (s *Server) runnerLog(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	chunk, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if len(chunk) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.jobs[id] == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if f, err := os.OpenFile(s.logPath(id), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		f.Write(chunk)
+		f.Close()
+	}
+	for ch := range s.logSubs[id] {
+		select {
+		case ch <- chunk:
+		default:
+		}
+	}
+}
+
+func (s *Server) runnerDone(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Runner string `json:"runner"`
+		Exit   int    `json:"exit"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.jobs[r.PathValue("id")]
+	if j == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if ri := s.runners[body.Runner]; ri != nil && ri.Busy > 0 {
+		ri.Busy--
+	}
+	if j.Status == "running" && j.Runner == body.Runner {
+		now := time.Now()
+		j.Finished = &now
+		j.ExitCode = body.Exit
+		if j.Started != nil {
+			j.DurationMs = now.Sub(*j.Started).Milliseconds()
+		}
+		j.Status = "success"
+		if body.Exit != 0 {
+			j.Status = "failed"
+		}
+		s.publish("job", j.Repo, fmt.Sprintf("Job %s (%s): %s nach %d ms", j.Name, j.ID, j.Status, j.DurationMs))
+		s.updatePipeline(s.pipelines[j.PipelineID])
+	}
+	if j.Status != "queued" && j.Status != "running" {
+		for ch := range s.logSubs[j.ID] {
+			close(ch)
+		}
+		delete(s.logSubs, j.ID)
+	}
+	s.dispatch()
+	s.markDirty()
+}
+
+// ---------- Ereignisstrom ----------
+
+func (s *Server) publish(typ, repo, text string) {
+	s.seq++
+	ev := Event{Seq: s.seq, Time: time.Now(), Type: typ, Repo: repo, Text: text}
+	s.recent = append(s.recent, ev)
+	if len(s.recent) > 200 {
+		s.recent = s.recent[len(s.recent)-200:]
+	}
+	if s.evFile != nil {
+		b, _ := json.Marshal(ev)
+		s.evFile.Write(append(b, '\n'))
+	}
+	for ch := range s.evSubs {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
+func sseStart(w http.ResponseWriter) (http.Flusher, bool) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "kein Streaming", 500)
+		return nil, false
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	return fl, true
+}
+
+func sseSend(w io.Writer, event string, v any) {
+	b, _ := json.Marshal(v)
+	if event != "" {
+		fmt.Fprintf(w, "event: %s\n", event)
+	}
+	fmt.Fprintf(w, "data: %s\n\n", b)
+}
+
+func (s *Server) apiEvents(w http.ResponseWriter, r *http.Request) {
+	fl, ok := sseStart(w)
+	if !ok {
+		return
+	}
+	ch := make(chan Event, 256)
+	s.mu.Lock()
+	s.evSubs[ch] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.evSubs, ch)
+		s.mu.Unlock()
+	}()
+	fmt.Fprint(w, ": verbunden\n\n")
+	fl.Flush()
+	for {
+		select {
+		case ev := <-ch:
+			sseSend(w, "", ev)
+			fl.Flush()
+		case <-r.Context().Done():
+			return
+		}
+	}
+}
+
+func (s *Server) apiJobLog(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.mu.Lock()
+	j := s.jobs[id]
+	if j == nil {
+		s.mu.Unlock()
+		http.NotFound(w, r)
+		return
+	}
+	data, _ := os.ReadFile(s.logPath(id))
+	if r.URL.Query().Get("follow") == "" {
+		s.mu.Unlock()
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Write(data)
+		return
+	}
+	done := j.Status != "queued" && j.Status != "running"
+	var ch chan []byte
+	if !done {
+		ch = make(chan []byte, 1024)
+		if s.logSubs[id] == nil {
+			s.logSubs[id] = map[chan []byte]struct{}{}
+		}
+		s.logSubs[id][ch] = struct{}{}
+	}
+	s.mu.Unlock()
+
+	fl, ok := sseStart(w)
+	if !ok {
+		return
+	}
+	sseSend(w, "", string(data))
+	if done {
+		sseSend(w, "end", "")
+		fl.Flush()
+		return
+	}
+	fl.Flush()
+	for {
+		select {
+		case b, open := <-ch:
+			if !open {
+				sseSend(w, "end", "")
+				fl.Flush()
+				return
+			}
+			sseSend(w, "", string(b))
+			fl.Flush()
+		case <-r.Context().Done():
+			s.mu.Lock()
+			if subs := s.logSubs[id]; subs != nil {
+				delete(subs, ch)
+			}
+			s.mu.Unlock()
+			return
+		}
+	}
+}
+
+// ---------- Lese-API ----------
+
+func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
+	type pipeView struct {
+		*Pipeline
+		Jobs []*Job `json:"jobs"`
+	}
+	s.mu.Lock()
+	runners := make([]*RunnerInfo, 0, len(s.runners))
+	for _, ri := range s.runners {
+		runners = append(runners, ri)
+	}
+	sort.Slice(runners, func(a, b int) bool { return runners[a].Name < runners[b].Name })
+	pipes := []pipeView{}
+	for i := len(s.order) - 1; i >= 0 && len(pipes) < 60; i-- {
+		p := s.pipelines[s.order[i]]
+		v := pipeView{Pipeline: p, Jobs: []*Job{}}
+		for _, jid := range p.JobIDs {
+			v.Jobs = append(v.Jobs, s.jobs[jid])
+		}
+		pipes = append(pipes, v)
+	}
+	queued, running := 0, 0
+	for _, j := range s.jobs {
+		switch j.Status {
+		case "queued":
+			queued++
+		case "running":
+			running++
+		}
+	}
+	events := s.recent
+	if len(events) > 60 {
+		events = events[len(events)-60:]
+	}
+	out, _ := json.Marshal(map[string]any{
+		"runners": runners, "pipelines": pipes, "events": events,
+		"queued": queued, "running": running, "total_pipelines": len(s.order), "total_jobs": len(s.jobs),
+	})
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(out)
+}
+
+// ---------- Speichern ----------
+
+type savedState struct {
+	NextID    int                  `json:"next_id"`
+	Order     []string             `json:"order"`
+	JobOrder  []string             `json:"job_order"`
+	Pipelines map[string]*Pipeline `json:"pipelines"`
+	Jobs      map[string]*Job      `json:"jobs"`
+}
+
+func (s *Server) markDirty() {
+	select {
+	case s.dirty <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) saver() {
+	for range s.dirty {
+		time.Sleep(300 * time.Millisecond)
+		s.mu.Lock()
+		b, _ := json.Marshal(savedState{s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs})
+		s.mu.Unlock()
+		tmp := filepath.Join(s.dataDir, "state.json.tmp")
+		if os.WriteFile(tmp, b, 0o644) == nil {
+			os.Rename(tmp, filepath.Join(s.dataDir, "state.json"))
+		}
+	}
+}
+
+func (s *Server) load() {
+	b, err := os.ReadFile(filepath.Join(s.dataDir, "state.json"))
+	if err != nil {
+		return
+	}
+	var st savedState
+	if json.Unmarshal(b, &st) != nil || st.Pipelines == nil {
+		return
+	}
+	s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs = st.NextID, st.Order, st.JobOrder, st.Pipelines, st.Jobs
+	// Läufe, die beim Beenden liefen, kommen zurück in die Warteschlange.
+	for _, j := range s.jobs {
+		if j.Status == "running" {
+			j.Status, j.Runner, j.Started = "queued", "", nil
+		}
+	}
+}
