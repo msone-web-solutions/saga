@@ -197,6 +197,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /runner/jobs/{id}/log", s.runnerLog)
 	mux.HandleFunc("POST /runner/jobs/{id}/done", s.runnerDone)
 	mux.HandleFunc("GET /api/state", s.apiState)
+	mux.HandleFunc("GET /api/metrics", s.apiMetrics)
 	mux.HandleFunc("GET /api/events", s.apiEvents)
 	mux.HandleFunc("GET /api/jobs/{id}/log", s.apiJobLog)
 	mux.HandleFunc("GET /api/jobs/{id}", s.apiJob)
@@ -267,6 +268,11 @@ func (s *Server) ensureRepo(name string) error {
 	if _, err := os.Stat(dir); err == nil {
 		return nil
 	}
+	// Erst fertig einrichten, dann umbenennen: Ein zweiter Push, der gleichzeitig
+	// ankommt, darf nie ein halb eingerichtetes Repo sehen (sonst lehnt git ihn ab).
+	final := dir
+	dir = final + ".neu"
+	os.RemoveAll(dir)
 	if out, err := exec.Command("git", "init", "-q", "--bare", "-b", "main", dir).CombinedOutput(); err != nil {
 		return fmt.Errorf("git init: %v %s", err, out)
 	}
@@ -279,6 +285,9 @@ func (s *Server) ensureRepo(name string) error {
 		{"gc.reflogExpireUnreachable", "never"},
 	} {
 		exec.Command("git", "-C", dir, "config", kv[0], kv[1]).Run()
+	}
+	if err := os.Rename(dir, final); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	s.publish("repo", name, "Repo angelegt")

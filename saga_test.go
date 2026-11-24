@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -443,5 +444,79 @@ func TestNeustartHoltFehlendeLaeufeNach(t *testing.T) {
 	}
 	if m, _ := filepath.Glob(filepath.Join(data, "state.json.kaputt-*")); len(m) != 1 {
 		t.Fatalf("kaputte Zustandsdatei nicht aufgehoben: %v", m)
+	}
+}
+
+// Viele gleichzeitige erste Pushes in ein neues Repo: keiner darf ein halb
+// eingerichtetes Repo erwischen.
+func TestGleichzeitigeErstePushes(t *testing.T) {
+	s, err := newServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.handler())
+	defer ts.Close()
+	const n = 8
+	dirs := make([]string, n)
+	for i := range dirs {
+		dirs[i] = t.TempDir()
+		git(t, dirs[i], "init", "-q", "-b", "main")
+		commitFile(t, dirs[i], "a.txt", strconv.Itoa(i), "Start")
+		git(t, dirs[i], "branch", "b"+strconv.Itoa(i))
+	}
+	errs := make(chan error, n)
+	for i := range dirs {
+		go func() {
+			c := exec.Command("git", "push", "-q", ts.URL+"/git/neu.git", "b"+strconv.Itoa(i))
+			c.Dir = dirs[i]
+			out, err := c.CombinedOutput()
+			if err != nil {
+				err = fmt.Errorf("%v: %s", err, out)
+			}
+			errs <- err
+		}()
+	}
+	for range dirs {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestKennzahlenZaehlenLaeufe(t *testing.T) {
+	s, err := newServer(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.handler())
+	defer ts.Close()
+	work := t.TempDir()
+	git(t, work, "init", "-q", "-b", "main")
+	commitFile(t, work, ".saga.yml", "jobs:\n  test:\n    run:\n      - echo ok\n", "Eins")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	commitFile(t, work, "a.txt", "a\n", "Zwei")
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
+	defer fakeRunner(t, ts.URL, 0)()
+	var res waitResult
+	getJSON(t, ts.URL+"/api/repos/probe/commits/"+git(t, work, "rev-parse", "HEAD")+"/wait?timeout=20", &res)
+
+	var m struct {
+		Buckets []struct {
+			Pushes int `json:"pushes"`
+		} `json:"buckets"`
+		Totals map[string]float64 `json:"totals"`
+		Heads  []metricHead       `json:"heads"`
+		Recent []metricRun        `json:"recent"`
+	}
+	getJSON(t, ts.URL+"/api/metrics?minutes=60", &m)
+	sum := 0
+	for _, b := range m.Buckets {
+		sum += b.Pushes
+	}
+	if len(m.Buckets) != 60 || sum != 2 || m.Totals["pushes"] != 2 || m.Totals["success"] != 1 || m.Totals["superseded"] != 1 {
+		t.Fatalf("Kennzahlen falsch: Summe %d, totals %+v", sum, m.Totals)
+	}
+	if len(m.Heads) != 1 || m.Heads[0].Status != "success" || len(m.Recent) != 2 || m.Recent[0].Message != "Zwei" {
+		t.Fatalf("Stände oder letzte Läufe falsch: %+v / %d", m.Heads, len(m.Recent))
 	}
 }
