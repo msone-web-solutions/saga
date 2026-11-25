@@ -123,13 +123,20 @@ func (l *lastRun) agent(n int, repo string, nBranches int) {
 	gitIn(dir, "commit", "-q", "-m", "Start")
 	var names []string
 	for i := 0; i < nBranches; i++ {
-		b := fmt.Sprintf("agent-%d-b%d", n, i)
+		// Laufkennung im Namen: ein neuer Lauf gegen dieselben Repos würde sonst
+		// an den Branches des letzten Laufs abprallen (fetch first).
+		b := fmt.Sprintf("agent-%d-%d-b%d", n, l.start.Unix(), i)
 		gitIn(dir, "branch", b)
 		names = append(names, b)
 	}
 	self, _ := os.Executable()
-	seq := 0
+	seq, fehlerInFolge := 0, 0
 	for time.Now().Before(l.stop) {
+		if fehlerInFolge >= 20 { // Lauf wäre wertlos – laut abbrechen statt stumm weiterzählen
+			l.rec("abbruch", map[string]any{"agent": n, "repo": repo, "grund": "20 Pushes in Folge abgelehnt"})
+			fmt.Fprintf(os.Stderr, "agent %d: 20 Pushes in Folge abgelehnt – Abbruch\n", n)
+			return
+		}
 		b := names[rnd.Intn(len(names))]
 		gitIn(dir, "checkout", "-q", b)
 		rounds := 1
@@ -157,6 +164,9 @@ func (l *lastRun) agent(n int, repo string, nBranches int) {
 			m := map[string]any{"agent": n, "repo": repo, "ms": time.Since(t0).Milliseconds(), "ok": err == nil}
 			if err != nil {
 				m["err"] = out[:min(len(out), 300)]
+				fehlerInFolge++
+			} else {
+				fehlerInFolge = 0
 			}
 			l.rec("push", m)
 		}
