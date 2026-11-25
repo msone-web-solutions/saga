@@ -51,6 +51,12 @@ EOF
 
 laden() {
 	launchctl bootout "$DOMAIN/$1" 2>/dev/null || true
+	# bootout kehrt zurück, bevor der Dienst wirklich weg ist – direkt danach
+	# scheitert bootstrap mit „Input/output error“. Kurz warten und wiederholen.
+	for versuch in 1 2 3 4 5; do
+		sleep 1
+		launchctl bootstrap "$DOMAIN" "$AGENTS/$1.plist" 2>/dev/null && return 0
+	done
 	launchctl bootstrap "$DOMAIN" "$AGENTS/$1.plist"
 }
 
