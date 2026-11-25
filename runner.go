@@ -38,7 +38,7 @@ func runRunner(args []string) {
 	name := fs.String("name", strings.Split(host, ".")[0], "Name des Runners")
 	slots := fs.Int("slots", max(2, runtime.NumCPU()/2), "parallele Jobs")
 	work := fs.String("work", "data/runner", "Arbeitsordner")
-	warm := fs.Int("warm", 2, "vorgehaltene warme Sandboxes je Repo und Image (0 = aus)")
+	warm := fs.Int("warm", 4, "vorgehaltene warme Sandboxes je Repo und Image (0 = aus)")
 	tokenDatei := fs.String("token-datei", "", "Datei mit dem Runner-Token (Rolle runner); sonst SAGA_TOKEN")
 	images := fs.String("images", "images", "Ordner mit den Saga-Images (ausgang)")
 	fs.Parse(args)

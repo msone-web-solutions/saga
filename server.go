@@ -129,6 +129,8 @@ type Server struct {
 	halt      chan struct{} // geschlossen, wenn der Server herunterfährt
 	haltOnce  sync.Once
 	closeOnce sync.Once
+	zahlMu    sync.Mutex
+	zahlen    map[string]commitZaehler // Commit-Zahl je Repo, gültig solange die Branches stehen
 	dataDir   string
 	backend   string
 	pipelines map[string]*Pipeline

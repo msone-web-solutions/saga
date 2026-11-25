@@ -69,9 +69,7 @@ func (s *Server) apiRepos(w http.ResponseWriter, r *http.Request) {
 			}
 			return x < y
 		})
-		if n, err := exec.Command("git", "-C", dir, "rev-list", "--count", "--all").Output(); err == nil {
-			v.Commits, _ = strconv.Atoi(strings.TrimSpace(string(n)))
-		}
+		v.Commits = s.commitZahl(name, dir, v.Branches)
 		out = append(out, v)
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].Name < out[b].Name })
@@ -234,4 +232,36 @@ func (s *Server) apiRepoLoeschen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"repo": repo, "laeufe": laeufe, "jobs": jobs, "papierkorb": ziel})
+}
+
+// commitZahl zählt die Commits eines Repos – aber nur, wenn sich seine Branches
+// seit dem letzten Mal bewegt haben. `git rev-list --count --all` wächst mit der
+// Historie; in der Dauerlast stieg /api/repos so von 0,5 auf 2,7 s.
+func (s *Server) commitZahl(repo, dir string, branches []branchView) int {
+	var fp strings.Builder
+	for _, b := range branches {
+		fp.WriteString(b.Name + "\x00" + b.SHA + "\x00")
+	}
+	s.zahlMu.Lock()
+	e, ok := s.zahlen[repo]
+	s.zahlMu.Unlock()
+	if ok && e.fp == fp.String() {
+		return e.n
+	}
+	n := 0
+	if out, err := exec.Command("git", "-C", dir, "rev-list", "--count", "--all").Output(); err == nil {
+		n, _ = strconv.Atoi(strings.TrimSpace(string(out)))
+	}
+	s.zahlMu.Lock()
+	if s.zahlen == nil {
+		s.zahlen = map[string]commitZaehler{}
+	}
+	s.zahlen[repo] = commitZaehler{fp.String(), n}
+	s.zahlMu.Unlock()
+	return n
+}
+
+type commitZaehler struct {
+	fp string
+	n  int
 }

@@ -87,7 +87,7 @@ Fundstellen, Summenzeile), das Log-Ende und den Aufruf für das volle Log.
 - Ereignisstrom (`/api/events`, `data/events.jsonl`), Lese-API (`/api/state`, `/api/jobs/<id>/log`)
 - Live-Anzeige ohne Bedienfunktionen unter `/`: Commits je Repo und Branch mit Lauf-Status, Diff, Läufe, Log, Ereignisse
 - Lese-API für Commits: `/api/repos`, `/api/repos/<repo>/commits?ref=`, `/api/repos/<repo>/commits/<sha>`
-- Warme Sandboxes: der Runner hält je Repo und Image vorgestartete Container vor (`-warm 2`), jeder wird einmal benutzt
+- Warme Sandboxes: der Runner hält je Repo und Image vorgestartete Container vor (`-warm 4`, schlafende Container kosten kaum Speicher), jeder wird einmal benutzt
 - Vorbereitete Abhängigkeiten: `setup`-Schritte werden als Image eingefroren, Schlüssel ist der Hash aus Image, Schritten und `files`
 - Mehrere Runner auf einem Rechner: Containernamen tragen den Runner-Namen, jeder räumt nur seine eigenen weg
 - Jede Vergabe eines Jobs zählt als Versuch; Meldungen eines abgebrochenen früheren Versuchs werden verworfen

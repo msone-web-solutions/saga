@@ -64,7 +64,7 @@ installieren)
 	[ -s "$KONFIG/token" ] || "$ORDNER/saga" token neu -data "$ORDNER/data" -name marcel -rollen schreiben -datei "$KONFIG/token"
 	# Nur lokal (127.0.0.1), jeder Zugriff braucht ein Token.
 	plist cloud.msone.saga.server server -addr 127.0.0.1:7420 -data "$ORDNER/data"
-	plist cloud.msone.saga.runner runner -server http://127.0.0.1:7420 -name mac -slots 6 -warm 2 -work "$ORDNER/data/runner" -token-datei "$KONFIG/runner.token"
+	plist cloud.msone.saga.runner runner -server http://127.0.0.1:7420 -name mac -slots 6 -warm 4 -work "$ORDNER/data/runner" -token-datei "$KONFIG/runner.token"
 	laden cloud.msone.saga.server
 	laden cloud.msone.saga.runner
 	echo "Saga läuft als Dienst. Logs: $LOGS"
