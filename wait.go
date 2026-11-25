@@ -219,16 +219,15 @@ func runWait(args []string) {
 		fmt.Fprintln(os.Stderr, "saga wait: Repo oder Commit nicht bestimmbar – im Arbeitsordner aufrufen oder -repo und <sha> angeben")
 		os.Exit(4)
 	}
-	u := fmt.Sprintf("%s/api/repos/%s/commits/%s/wait?timeout=%d&lines=%d", *server, *repo, sha, *timeout, *lines)
-	resp, err := authGet(u, clientToken())
+	body, status, err := warteAbruf("saga wait", func(rest int) string {
+		return fmt.Sprintf("%s/api/repos/%s/commits/%s/wait?timeout=%d&lines=%d", *server, *repo, sha, rest, *lines)
+	}, *timeout)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "saga wait: Server nicht erreichbar:", err)
 		os.Exit(4)
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != 200 {
-		fmt.Fprintf(os.Stderr, "saga wait: %s – %s\n", resp.Status, strings.TrimSpace(string(body)))
+	if status != 200 {
+		fmt.Fprintf(os.Stderr, "saga wait: %d – %s\n", status, strings.TrimSpace(string(body)))
 		os.Exit(4)
 	}
 	var res waitResult
@@ -327,4 +326,34 @@ func ohneSteuerzeichen(s string) string {
 		}
 		return c
 	}, s)
+}
+
+// warteAbruf ruft einen Warte-Endpunkt auf und versucht es bei Verbindungsverlust
+// (Server-Neustart, Netz) bis zum Ablauf der Wartezeit erneut – die Landung oder der
+// Lauf geht auf dem Server ja weiter. Fehlerantworten (4xx) werden nicht wiederholt.
+func warteAbruf(wer string, url func(rest int) string, timeout int) ([]byte, int, error) {
+	ende := time.Now().Add(time.Duration(timeout) * time.Second)
+	pause := time.Second
+	for {
+		rest := max(1, int(time.Until(ende).Seconds()))
+		resp, err := authGet(url(rest), clientToken())
+		if err == nil {
+			body, rerr := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if rerr == nil && resp.StatusCode < 500 && (resp.StatusCode != 200 || json.Valid(body)) {
+				return body, resp.StatusCode, nil
+			}
+			if rerr != nil {
+				err = rerr
+			} else {
+				err = fmt.Errorf("Server antwortet %s", resp.Status)
+			}
+		}
+		if time.Now().Add(pause).After(ende) {
+			return nil, 0, err
+		}
+		fmt.Fprintf(os.Stderr, "%s: Verbindung weg (%v) – neuer Versuch in %d s\n", wer, err, int(pause.Seconds()))
+		time.Sleep(pause)
+		pause = min(2*pause, 10*time.Second)
+	}
 }

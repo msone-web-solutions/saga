@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +42,7 @@ type Landing struct {
 	PipelineID string     `json:"pipeline_id,omitempty"`
 	Attempts   int        `json:"attempts"`
 	FastFwd    bool       `json:"fast_forward,omitempty"`
+	Admin      bool       `json:"admin,omitempty"` // angemeldet mit admin-Token: darf geschützte Pfade ändern
 	Created    time.Time  `json:"created"`
 	Finished   *time.Time `json:"finished,omitempty"`
 
@@ -94,6 +96,11 @@ func (s *Server) installHook(dir string) error {
 // ---------- Server ----------
 
 func (s *Server) apiLand(w http.ResponseWriter, r *http.Request) {
+	// Nur JSON: Ein Formular von einer fremden Seite (CSRF) kann diesen Typ nicht ohne Vorabprüfung senden.
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		http.Error(w, "Content-Type application/json erwartet", http.StatusUnsupportedMediaType)
+		return
+	}
 	repo, ok := s.repoFromPath(w, r)
 	if !ok {
 		return
@@ -134,7 +141,7 @@ func (s *Server) apiLand(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	l := &Landing{ID: s.newID("l"), Repo: repo, Branch: body.Branch, SHA: head, Target: landTarget, By: wer(r),
-		Status: "wartet", Created: time.Now()}
+		Status: "wartet", Created: time.Now(), Admin: hatRolle(r, "admin")}
 	s.landings[l.ID] = l
 	s.landOrder = append(s.landOrder, l.ID)
 	s.publish("land", repo, fmt.Sprintf("%s will %s@%s nach %s landen (%s)", l.By, l.Branch, head[:8], landTarget, l.ID))
@@ -464,6 +471,15 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	}
 	cfgVon := basis
 	plan := s.planeLauf(l.Repo, cand, cfgVon)
+	// Geschützte Pfade (aus der Pipeline von main): Tests, Pipeline, Deploy-Skripte –
+	// ein Agent soll sie nicht selbst entschärfen können. Ändern darf sie nur, wer mit
+	// admin-Token landet.
+	if len(plan.cfg.Geschuetzt) > 0 && !l.Admin {
+		geaendert := strings.Split(strings.TrimSpace(gitOutIn(dir, "diff", "--name-only", "--no-renames", basis, cand)), "\n")
+		if treffer := geschuetzteTreffer(append(plan.cfg.Geschuetzt, ".saga.yml"), geaendert); len(treffer) > 0 {
+			return fail("abgelehnt", "ändert geschützte Pfade ("+strings.Join(treffer, ", ")+") – das darf nur, wer mit admin-Token landet")
+		}
+	}
 	gleicheTests := exec.Command("git", "-C", dir, "diff", "--quiet", basis, cand, "--", ".saga.yml").Run() == nil
 
 	s.mu.Lock()
@@ -594,18 +610,19 @@ func runLand(args []string) {
 	if *noWait {
 		return
 	}
-	resp, err = authGet(fmt.Sprintf("%s/api/landings/%s/wait?timeout=%d", *server, l.ID, *timeout), tok)
+	warteBody, warteStatus, err := warteAbruf("saga land", func(rest int) string {
+		return fmt.Sprintf("%s/api/landings/%s/wait?timeout=%d", *server, l.ID, rest)
+	}, *timeout)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "saga land: Verbindung verloren:", err)
+		fmt.Fprintf(os.Stderr, "saga land: Server nicht erreichbar (%v) – die Landung %s läuft dort weiter; Stand später mit saga land prüfen\n", err, l.ID)
 		os.Exit(4)
 	}
-	defer resp.Body.Close()
 	var res struct {
 		Landing  Landing   `json:"landing"`
 		Pipeline *Pipeline `json:"pipeline"`
 		TimedOut bool      `json:"timed_out"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+	if err := json.Unmarshal(warteBody, &res); err != nil || warteStatus != 200 {
 		fmt.Fprintln(os.Stderr, "saga land: Antwort nicht lesbar")
 		os.Exit(4)
 	}
@@ -633,4 +650,25 @@ func runLand(args []string) {
 	default:
 		os.Exit(6)
 	}
+}
+
+// geschuetzteTreffer liefert die geänderten Dateien, die unter einen geschützten
+// Pfad fallen: genauer Name, Ordner (mit oder ohne / am Ende) oder Muster wie *.sh.
+func geschuetzteTreffer(geschuetzt, geaendert []string) []string {
+	var treffer []string
+	for _, f := range geaendert {
+		for _, g := range geschuetzt {
+			g = strings.TrimPrefix(g, "./")
+			ordner := strings.TrimSuffix(g, "/") + "/"
+			ok, _ := path.Match(g, f)
+			if f == g || strings.HasPrefix(f, ordner) || ok {
+				treffer = append(treffer, f)
+				break
+			}
+		}
+	}
+	if len(treffer) > 5 {
+		treffer = append(treffer[:5], fmt.Sprintf("… %d weitere", len(treffer)-5))
+	}
+	return treffer
 }

@@ -65,9 +65,10 @@ Fundstellen, Summenzeile), das Log-Ende und den Aufruf für das volle Log.
 
 `.saga.yml` im Repo:
 
+    geschuetzt: [tests/, deploy.sh]   # optional: nur mit admin-Token landbar (.saga.yml dann immer mit)
     jobs:
       test:
-        image: alpine:3.20   # Pflicht: Jobs laufen nur in Containern
+        image: alpine:3.22   # Pflicht: Docker Hub oder saga-php/saga-php-node, keine eigenen Registries
         setup:               # optional: einmal ausführen und einfrieren,
           files: [composer.json, composer.lock]   # nur diese Dateien sieht die Vorbereitung
           run:
@@ -93,9 +94,20 @@ Fundstellen, Summenzeile), das Log-Ende und den Aufruf für das volle Log.
 - Nach einem Absturz holt der Server beim Start Läufe für Branch-Stände ohne Lauf nach; eine unlesbare
   `state.json` wird aufgehoben statt überschrieben
 - Vorbereitete Umgebungen räumen sich selbst auf: je Job bleiben der aktuelle und der vorige Stand
-- Container-Jobs laufen in internen Docker-Netzen ohne Weg zum Rechner: `saga-jobs` ganz ohne Netz;
-  Jobs mit `netz: true` und das Vorbereiten (`setup`) in `saga-netz`, ins Internet nur über den
+- Container-Jobs laufen in internen Docker-Netzen ohne Weg zum Rechner und ohne Weg zueinander:
+  `saga-jobs` ganz ohne Netz (Container sehen sich nicht, `enable_icc=false`); jeder Job mit `netz: true`
+  und jedes Vorbereiten (`setup`) in einem eigenen /28-Netz aus 10.231.0.0/16, darin nur er und der
   Ausgangs-Proxy `saga-ausgang` (images/ausgang: Namensfilter plus Firewall gegen private Ziel-IPs)
+- Cache `/cache`: geteilt nur für Landungen und main (je Repo und Runner), Branch-Jobs und Vorbereitung
+  bekommen einen Wegwerf-Cache – ein Branch kann fremden Läufen nichts unterschieben
+- Merge-Train: Konflikte mit main werden sofort gemeldet, auch hinter der Zugtiefe; eine Landung ohne
+  oder mit gelöschter `.saga.yml` wird abgelehnt; Tags `main`, `land/*`, `heads/*` sind gesperrt
+- Grenzen je Lauf: 20 Jobs, 20 Setup-Dateien (zusammen 50 MB), `.saga.yml` 64 KB, Push 500 MB
+- Störung (Docker weg): Neueinreihen nach 5/10/20/40 s, höchstens 5 Versuche; ein Runner ohne Docker
+  trennt sich und nimmt erst nach Docker-Rückkehr wieder Jobs an; Herzschlag: ein eingefrorener Runner
+  ist nach 40 s raus
+- `saga land`/`saga wait` warten nach einem Server-Neustart weiter; Job-Ausgaben ohne Steuerzeichen
+- `/api/metrics` zeigt freien Plattenplatz, unter 2 GB warnt der Ereignisstrom
 - Das Vorbereiten sieht nur die Dateien aus `setup.files` (aus git gelesen, keine Symlinks, höchstens 20 MB),
   nie den übrigen Code des Commits; das Repo gehört zum Schlüssel des eingefrorenen Images
 - Grenzen je Container: 4 GB Speicher, 4 CPUs, 2.048 Prozesse, keine neuen Rechte

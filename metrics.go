@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -223,7 +224,17 @@ func (s *Server) apiMetrics(w http.ResponseWriter, r *http.Request) {
 		},
 		"server": map[string]any{
 			"uptime_s": int(time.Since(serverStart).Seconds()), "heap_mb": float64(mem.HeapAlloc>>10) / 1024,
-			"goroutines": runtime.NumGoroutine(),
+			"platte_frei_gb": float64(plattenFrei(s.dataDir)>>20) / 1024,
+			"goroutines":     runtime.NumGoroutine(),
 		},
 	})
+}
+
+// plattenFrei: freie Bytes auf dem Datenträger des Datenordners (0, wenn unbekannt).
+func plattenFrei(dir string) uint64 {
+	var st syscall.Statfs_t
+	if syscall.Statfs(dir, &st) != nil {
+		return 0
+	}
+	return st.Bavail * uint64(st.Bsize)
 }

@@ -109,7 +109,10 @@ type Event struct {
 }
 
 type pipelineCfg struct {
-	Jobs map[string]struct {
+	// Geschuetzt: Pfade, die nur mit admin-Token gelandet werden dürfen (z. B. tests/, deploy.sh).
+	// Ist die Liste gesetzt, gehört .saga.yml immer dazu.
+	Geschuetzt []string `yaml:"geschuetzt"`
+	Jobs       map[string]struct {
 		Image   string   `yaml:"image"`
 		Setup   *Setup   `yaml:"setup"`
 		Run     []string `yaml:"run"`
@@ -123,6 +126,9 @@ type pipelineCfg struct {
 type Server struct {
 	mu        sync.Mutex
 	stille    time.Duration // siehe runnerStille
+	halt      chan struct{} // geschlossen, wenn der Server herunterfährt
+	haltOnce  sync.Once
+	closeOnce sync.Once
 	dataDir   string
 	backend   string
 	pipelines map[string]*Pipeline
@@ -173,6 +179,9 @@ func runServer(args []string) {
 	}
 	log.Printf("Saga lauscht auf http://%s  (Daten: %s)", *addr, abs)
 	srv := &http.Server{Addr: *addr, Handler: s.handler()}
+	// Beim Beenden zuerst die Dauerverbindungen der Runner schließen – sonst wartet
+	// Shutdown auf sie bis zur Zeitgrenze, und Fertig-Meldungen gehen in der Zeit verloren.
+	srv.RegisterOnShutdown(func() { s.haltOnce.Do(func() { close(s.halt) }) })
 	go func() {
 		// launchd beendet mit SIGTERM: angenommene Pushes und Landungen noch speichern.
 		sig := make(chan os.Signal, 1)
@@ -370,6 +379,10 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := rest[:i]
+	if sub := "/" + rest[i+len(".git/"):] + "/"; strings.Contains(sub, "/../") || strings.Contains(sub, "/./") {
+		http.NotFound(w, r) // kein Weg aus dem Repo heraus, auch nicht bis git-http-backend
+		return
+	}
 	isReceive := strings.HasSuffix(r.URL.Path, "/git-receive-pack") || r.URL.Query().Get("service") == "git-receive-pack"
 	if !isReceive {
 		// Lesen legt nie ein Repo an (sonst entstünde ein gelöschtes Repo leer neu).
@@ -596,6 +609,10 @@ func imageErlaubt(img string) bool {
 
 // ---------- Planer (alle Aufrufe unter s.mu) ----------
 
+// idSprung: so weit springen Nummern und Ereignisse nach einem Neustart vor.
+// Gespeichert wird höchstens wenige Sekunden verzögert; so viele IDs entstehen darin nie.
+const idSprung = 1000
+
 func (s *Server) newID(prefix string) string {
 	s.nextID++
 	return prefix + strconv.Itoa(s.nextID)
@@ -748,6 +765,9 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 			fl.Flush()
 		case <-r.Context().Done():
 			trennen("getrennt")
+			return
+		case <-s.halt:
+			trennen("getrennt (Server wird beendet)")
 			return
 		}
 	}
@@ -1105,7 +1125,7 @@ func (s *Server) markDirty() {
 
 // Close speichert den letzten Stand und beendet den Speicherfaden.
 func (s *Server) Close() {
-	close(s.quit)
+	s.closeOnce.Do(func() { close(s.quit) })
 	<-s.saverDone
 }
 
@@ -1169,6 +1189,11 @@ func (s *Server) load() {
 		return
 	}
 	s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs = st.Seq, st.NextID, st.Order, st.JobOrder, st.Pipelines, st.Jobs
+	// state.json kann nach einem harten Absturz hinterherhängen: Nummern und Ereignisse,
+	// die danach noch vergeben wurden, dürfen kein zweites Mal vorkommen. Ein Sprung nach
+	// vorn ist harmlos – die Lücke in den Nummern stört niemanden.
+	s.nextID += idSprung
+	s.seq += idSprung
 	if st.Landings != nil {
 		s.landings, s.landOrder = st.Landings, st.LandOrder
 	}
@@ -1226,10 +1251,19 @@ func (s *Server) reconcile() {
 // waechter beendet Jobs, von denen der Runner nichts mehr meldet: Ohne ihn
 // bliebe ein Platz belegt und eine Landung hinge, bis der Runner neu verbindet.
 func (s *Server) waechter() {
+	var gewarnt time.Time
 	for {
 		time.Sleep(30 * time.Second)
 		s.pruefeVerschollene(time.Now())
 		s.aufraeumen(behalteLaeufe)
+		// Volle Platte: Pushes und Logs scheitern dann still – lieber vorher laut werden.
+		if frei := plattenFrei(s.dataDir); frei > 0 && frei < 2<<30 && time.Since(gewarnt) > 10*time.Minute {
+			gewarnt = time.Now()
+			log.Printf("WARNUNG: nur noch %d MB frei für %s", frei>>20, s.dataDir)
+			s.mu.Lock()
+			s.publish("warnung", "", fmt.Sprintf("Platte fast voll: nur noch %d MB frei – Pushes und Logs können scheitern", frei>>20))
+			s.mu.Unlock()
+		}
 	}
 }
 

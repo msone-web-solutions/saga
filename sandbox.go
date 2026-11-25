@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log"
 	"os"
@@ -48,14 +49,21 @@ func cleanupSandboxes(prefix string) {
 			exec.Command("docker", append([]string{"rm", "-f"}, ids...)...).Run()
 		}
 	}
+	out, _ := exec.Command("docker", "network", "ls", "-q", "--filter", "label=saga.netz=job", "--filter", "name=^"+prefix).Output()
+	for _, id := range strings.Fields(string(out)) {
+		exec.Command("docker", "network", "disconnect", "-f", id, ausgang).Run()
+		exec.Command("docker", "network", "rm", id).Run()
+	}
 }
 
 // Netze für Jobs. Beide sind intern (kein Weg nach draußen, kein Weg zum Rechner):
 //
 //	saga-jobs  normale Jobs – gar kein Netz
-//	saga-netz  Jobs mit netz: true und das Vorbereiten (setup) – nur über den
-//	           Ausgangs-Proxy saga-ausgang ins Internet, nie zum Rechner oder in
-//	           private Netze (images/ausgang: Namensfilter plus Firewall)
+//	<job>-netz je Job mit netz: true und je Vorbereitung (setup) ein eigenes Netz,
+//	           darin nur der Job und der Ausgangs-Proxy saga-ausgang: ins Internet
+//	           nur über den Proxy, nie zum Rechner, in private Netze oder zu
+//	           anderen Jobs (images/ausgang: Namensfilter plus Firewall)
+//	saga-netz  bleibt als Stammnetz des Proxys bestehen, Jobs hängen nicht mehr daran
 const (
 	jobNetz     = "saga-jobs"
 	ausgangNetz = "saga-netz"
@@ -120,10 +128,11 @@ func ensureAusgang(imagesDir string) error {
 		return err
 	}
 	ctx := context.Background()
-	// Läuft der richtige Proxy, und hängt er genau an bridge und saga-netz (nie an saga-jobs)?
+	// Läuft der richtige Proxy, hängt er an bridge (Internet) und nie am Job-Netz?
+	// Dazu kommen die eigenen Netze der Jobs mit netz: true.
 	if out, err := docker(ctx, "inspect", "-f", "{{.State.Running}} {{.Config.Image}} {{range $k, $v := .NetworkSettings.Networks}}{{$k}},{{end}}", ausgang); err == nil {
 		f := strings.Fields(string(out))
-		if len(f) == 3 && f[0] == "true" && f[1] == ausgangTag && f[2] == "bridge,"+ausgangNetz+"," {
+		if len(f) == 3 && f[0] == "true" && f[1] == ausgangTag && strings.HasPrefix(f[2], "bridge,") && !strings.Contains(","+f[2], ","+jobNetz+",") {
 			return nil
 		}
 	}
@@ -166,7 +175,16 @@ func vertrauterLauf(j *Job) bool { return strings.HasPrefix(j.Ref, "land/") || j
 func startSandbox(ctx context.Context, name, cache, image string, netz bool) error {
 	netzName := jobNetz
 	if netz {
-		netzName = ausgangNetz
+		// Jeder Job mit Netz bekommt ein eigenes internes Netz, in dem nur er und der
+		// Proxy hängen: So sehen sich auch Jobs mit Netz nicht gegenseitig.
+		netzName = name + "-netz"
+		if err := legeJobNetzAn(ctx, netzName); err != nil {
+			return err
+		}
+		if out, err := docker(ctx, "network", "connect", netzName, ausgang); err != nil && !strings.Contains(string(out), "already exists") {
+			docker(ctx, "network", "rm", netzName)
+			return fmt.Errorf("Proxy ins Job-Netz: %v: %s", err, strings.TrimSpace(string(out)))
+		}
 	}
 	vol := "/cache" // anonym, verschwindet mit dem Container (--rm)
 	if cache != "" {
@@ -175,6 +193,9 @@ func startSandbox(ctx context.Context, name, cache, image string, netz bool) err
 	args := append([]string{"run", "-d", "--rm", "--name", name, "-v", vol, "--network", netzName}, grenzen...)
 	out, err := docker(ctx, append(args, image, "sleep", sandboxSleep)...)
 	if err != nil {
+		if netz {
+			entferneJobNetz(name + "-netz")
+		}
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -182,6 +203,39 @@ func startSandbox(ctx context.Context, name, cache, image string, netz bool) err
 
 func removeSandbox(name string) {
 	docker(context.Background(), "rm", "-f", name)
+	entferneJobNetz(name + "-netz")
+}
+
+// legeJobNetzAn legt das eigene Netz eines Jobs an – als kleines /28 aus
+// 10.231.0.0/16, denn Dockers Standard (ein /16 je Netz) reicht nur für gut 20 Netze.
+func legeJobNetzAn(ctx context.Context, netz string) error {
+	h := fnv.New32a()
+	h.Write([]byte(netz))
+	start := int(h.Sum32() % 4096)
+	var letzte string
+	for i := 0; i < 32; i++ {
+		n := (start + i*131) % 4096 // gestreut weiterprobieren, falls belegt
+		subnetz := fmt.Sprintf("10.231.%d.%d/28", n/16, (n%16)*16)
+		out, err := docker(ctx, "network", "create", "--internal", "--label", "saga.netz=job", "--subnet", subnetz, netz)
+		if err == nil || strings.Contains(string(out), "already exists") {
+			return nil
+		}
+		letzte = strings.TrimSpace(string(out))
+		if !strings.Contains(letzte, "overlap") {
+			break
+		}
+	}
+	return fmt.Errorf("eigenes Netz %s: %s", netz, letzte)
+}
+
+// entferneJobNetz löst den Proxy vom eigenen Netz eines Jobs und löscht es (falls es eins gab).
+func entferneJobNetz(netz string) {
+	ctx := context.Background()
+	if _, err := docker(ctx, "network", "inspect", "-f", "{{.Name}}", netz); err != nil {
+		return
+	}
+	docker(ctx, "network", "disconnect", "-f", netz, ausgang)
+	docker(ctx, "network", "rm", netz)
 }
 
 // leeren vergisst alle warmen Container (nach einem Docker-Ausfall sind sie weg).
