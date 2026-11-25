@@ -302,7 +302,7 @@ func TestLandenOhneTestsWirdAbgelehnt(t *testing.T) {
 	commitFile(t, work, "b.txt", "b", "Ungetestet")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "ungetestet")
 	r := land(t, ts, "ungetestet")
-	if r.Landing.Status != "abgelehnt" || !strings.Contains(r.Landing.Note, "keine Tests") {
+	if r.Landing.Status != "abgelehnt" || !strings.Contains(r.Landing.Note, ".saga.yml") {
 		t.Fatalf("erwartet Ablehnung ohne Tests, bekommen %+v", r.Landing)
 	}
 	if now := strings.TrimSpace(gitOutIn(s.repoDir("probe"), "rev-parse", "main")); now != before {
@@ -760,14 +760,14 @@ func TestStoerungWirdNeuEingereiht(t *testing.T) {
 		versuche++
 		return exitStoerung
 	})
-	warteAuf(t, "drei Versuche, dann rot", func() bool {
+	warteAuf(t, "alle Versuche, dann rot", func() bool {
 		g.freigeben(t, ts.URL)
 		var st stateView
 		getJSON(t, ts.URL+"/api/state", &st)
 		return st.Pipelines[0].Status == "failed"
 	})
-	if versuche != 3 {
-		t.Fatalf("erwartet 3 Versuche, bekommen %d", versuche)
+	if versuche != maxStoerungen {
+		t.Fatalf("erwartet %d Versuche, bekommen %d", maxStoerungen, versuche)
 	}
 }
 

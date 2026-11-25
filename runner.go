@@ -71,6 +71,17 @@ func runRunner(args []string) {
 	r := &runner{server: *server, name: *name, work: abs, slots: *slots, token: tok, cancels: map[string]context.CancelFunc{},
 		pool: newPool(prefix, *warm), images: *images, prepLocks: map[string]*sync.Mutex{}}
 	for {
+		// Ohne Docker kann kein Job laufen: dann gar nicht erst Jobs annehmen, statt
+		// sie alle als Störung zurückzugeben – sie warten beim Server auf andere Runner.
+		if !dockerBereit() {
+			log.Printf("Docker antwortet nicht – Runner nimmt keine Jobs an, bis Docker wieder läuft")
+			for !dockerBereit() {
+				time.Sleep(3 * time.Second)
+			}
+			log.Printf("Docker ist zurück")
+			r.pool.leeren() // warme Container von vor dem Ausfall gibt es nicht mehr
+			ensureJobNetz()
+		}
 		err := r.connect()
 		log.Printf("Verbindung beendet (%v) – neuer Versuch in 1 s", err)
 		r.cancelAll()
@@ -78,15 +89,47 @@ func runRunner(args []string) {
 	}
 }
 
+// dockerBereit prüft, ob der Docker-Daemon antwortet.
+func dockerBereit() bool {
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	return exec.CommandContext(ctx, "docker", "info", "--format", "{{.ServerVersion}}").Run() == nil
+}
+
 // connect hält die Dauerverbindung: Der Server schiebt Jobs und Abbrüche
 // sofort durch, es wird nicht gepollt.
 func (r *runner) connect() error {
-	u := fmt.Sprintf("%s/runner/connect?name=%s&slots=%d", r.server, url.QueryEscape(r.name), r.slots)
-	resp, err := authGet(u, r.token)
+	u := fmt.Sprintf("%s/runner/connect?name=%s&slots=%d&lebt=1", r.server, url.QueryEscape(r.name), r.slots)
+	ctx, trennen := context.WithCancel(context.Background())
+	defer trennen()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+r.token)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	// Fällt Docker weg, trennt sich der Runner: Der Server gibt seine Jobs dann
+	// anderen Runnern oder hält sie, bis dieser Runner nach Docker-Rückkehr wiederkommt.
+	go func() {
+		t := time.NewTicker(10 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if !dockerBereit() {
+					log.Printf("Docker antwortet nicht – trenne vom Server")
+					trennen()
+					return
+				}
+			}
+		}
+	}()
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("Server antwortet %s", resp.Status)
 	}
@@ -98,6 +141,8 @@ func (r *runner) connect() error {
 			return err
 		}
 		switch m.Type {
+		case "ping": // Herzschlag: der Server erkennt daran einen eingefrorenen Runner
+			go r.postOK("/runner/lebt?name="+url.QueryEscape(r.name), nil)
 		case "job":
 			ctx, cancel := r.anmelden(m.Job) // synchron: ein sofortiges cancel findet den Job
 			go r.run(m.Job, ctx, cancel)
@@ -122,13 +167,26 @@ func (r *runner) cancelAll() {
 }
 
 type logBuf struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	voll bool
 }
+
+// Der Puffer zwischen zwei Sendungen wächst höchstens auf maxPuffer – der Server
+// nimmt ohnehin nur maxLog je Job an; mehr würde nur den Speicher des Runners füllen.
+const maxPuffer = 8 << 20
 
 func (l *logBuf) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.buf.Len()+len(p) > maxPuffer {
+		if !l.voll {
+			l.voll = true
+			l.buf.WriteString("\n■ Log-Puffer voll – Ausgabe gekürzt\n")
+		}
+		return len(p), nil
+	}
+	l.voll = false
 	return l.buf.Write(p)
 }
 

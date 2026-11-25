@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,7 +89,30 @@ func ensureNetz(name string) error {
 	return nil
 }
 
-func ensureJobNetz() error { return ensureNetz(jobNetz) }
+// ensureJobNetz: Im Job-Netz sehen sich die Container gegenseitig nicht (enable_icc=false) –
+// sonst erreicht ein Branch-Job die Dienste im Job eines anderen Repos oder Agenten.
+func ensureJobNetz() error {
+	const icc = "com.docker.network.bridge.enable_icc"
+	out, err := docker(context.Background(), "network", "inspect", "-f", "{{index .Options \""+icc+"\"}}", jobNetz)
+	if err == nil && strings.TrimSpace(string(out)) == "false" {
+		return nil
+	}
+	if err == nil { // altes Netz ohne Sperre: ersetzen, sobald niemand mehr daran hängt
+		if out, err := docker(context.Background(), "network", "rm", jobNetz); err != nil {
+			jobNetzWarnung.Do(func() {
+				log.Printf("WARNUNG: %s trennt die Jobs noch nicht voneinander und ist belegt (%s) – wird ersetzt, sobald alle Runner neu gestartet sind", jobNetz, strings.TrimSpace(string(out)))
+			})
+			return nil
+		}
+	}
+	out, err = docker(context.Background(), "network", "create", "--internal", "-o", icc+"=false", jobNetz)
+	if err != nil && !strings.Contains(string(out), "already exists") {
+		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+var jobNetzWarnung sync.Once
 
 // ensureAusgang stellt Netz und Proxy für Jobs mit Netz bereit.
 func ensureAusgang(imagesDir string) error {
@@ -125,12 +149,30 @@ var grenzen = []string{
 	"--cap-drop", "NET_RAW", "--cap-drop", "MKNOD", "--cap-drop", "SYS_CHROOT", "--cap-drop", "AUDIT_WRITE", "--cap-drop", "SETFCAP",
 }
 
-func startSandbox(ctx context.Context, name, repo, image string, netz bool) error {
+// cacheVolume: Nur Läufe, die main schreiben dürfen (Landungen, main), teilen sich
+// einen Cache je Repo und Runner. Branch-Jobs und die Vorbereitung bekommen einen
+// Wegwerf-Cache – sonst könnte ein Branch Werkzeuge oder Composer-/npm-Einstellungen
+// für fremde Läufe oder das eingefrorene Vorbereitungs-Image unterschieben.
+func (p *pool) cacheVolume(repo string, vertraut bool) string {
+	if !vertraut {
+		return ""
+	}
+	return p.prefix + "cache-" + repo
+}
+
+func vertrauterLauf(j *Job) bool { return strings.HasPrefix(j.Ref, "land/") || j.Ref == landTarget }
+
+// startSandbox startet einen Job-Container; cache "" = Wegwerf-Volume.
+func startSandbox(ctx context.Context, name, cache, image string, netz bool) error {
 	netzName := jobNetz
 	if netz {
 		netzName = ausgangNetz
 	}
-	args := append([]string{"run", "-d", "--rm", "--name", name, "-v", "saga-cache-" + repo + ":/cache", "--network", netzName}, grenzen...)
+	vol := "/cache" // anonym, verschwindet mit dem Container (--rm)
+	if cache != "" {
+		vol = cache + ":/cache"
+	}
+	args := append([]string{"run", "-d", "--rm", "--name", name, "-v", vol, "--network", netzName}, grenzen...)
 	out, err := docker(ctx, append(args, image, "sleep", sandboxSleep)...)
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
@@ -140,6 +182,18 @@ func startSandbox(ctx context.Context, name, repo, image string, netz bool) erro
 
 func removeSandbox(name string) {
 	docker(context.Background(), "rm", "-f", name)
+}
+
+// leeren vergisst alle warmen Container (nach einem Docker-Ausfall sind sie weg).
+func (p *pool) leeren() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k, l := range p.ready {
+		for _, name := range l {
+			go removeSandbox(name)
+		}
+		delete(p.ready, k)
+	}
 }
 
 func (p *pool) take(key string) (string, bool) {
@@ -154,7 +208,7 @@ func (p *pool) take(key string) (string, bool) {
 }
 
 // fill startet im Hintergrund so viele Container nach, bis der Vorrat steht.
-func (p *pool) fill(key, repo, image string, netz bool) {
+func (p *pool) fill(key, cache, image string, netz bool) {
 	for {
 		p.mu.Lock()
 		if len(p.ready[key])+p.starting[key] >= p.size {
@@ -166,7 +220,7 @@ func (p *pool) fill(key, repo, image string, netz bool) {
 		name := fmt.Sprintf("%swarm-%d-%d", p.prefix, os.Getpid(), p.seq)
 		p.mu.Unlock()
 
-		err := startSandbox(context.Background(), name, repo, image, netz)
+		err := startSandbox(context.Background(), name, cache, image, netz)
 
 		p.mu.Lock()
 		p.starting[key]--
@@ -226,6 +280,8 @@ func (r *runner) prepare(ctx context.Context, j *Job, dir string, out io.Writer)
 		data []byte
 	}
 	var dateien []datei
+	var summe int64
+	gesehen := map[string]bool{}
 	for _, f := range j.Setup.Files {
 		clean := filepath.ToSlash(filepath.Clean(f))
 		if filepath.IsAbs(clean) || clean == "." || strings.HasPrefix(clean, "..") || strings.HasPrefix(clean, "-") {
@@ -236,8 +292,16 @@ func (r *runner) prepare(ctx context.Context, j *Job, dir string, out io.Writer)
 		if len(felder) < 4 || felder[1] != "blob" || (felder[0] != "100644" && felder[0] != "100755") {
 			return "", fmt.Errorf("setup.files: %s fehlt im Commit oder ist keine normale Datei", f)
 		}
-		if n, _ := strconv.ParseInt(felder[3], 10, 64); n > 20<<20 {
+		n, _ := strconv.ParseInt(felder[3], 10, 64)
+		if n > 20<<20 {
 			return "", fmt.Errorf("setup.files: %s ist größer als 20 MB", f)
+		}
+		if gesehen[clean] {
+			continue
+		}
+		gesehen[clean] = true
+		if summe += n; summe > 50<<20 {
+			return "", fmt.Errorf("setup.files: zusammen größer als 50 MB")
 		}
 		b, err := exec.CommandContext(ctx, "git", "-C", dir, "cat-file", "blob", felder[2]).Output()
 		if err != nil {
@@ -280,7 +344,7 @@ func (r *runner) prepare(ctx context.Context, j *Job, dir string, out io.Writer)
 	t0 := time.Now()
 	name := r.pool.prefix + "prep-build-" + key
 	removeSandbox(name)
-	if err := startSandbox(ctx, name, j.Repo, j.Image, true); err != nil {
+	if err := startSandbox(ctx, name, "", j.Image, true); err != nil {
 		return "", errStoerung{err}
 	}
 	defer removeSandbox(name)
@@ -354,9 +418,14 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 			return exitStoerung
 		}
 	}
-	key := fmt.Sprintf("%s|%s|%t", j.Repo, image, j.Netz)
+	cache := r.pool.cacheVolume(j.Repo, vertrauterLauf(j))
+	key := fmt.Sprintf("%s|%s|%t|%s", j.Repo, image, j.Netz, cache)
 	kind := "warm"
 	name, ok := r.pool.take(key)
+	for ok && !laeuft(name) { // nach einem Docker-Neustart zeigt der Vorrat auf tote Container
+		removeSandbox(name)
+		name, ok = r.pool.take(key)
+	}
 	if ok {
 		fmt.Fprintln(out, "▸ warme Sandbox übernommen")
 	} else {
@@ -364,7 +433,7 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		t0 := time.Now()
 		name = fmt.Sprintf("%sjob-%s-%d", r.pool.prefix, j.ID, j.Attempt)
 		removeSandbox(name)
-		if err := startSandbox(ctx, name, j.Repo, image, j.Netz); err != nil {
+		if err := startSandbox(ctx, name, cache, image, j.Netz); err != nil {
 			fmt.Fprintln(out, "Sandbox starten fehlgeschlagen:", err)
 			return exitStoerung
 		}
@@ -372,7 +441,7 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 	}
 	defer func() { go removeSandbox(name) }()
 	if r.pool.size > 0 {
-		go r.pool.fill(key, j.Repo, image, j.Netz)
+		go r.pool.fill(key, cache, image, j.Netz)
 	}
 	if err := copySource(ctx, dir, name, out); err != nil {
 		fmt.Fprintln(out, "Quelle kopieren fehlgeschlagen (Container nicht bereit):", err)

@@ -43,6 +43,8 @@ type Landing struct {
 	FastFwd    bool       `json:"fast_forward,omitempty"`
 	Created    time.Time  `json:"created"`
 	Finished   *time.Time `json:"finished,omitempty"`
+
+	vorgeprueft string // main, gegen das zuletzt auf Konflikte vorgeprüft wurde
 }
 
 func (l *Landing) offen() bool { return l.Status == "wartet" || l.Status == "testet" }
@@ -71,6 +73,9 @@ while read old new ref; do
 	refs/heads/land/*)
 		echo "Saga: Branches unter land/ sind für die Merge-Queue reserviert" >&2
 		rc=1 ;;
+	refs/tags/main|refs/tags/heads/*|refs/tags/refs/*|refs/tags/land/*)
+		echo "Saga: Tag $ref würde mit einem Branch verwechselt – anderen Namen wählen" >&2
+		rc=1 ;;
 	refs/heads/*|refs/tags/*) ;;
 	*)
 		echo "Saga: $ref darf nicht gepusht werden" >&2
@@ -81,6 +86,8 @@ exit $rc
 `
 
 func (s *Server) installHook(dir string) error {
+	// Ein einzelner Push darf die Platte nicht füllen.
+	exec.Command("git", "-C", dir, "config", "receive.maxInputSize", "500m").Run()
 	return os.WriteFile(dir+"/hooks/pre-receive", []byte(preReceive), 0o755)
 }
 
@@ -331,7 +338,46 @@ func (s *Server) zugSchritt(repo string, zug []*Landing) bool {
 		gebaut = gebaut || ok || !l.offen()
 		s.mu.Unlock()
 	}
+	// 3. Wagen hinter der Zugtiefe: Kollidieren sie schon mit main, erfährt der Agent
+	// das sofort – nicht erst, wenn sie nach vorn aufgerückt sind.
+	for _, l := range zug[min(len(zug), zugTiefe):] {
+		s.mu.Lock()
+		pruefen := l.Status == "wartet" && l.vorgeprueft != main
+		l.vorgeprueft = main
+		s.mu.Unlock()
+		if !pruefen {
+			continue
+		}
+		if files, ok := konflikt(dir, main, l.SHA); ok {
+			s.mu.Lock()
+			if l.offen() {
+				s.finishLanding(l, "konflikt", fmt.Sprintf("Konflikt mit %s@%s in: %s – Branch auf main aktualisieren und neu pushen", landTarget, short8(main), strings.Join(files, ", ")))
+				gebaut = true
+			}
+			s.mu.Unlock()
+		}
+	}
 	return gebaut
+}
+
+// konfliktMit sagt, ob sich sha nicht konfliktfrei auf basis mergen lässt.
+func konfliktMit(dir, basis, sha string) bool {
+	_, ok := konflikt(dir, basis, sha)
+	return ok
+}
+
+// konflikt liefert die Dateien, in denen sich sha nicht auf basis mergen lässt.
+func konflikt(dir, basis, sha string) ([]string, bool) {
+	if exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", basis, sha).Run() == nil {
+		return nil, false
+	}
+	out, err := exec.Command("git", "-C", dir, "merge-tree", "--write-tree", "--name-only", "--no-messages", basis, sha).Output()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+		return nil, false
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	return lines[1:], true
 }
 
 // baueWagen erzeugt den Kandidaten einer Landung auf basis und startet seinen Lauf.
@@ -377,8 +423,8 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 					}
 					files = append(files, f)
 				}
-				if basis != main {
-					// Konflikt mit einem Wagen davor: warten, bis der entschieden ist.
+				if basis != main && !konfliktMit(dir, main, l.SHA) {
+					// Konflikt nur mit einem Wagen davor: warten, bis der entschieden ist.
 					s.mu.Lock()
 					if l.Note == "" {
 						l.Note = "wartet: Konflikt mit einem Vorgänger im Zug (" + strings.Join(files, ", ") + ")"
@@ -408,12 +454,17 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	// Branch: Wer landen will, kann sie nicht entschärfen. Ändert ein Vorgänger im Zug
 	// die Pipeline, testen die Wagen dahinter schon mit der neuen – so wie main sie
 	// nach dessen Landung hat. Nur ohne .saga.yml in der Basis zählt die des Kandidaten.
-	cfgVon := basis
+	// Ohne .saga.yml in der Basis gibt es keine geschützte Pipeline – und ein Kandidat,
+	// der sie löscht, nähme allen späteren Landungen die Tests.
 	if exec.Command("git", "-C", dir, "cat-file", "-e", basis+":.saga.yml").Run() != nil {
-		cfgVon = cand
+		return fail("abgelehnt", "main hat keine .saga.yml – die Pipeline kommt einmalig per saga.direkt auf main, danach wird gelandet")
 	}
+	if exec.Command("git", "-C", dir, "cat-file", "-e", cand+":.saga.yml").Run() != nil {
+		return fail("abgelehnt", ".saga.yml wird gelöscht – main bliebe ohne Tests")
+	}
+	cfgVon := basis
 	plan := s.planeLauf(l.Repo, cand, cfgVon)
-	gleicheTests := cfgVon == cand || exec.Command("git", "-C", dir, "diff", "--quiet", basis, cand, "--", ".saga.yml").Run() == nil
+	gleicheTests := exec.Command("git", "-C", dir, "diff", "--quiet", basis, cand, "--", ".saga.yml").Run() == nil
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -564,9 +615,9 @@ func runLand(args []string) {
 		fmt.Printf("  läuft noch (%s) – Wartezeit abgelaufen\n", r.Status)
 		os.Exit(3)
 	case r.Status == "gelandet":
-		fmt.Printf("  ✓ gelandet: %s\n", r.Note)
+		fmt.Printf("  ✓ gelandet: %s\n", ohneSteuerzeichen(r.Note))
 	default:
-		fmt.Printf("  ✗ %s: %s\n", r.Status, r.Note)
+		fmt.Printf("  ✗ %s: %s\n", r.Status, ohneSteuerzeichen(r.Note))
 		if r.Status == "rot" && res.Pipeline != nil {
 			// Die Fehlerzeilen zeigt saga wait für den getesteten Stand.
 			fmt.Printf("\nDetails: saga wait -repo %s %s\n", r.Repo, r.Candidate)

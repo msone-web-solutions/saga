@@ -54,8 +54,9 @@ type Job struct {
 	Timeout    int        `json:"timeout,omitempty"` // Zeitgrenze in Sekunden (0 = Standard des Runners)
 	Netz       bool       `json:"netz,omitempty"`    // Container mit Netz (sonst abgeschottet: kein Internet, kein Zugriff auf den Rechner)
 
-	slot     bool  // belegt gerade einen Platz beim Runner
-	logBytes int64 // bisher geschriebene Log-Bytes des aktuellen Versuchs
+	slot     bool      // belegt gerade einen Platz beim Runner
+	nichtVor time.Time // nach einer Störung: frühestens dann wieder vergeben
+	logBytes int64     // bisher geschriebene Log-Bytes des aktuellen Versuchs
 }
 
 // Setup beschreibt Schritte, deren Ergebnis eingefroren und wiederverwendet wird,
@@ -86,12 +87,18 @@ type runnerMsg struct {
 }
 
 type RunnerInfo struct {
-	Name      string    `json:"name"`
-	Slots     int       `json:"slots"`
-	Busy      int       `json:"busy"`
-	Connected time.Time `json:"connected"`
-	ch        chan runnerMsg
+	Name       string    `json:"name"`
+	Slots      int       `json:"slots"`
+	Busy       int       `json:"busy"`
+	Connected  time.Time `json:"connected"`
+	LastSeen   time.Time `json:"last_seen"`
+	ch         chan runnerMsg
+	herzschlag bool // der Runner beantwortet Pings – Schweigen heißt: eingefroren
 }
+
+// runnerStille: Antwortet ein Runner so lange nicht auf Pings, gilt er als weg
+// (eingefroren, Netz hängt) – seine Jobs gehen an andere Runner.
+const runnerStille = 40 * time.Second
 
 type Event struct {
 	Seq  int       `json:"seq"`
@@ -115,6 +122,7 @@ type pipelineCfg struct {
 
 type Server struct {
 	mu        sync.Mutex
+	stille    time.Duration // siehe runnerStille
 	dataDir   string
 	backend   string
 	pipelines map[string]*Pipeline
@@ -195,6 +203,7 @@ func newServer(abs string) (*Server, error) {
 		return nil, fmt.Errorf("git nicht gefunden: %v", err)
 	}
 	s := &Server{
+		stille:    runnerStille,
 		dataDir:   abs,
 		backend:   filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend"),
 		pipelines: map[string]*Pipeline{},
@@ -254,6 +263,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /runner/jobs/{id}/started", s.runnerStarted)
 	mux.HandleFunc("POST /runner/jobs/{id}/log", s.runnerLog)
 	mux.HandleFunc("POST /runner/jobs/{id}/done", s.runnerDone)
+	mux.HandleFunc("POST /runner/lebt", s.runnerLebt)
 	mux.HandleFunc("GET /api/state", s.apiState)
 	mux.HandleFunc("GET /api/metrics", s.apiMetrics)
 	mux.HandleFunc("GET /api/events", s.apiEvents)
@@ -484,9 +494,24 @@ func (s *Server) planeLauf(repo, sha, cfgVon string) laufPlan {
 		pl.note = ".saga.yml nicht lesbar: " + e.Error()
 	case len(pl.cfg.Jobs) == 0:
 		pl.note = ".saga.yml ohne Jobs"
+	case len(raw) > 64<<10:
+		pl.note = ".saga.yml größer als 64 KB"
+	case len(pl.cfg.Jobs) > maxJobs:
+		pl.note = fmt.Sprintf(".saga.yml mit %d Jobs – höchstens %d", len(pl.cfg.Jobs), maxJobs)
+	}
+	for _, c := range pl.cfg.Jobs {
+		if c.Setup != nil && len(c.Setup.Files) > maxSetupDateien {
+			pl.note = fmt.Sprintf("setup.files mit %d Dateien – höchstens %d", len(c.Setup.Files), maxSetupDateien)
+		}
+	}
+	if r := []rune(pl.msg); len(r) > 200 {
+		pl.msg = string(r[:200]) + "…"
 	}
 	return pl
 }
+
+// Grenzen je Lauf: Jobs und Dateien für die Vorbereitung (die liegen im Speicher des Runners).
+const maxJobs, maxSetupDateien = 20, 20
 
 // startRun legt einen Lauf an und reiht seine Jobs ein (unter s.mu).
 func (s *Server) startRun(repo, branch, sha string, pl laufPlan) *Pipeline {
@@ -515,10 +540,10 @@ func (s *Server) startRun(repo, branch, sha string, pl laufPlan) *Pipeline {
 			if j.Timeout <= 0 || j.Timeout > maxTimeout {
 				j.Timeout = maxTimeout
 			}
-			if c.Image == "" || !imageName.MatchString(c.Image) {
+			if !imageErlaubt(c.Image) {
 				// Jobs laufen nur in Containern – nie direkt auf dem Rechner, und der Name darf keine docker-Option sein.
 				j.Status, j.ExitCode, j.Finished = "failed", 126, &now
-				s.appendLog(j.ID, []byte("■ Abgelehnt: Jeder Job braucht ein gültiges image (z. B. alpine:3.20). Jobs direkt auf dem Rechner gibt es in Saga nicht.\n"))
+				s.appendLog(j.ID, []byte("■ Abgelehnt: Jeder Job braucht ein gültiges image von Docker Hub (z. B. alpine:3.22) oder ein Saga-Basis-Image (saga-php, saga-php-node). Eigene Registries, Vorbereitungs-Images und Jobs direkt auf dem Rechner gibt es in Saga nicht.\n"))
 			}
 		}
 		s.publish("pipeline", repo, fmt.Sprintf("Lauf %s gestartet: %s", p.ID, strings.Join(names, ", ")))
@@ -533,6 +558,12 @@ func (s *Server) startRun(repo, branch, sha string, pl laufPlan) *Pipeline {
 // Container, Quelle). Der Server wertet das nicht als Rot, sondern reiht neu ein.
 const exitStoerung = 125
 
+// maxStoerungen Versuche bekommt ein Job, der wegen einer Störung nicht lief;
+// stoerungsPause ist die erste Pause davor (danach je doppelt so lang).
+const maxStoerungen = 5
+
+var stoerungsPause = 5 * time.Second
+
 // maxLog begrenzt das Log je Job.
 const maxLog = 5 << 20
 
@@ -541,6 +572,27 @@ const maxTimeout = 30 * 60
 
 // imageName: nur gewöhnliche Image-Namen – nichts, was docker als Option liest.
 var imageName = regexp.MustCompile(`^[a-z0-9][a-z0-9._/:@-]{0,199}$`)
+
+// imageErlaubt: Images von Docker Hub und die lokalen Saga-Basis-Images. Keine
+// Registry-Hosts im Namen (sonst fragt der Docker-Daemon beliebige Adressen an –
+// auch 127.0.0.1 des Macs) und keine Saga-internen Images (Vorbereitung anderer
+// Repos, Proxy).
+func imageErlaubt(img string) bool {
+	if !imageName.MatchString(img) {
+		return false
+	}
+	name := strings.SplitN(img, "@", 2)[0]
+	if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
+		name = name[:i] // Tag ab
+	}
+	if erster, _, mehr := strings.Cut(name, "/"); mehr && (strings.ContainsAny(erster, ".:") || erster == "localhost") {
+		return false
+	}
+	if strings.HasPrefix(name, "saga-") {
+		return name == "saga-php" || name == "saga-php-node"
+	}
+	return true
+}
 
 // ---------- Planer (alle Aufrufe unter s.mu) ----------
 
@@ -582,7 +634,7 @@ func (s *Server) dispatch() {
 func (s *Server) dispatchRunde(nurLanden bool) bool {
 	for _, id := range s.jobOrder {
 		j := s.jobs[id]
-		if j.Status != "queued" || strings.HasPrefix(j.Ref, "land/") != nurLanden {
+		if j.Status != "queued" || strings.HasPrefix(j.Ref, "land/") != nurLanden || time.Now().Before(j.nichtVor) {
 			continue
 		}
 		var pick *RunnerInfo
@@ -647,7 +699,8 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "name und slots nötig", 400)
 		return
 	}
-	ri := &RunnerInfo{Name: name, Slots: slots, Connected: time.Now(), ch: make(chan runnerMsg, 256)}
+	ri := &RunnerInfo{Name: name, Slots: slots, Connected: time.Now(), LastSeen: time.Now(), ch: make(chan runnerMsg, 256),
+		herzschlag: r.URL.Query().Get("lebt") == "1"}
 	s.mu.Lock()
 	if s.runners[name] != nil {
 		// Derselbe Runner meldet sich neu, bevor die alte Verbindung als tot erkannt ist.
@@ -662,29 +715,52 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 	enc := json.NewEncoder(w)
 	enc.Encode(runnerMsg{Type: "ping"})
 	fl.Flush()
-	tick := time.NewTicker(15 * time.Second)
+	s.mu.Lock()
+	stille := s.stille
+	s.mu.Unlock()
+	tick := time.NewTicker(min(10*time.Second, stille/4))
 	defer tick.Stop()
+	trennen := func(grund string) {
+		s.mu.Lock()
+		if s.runners[name] == ri {
+			delete(s.runners, name)
+			s.requeueRunner(name)
+			s.publish("runner", "", fmt.Sprintf("Runner %s %s – seine Jobs zurück in die Warteschlange", name, grund))
+			s.dispatch()
+			s.markDirty()
+		}
+		s.mu.Unlock()
+	}
 	for {
 		select {
 		case m := <-ri.ch:
 			enc.Encode(m)
 			fl.Flush()
 		case <-tick.C:
+			s.mu.Lock()
+			still := ri.herzschlag && time.Since(ri.LastSeen) > s.stille
+			s.mu.Unlock()
+			if still {
+				trennen(fmt.Sprintf("antwortet seit %d s nicht", int(stille.Seconds())))
+				return
+			}
 			enc.Encode(runnerMsg{Type: "ping"})
 			fl.Flush()
 		case <-r.Context().Done():
-			s.mu.Lock()
-			if s.runners[name] == ri {
-				delete(s.runners, name)
-				s.requeueRunner(name)
-				s.publish("runner", "", fmt.Sprintf("Runner %s getrennt – seine Jobs zurück in die Warteschlange", name))
-				s.dispatch()
-				s.markDirty()
-			}
-			s.mu.Unlock()
+			trennen("getrennt")
 			return
 		}
 	}
+}
+
+// runnerLebt: Antwort des Runners auf einen Ping.
+func (s *Server) runnerLebt(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	if ri := s.runners[r.URL.Query().Get("name")]; ri != nil {
+		ri.LastSeen = time.Now()
+	}
+	s.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // requeueRunner stellt die laufenden Jobs eines weggefallenen Runners zurück
@@ -792,10 +868,18 @@ func (s *Server) runnerDone(w http.ResponseWriter, r *http.Request) {
 			ri.Busy--
 		}
 	}
-	if current && j.Status == "running" && body.Exit == exitStoerung && j.Attempt < 3 {
+	if current && j.Status == "running" && body.Exit == exitStoerung && j.Attempt < maxStoerungen {
 		// Docker weg, Container tot, Quelle nicht geholt: das sagt nichts über den Code.
-		j.Status, j.Runner, j.Started = "queued", "", nil
-		s.appendLog(j.ID, []byte(fmt.Sprintf("\n■ Störung beim Runner (kein Testergebnis) – Job wird neu eingereiht (Versuch %d von 3)\n", j.Attempt)))
+		// Mit wachsender Pause neu einreihen (5, 10, 20, 40 s), damit ein kurzer
+		// Docker-Ausfall nicht alle Versuche in einer Sekunde verbraucht.
+		pause := stoerungsPause << (j.Attempt - 1)
+		j.Status, j.Runner, j.Started, j.nichtVor = "queued", "", nil, time.Now().Add(pause)
+		time.AfterFunc(pause+50*time.Millisecond, func() {
+			s.mu.Lock()
+			s.dispatch()
+			s.mu.Unlock()
+		})
+		s.appendLog(j.ID, []byte(fmt.Sprintf("\n■ Störung beim Runner (kein Testergebnis) – Job wird in %d s neu eingereiht (Versuch %d von %d)\n", int(pause.Seconds()), j.Attempt, maxStoerungen)))
 		s.publish("job", j.Repo, fmt.Sprintf("Job %s (%s): Störung beim Runner – neu eingereiht", j.Name, j.ID))
 		s.dispatch()
 		s.markDirty()

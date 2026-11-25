@@ -32,6 +32,7 @@ func (m mitToken) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestMain(m *testing.M) {
 	http.DefaultClient = &http.Client{Transport: mitToken{http.DefaultTransport}}
+	stoerungsPause = 20 * time.Millisecond // 20, 40, 80, 160 ms statt Sekunden
 	os.Exit(m.Run())
 }
 
