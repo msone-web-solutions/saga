@@ -73,6 +73,9 @@ func runLast(args []string) {
 	outPath := fs.String("out", "messung.jsonl", "Messdatei")
 	pids := fs.String("pids", "", "PIDs von Server,Runner für die Speichermessung")
 	state := fs.String("state", "", "Pfad zur state.json des Servers (für die Größenmessung)")
+	modus := fs.String("modus", "push", "push: Branches pushen und warten · konflikt: alle landen Änderungen an denselben heißen Zeilen")
+	heiss := fs.Int("heiss", 1, "konflikt: Anzahl heißer Zeilen in shared.txt")
+	nacharbeit := fs.Float64("nacharbeit", 3, "konflikt: Sekunden, die ein Agent zum Auflösen eines Konflikts braucht")
 	fs.Parse(args)
 
 	abs, _ := filepath.Abs(*work)
@@ -87,10 +90,15 @@ func runLast(args []string) {
 	l.stop = l.start.Add(time.Duration(*minutes * float64(time.Minute)))
 
 	var wg sync.WaitGroup
+	heissRepo := fmt.Sprintf("heiss-%d", l.start.Unix())
 	for n := 0; n < *agents; n++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			if *modus == "konflikt" {
+				l.konfliktAgent(n, heissRepo, *heiss, time.Duration(*nacharbeit*float64(time.Second)))
+				return
+			}
 			repo := "last-a"
 			if n >= (*agents+1)/2 {
 				repo = "last-b"
@@ -189,6 +197,106 @@ func (l *lastRun) agent(n int, repo string, nBranches int) {
 		}
 		l.rec("wait", m)
 		time.Sleep(time.Duration(300+rnd.Intn(2200)) * time.Millisecond)
+	}
+}
+
+const heissYML = `jobs:
+  test:
+    image: alpine:3.20
+    run:
+      - sleep 2
+      - "! grep -q '^<<<<<<<' shared.txt"
+`
+
+// konfliktAgent ändert immer wieder eine der heißen Zeilen in shared.txt und
+// landet die Änderung über die Merge-Queue. Bei Konflikt löst er ihn wie ein
+// echter Agent: main holen, mergen, die eigene Zeile auf den neuen Stand setzen,
+// neu pushen und neu landen – so lange, bis die Änderung gelandet ist.
+func (l *lastRun) konfliktAgent(n int, repo string, heiss int, nacharbeit time.Duration) {
+	rnd := rand.New(rand.NewSource(int64(n) + 1))
+	url := l.server + "/git/" + repo + ".git"
+	dir := filepath.Join(l.work, fmt.Sprintf("agent-%d", n))
+	os.MkdirAll(dir, 0o755)
+	gitIn(dir, "init", "-q", "-b", "main")
+	gitIn(dir, "remote", "add", "saga", url) // damit saga land main nachziehen kann
+	if n == 0 {                              // Agent 0 legt das Repo an, die anderen warten auf main
+		var sb strings.Builder
+		for i := 1; i <= 200; i++ {
+			fmt.Fprintf(&sb, "zeile %d\n", i)
+		}
+		os.WriteFile(filepath.Join(dir, "shared.txt"), []byte(sb.String()), 0o644)
+		os.WriteFile(filepath.Join(dir, ".saga.yml"), []byte(heissYML), 0o644)
+		gitIn(dir, "add", "-A")
+		gitIn(dir, "commit", "-q", "-m", "Start")
+		if out, err := gitIn(dir, "push", "-q", url, "main"); err != nil {
+			fmt.Fprintln(os.Stderr, "agent 0: Repo anlegen:", out)
+			return
+		}
+	}
+	for i := 0; i < 100; i++ {
+		if _, err := gitIn(dir, "fetch", "-q", url, "main"); err == nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	branch := fmt.Sprintf("agent-%d", n)
+	self, _ := os.Executable()
+	schreibe := func(zeile, seq int) {
+		raw, _ := os.ReadFile(filepath.Join(dir, "shared.txt"))
+		zeilen := strings.Split(string(raw), "\n")
+		zeilen[zeile] = fmt.Sprintf("zeile %d: agent %d änderung %d", zeile+1, n, seq)
+		os.WriteFile(filepath.Join(dir, "shared.txt"), []byte(strings.Join(zeilen, "\n")), 0o644)
+	}
+	seq := 0
+	for time.Now().Before(l.stop) {
+		seq++
+		gitIn(dir, "fetch", "-q", url, "main")
+		gitIn(dir, "checkout", "-q", "-B", branch, "FETCH_HEAD")
+		zeile := rnd.Intn(heiss) * 5 // heiße Zeilen mit Abstand, damit sie sich nicht gegenseitig stören
+		schreibe(zeile, seq)
+		gitIn(dir, "commit", "-q", "-am", fmt.Sprintf("Agent %d Änderung %d", n, seq))
+		t0, versuche, ergebnis := time.Now(), 0, ""
+		for ergebnis == "" {
+			versuche++
+			if out, err := gitIn(dir, "push", "-q", "-f", url, branch); err != nil {
+				ergebnis = "push: " + out[:min(len(out), 200)]
+				break
+			}
+			t1 := time.Now()
+			c := exec.Command(self, "land", "-server", l.server, "-repo", repo, "-timeout", "600", branch)
+			c.Dir = dir
+			c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=agent", "GIT_AUTHOR_EMAIL=agent@example.invalid",
+				"GIT_COMMITTER_NAME=agent", "GIT_COMMITTER_EMAIL=agent@example.invalid")
+			out, _ := c.CombinedOutput()
+			code := c.ProcessState.ExitCode()
+			l.rec("landung", map[string]any{"agent": n, "aenderung": seq, "versuch": versuche, "exit": code, "ms": time.Since(t1).Milliseconds()})
+			switch {
+			case code == 0:
+				ergebnis = "gelandet"
+			case code == 5 && versuche < 50 && time.Now().Before(l.stop.Add(5*time.Minute)):
+				time.Sleep(nacharbeit + time.Duration(rnd.Intn(1000))*time.Millisecond)
+				// saga land hat main schon hereingeholt und steht im Konflikt – oder nicht (-nachziehen=false).
+				_, imMerge := gitIn(dir, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+				var err error
+				if imMerge != nil {
+					gitIn(dir, "fetch", "-q", url, "main")
+					_, err = gitIn(dir, "merge", "-q", "--no-edit", "FETCH_HEAD")
+				} else {
+					err = fmt.Errorf("Konflikt aus saga land")
+				}
+				if err != nil {
+					// Konflikt lösen: Stand von main nehmen, eigene Änderung neu anwenden.
+					gitIn(dir, "checkout", "--theirs", "shared.txt")
+					schreibe(zeile, seq)
+					gitIn(dir, "add", "shared.txt")
+					gitIn(dir, "commit", "-q", "--no-edit")
+				}
+			default:
+				ergebnis = fmt.Sprintf("exit %d: %s", code, strings.TrimSpace(string(out))[:min(len(strings.TrimSpace(string(out))), 200)])
+			}
+		}
+		l.rec("aenderung", map[string]any{"agent": n, "aenderung": seq, "versuche": versuche, "ms": time.Since(t0).Milliseconds(), "ergebnis": ergebnis})
+		time.Sleep(time.Duration(500+rnd.Intn(1500)) * time.Millisecond)
 	}
 }
 

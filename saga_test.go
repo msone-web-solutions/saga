@@ -31,6 +31,11 @@ func (m mitToken) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestMain(m *testing.M) {
+	// Der Test ruft sich selbst als „saga land“ auf (os.Exit im Befehl).
+	if os.Getenv("SAGA_TEST_LAND") == "1" {
+		runLand(strings.Fields(os.Getenv("SAGA_TEST_ARGS")))
+		os.Exit(0)
+	}
 	http.DefaultClient = &http.Client{Transport: mitToken{http.DefaultTransport}}
 	stoerungsPause = 20 * time.Millisecond // 20, 40, 80, 160 ms statt Sekunden
 	os.Exit(m.Run())
