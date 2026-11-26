@@ -167,3 +167,28 @@ func TestArtefakteVerfallen(t *testing.T) {
 		t.Fatalf("Verfall falsch: %d gelöscht, alt weg %v, neuester bleibt %v", n, weg, bleibt)
 	}
 }
+
+func TestTokenAPI(t *testing.T) {
+	_, ts, admin := adminServer(t)
+	if c, _ := anfrage(t, "POST", ts.URL+"/api/tokens", testToken, `{"name":"r1","rollen":["runner"]}`); c != 403 {
+		t.Fatalf("Token ohne admin: %d", c)
+	}
+	c, b := anfrage(t, "POST", ts.URL+"/api/tokens", admin, `{"name":"r1","rollen":["runner"]}`)
+	if c != 200 {
+		t.Fatalf("anlegen: %d %s", c, b)
+	}
+	var neu struct{ Token string }
+	json.Unmarshal([]byte(b), &neu)
+	if c, _ := anfrage(t, "POST", ts.URL+"/runner/lebt?name=x", neu.Token, ""); c == 401 || c == 403 {
+		t.Fatalf("neues Runner-Token gilt nicht: %d", c)
+	}
+	if c, _ := anfrage(t, "GET", ts.URL+"/api/tokens", admin, ""); c != 200 {
+		t.Fatalf("Liste: %d", c)
+	}
+	if c, _ := anfrage(t, "DELETE", ts.URL+"/api/tokens?name=r1", admin, ""); c != 204 {
+		t.Fatalf("entziehen: %d", c)
+	}
+	if c, _ := anfrage(t, "GET", ts.URL+"/api/repos", neu.Token, ""); c != 401 {
+		t.Fatalf("entzogenes Token gilt noch: %d", c)
+	}
+}

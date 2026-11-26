@@ -1,4 +1,6 @@
 import { Head } from '@inertiajs/react';
+import { TokenVerwaltung } from '@/components/saga/tokens';
+import { usePage } from '@/lib/inertia';
 import { Empty, LiveDot, Panel, SagaDown } from '@/components/saga/parts';
 import { useSagaLive } from '@/hooks/use-saga-live';
 import { when } from '@/lib/saga';
@@ -6,6 +8,7 @@ import type { SagaPage, SagaState } from '@/types/saga';
 
 export default function Runner({ stream, down, state }: SagaPage<{ state: SagaState }>) {
     const live = useSagaLive(stream, down ? [] : ['state']);
+    const { auth } = usePage().props;
     if (down || !state) {
         return (
             <>
@@ -54,6 +57,7 @@ export default function Runner({ stream, down, state }: SagaPage<{ state: SagaSt
                         </div>
                     )}
                 </Panel>
+                {(auth.user as { admin?: boolean } | null)?.admin && <TokenVerwaltung />}
             </div>
         </>
     );
