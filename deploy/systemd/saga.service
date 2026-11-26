@@ -1,0 +1,47 @@
+[Unit]
+Description=Saga – Git, CI und Merge-Train
+Documentation=file:///usr/share/doc/saga/BETRIEB.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=saga
+Group=saga
+# Anpassen: Hostname der Weboberfläche, SSH-Port, Proxy-Netz, LDAP (siehe BETRIEB.md)
+ExecStart=/usr/local/bin/saga server -data /var/lib/saga -addr 127.0.0.1:7420 -ssh :2222 -hosts saga.firma.de
+Environment=SAGA_GEHEIM_SCHLUESSEL=/etc/saga/geheim.key
+Environment=HOME=/var/lib/saga
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=15
+LimitNOFILE=65536
+
+# Härtung: Saga braucht nur seinen Datenordner, git und das Netz.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/saga
+ReadOnlyPaths=/etc/saga
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

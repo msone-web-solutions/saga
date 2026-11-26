@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/cgi"
 	"os"
@@ -199,6 +200,7 @@ func runServer(args []string) {
 	iso := fs.String("isolation", "container", "Mindest-Isolation für alle Jobs: container oder vm (nur Firecracker-Runner)")
 	artTage := fs.Int("artefakte-tage", 30, "Artefakte ohne expire_in verfallen nach so vielen Tagen")
 	sshAddr := fs.String("ssh", "", "Adresse für Git über SSH, z. B. :2222 (leer = aus)")
+	proxies := fs.String("proxy", "", "Netze vertrauter Reverse-Proxys (X-Forwarded-*), kommagetrennt, z. B. 172.16.0.0/12; 127.0.0.1 gilt immer")
 	var lk ldapKonfig
 	fs.StringVar(&lk.URL, "ldap-url", "", "LDAP-Server für die Anmeldung, z. B. ldaps://ldap.firma.de (leer = aus)")
 	fs.StringVar(&lk.Basis, "ldap-basis", "", "Suchbasis, z. B. ou=people,dc=firma,dc=de")
@@ -231,6 +233,15 @@ func runServer(args []string) {
 		log.Fatal(err)
 	}
 	s.artefakteTage = *artTage
+	for _, c := range strings.Split(*proxies, ",") {
+		if c = strings.TrimSpace(c); c != "" {
+			_, n, err := net.ParseCIDR(c)
+			if err != nil {
+				log.Fatalf("-proxy %q: %v", c, err)
+			}
+			vertrauteProxies = append(vertrauteProxies, n)
+		}
+	}
 	if lk.URL != "" {
 		s.konten.ldap = &lk
 		log.Printf("Anmeldung zusätzlich über LDAP: %s", lk.URL)

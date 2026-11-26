@@ -1,0 +1,101 @@
+# Saga nutzen
+
+## Anmelden
+
+Im Browser `https://saga.firma.de` – mit Firmen-Login (LDAP) oder dem Einrichtungslink vom Admin. Unter
+**Konto**: Passkey hinzufügen (Touch ID, Windows Hello, Sicherheitsschlüssel) und SSH-Schlüssel hinterlegen.
+
+## Git
+
+```bash
+git clone ssh://git@saga.firma.de:2222/app.git        # mit SSH-Schlüssel
+git clone https://saga.firma.de/git/app.git           # mit Token (Agenten, Skripte)
+```
+
+`main` ist geschützt: Arbeit kommt auf einen Branch und wird gelandet.
+
+```bash
+git switch -c feature/login
+git push -u origin feature/login       # startet die Pipeline für den Branch
+saga mr neu -repo app                  # Merge-Request (oder im Leitstand)
+saga land -repo app feature/login      # oder im Merge-Request „Landen“
+```
+
+**Landen** heißt: Saga testet den Branch zusammen mit dem aktuellen `main` (Merge-Train) und schiebt `main`
+nur weiter, wenn alles grün ist. Bei einem Konflikt holt `saga land` den neuen `main` herein und nennt die
+Dateien. Ist im Repo eine Freigabe vorgeschrieben, braucht der Merge-Request sie von jemand anderem –
+für genau den aktuellen Stand (ein neuer Push macht sie ungültig).
+
+## Pipelines
+
+Saga liest `.gitlab-ci.yml` (oder `.saga.yml`). Unterstützt:
+
+| GitLab | in Saga |
+|---|---|
+| `stages`, `needs`, `dependencies`, `when`, `allow_failure` | ja |
+| `rules: if/when/variables`, `only`/`except` (refs) | ja (`rules:changes` gilt als zutreffend) |
+| `image`, `services` (mit `alias`), `script`, `before_script`, `after_script` | ja |
+| `variables`, `default`, `extends`, `include: local` | ja |
+| `artifacts: paths, when, expire_in` | ja |
+| `environment`, `when: manual` | ja, mit Deploy-Historie und Rollback |
+| `tags` | wählt den Runner (`docker`, `ansible` …) |
+| Zeitpläne, „Run pipeline“ | `saga zeitplan`, `saga lauf`, Knopf im Leitstand |
+| `include: remote/project`, `cache`, Kind-Pipelines | nein – Hinweis am Lauf |
+
+Vordefinierte Variablen wie in GitLab: `CI_COMMIT_SHA`, `CI_COMMIT_SHORT_SHA`, `CI_COMMIT_BRANCH`,
+`CI_COMMIT_TAG`, `CI_COMMIT_REF_NAME`, `CI_DEFAULT_BRANCH`, `CI_PIPELINE_SOURCE` (`push`, `merge_train`,
+`schedule`, `web`), `CI_PROJECT_NAME`, `CI_JOB_NAME`, `CI_ENVIRONMENT_NAME`.
+
+Typisch:
+
+```yaml
+stages: [build, test, deploy]
+default:
+  image: saga-php-node:8.5
+test:
+  stage: test
+  services: [mysql:8.4]
+  variables: { DB_HOST: mysql, MYSQL_ROOT_PASSWORD: test }
+  script: [composer install, php artisan test]
+image:
+  stage: build
+  image: docker:27-cli
+  tags: [docker]
+  script:
+    - docker build -t firma/app:$CI_COMMIT_SHORT_SHA .
+    - echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USER" --password-stdin
+    - docker push firma/app:$CI_COMMIT_SHORT_SHA
+  rules: [{ if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH }]
+staging:
+  stage: deploy
+  tags: [ansible]
+  environment: staging
+  script: [ansible-playbook deploy.yml -e version=$CI_COMMIT_SHORT_SHA]
+  rules: [{ if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH }]
+produktion:
+  stage: deploy
+  tags: [ansible]
+  environment: produktion
+  needs: [staging]
+  script: [ansible-playbook deploy.yml -e version=$CI_COMMIT_SHORT_SHA]
+  rules: [{ if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH, when: manual }]
+```
+
+Deploy-Jobs an `main` binden (wie oben): Kandidaten im Merge-Train und Branches haben weder Secrets
+noch Docker-Zugang. Nach dem Landen übernimmt der Lauf auf `main` die grünen Tests aus dem Merge-Train
+und führt nur noch die Deploy-Jobs aus.
+
+## Im Leitstand
+
+- **Repo**: Umgebungen mit „zurückrollen“, „Lauf starten“, Zeitpläne, Commits mit Läufen.
+- **Code**: Dateien, Historie, Blame.
+- **Merge-Requests**: Diff, Commits, Lauf, Diskussion, Freigaben, „Landen“; Regeln für `main`.
+- **Job**: Log live, „Starten“ (manuelle Jobs), „Wiederholen“, Artefakte herunterladen.
+- **Läufe**, **Runner**, **Leitstand** (Kennzahlen, Merge-Queue).
+
+## Für Agenten
+
+```bash
+git push saga HEAD:refs/heads/agent/x && saga wait     # 0 grün, 1 rot (mit Fehlerzeilen)
+saga land agent/x                                     # 0 gelandet, 5 Konflikt (Dateien und Anleitung)
+```

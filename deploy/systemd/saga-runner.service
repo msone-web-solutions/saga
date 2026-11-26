@@ -1,0 +1,23 @@
+[Unit]
+Description=Saga-Runner (Jobs in abgeschotteten Docker-Containern)
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+User=saga-runner
+Group=saga-runner
+SupplementaryGroups=docker
+# Ein Runner je Rechner; Tags und Docker-Zugang siehe BETRIEB.md (Build-Runner nur auf eigenem Rechner)
+ExecStart=/usr/local/bin/saga runner -server http://127.0.0.1:7420 -name %H -slots 4 -work /var/lib/saga-runner -images /usr/share/saga/images -token-datei /etc/saga/runner.token
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/saga-runner
+ReadOnlyPaths=/etc/saga
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=Saga-Sicherung (täglich, siehe saga-sicherung.timer)
+
+[Service]
+Type=oneshot
+User=saga
+Group=saga
+Environment=HOME=/var/lib/saga
+# Sicherungen nach /var/backups/saga; die Kopie außer Haus (restic/borg) übernimmt ein eigener Dienst.
+ExecStart=/bin/sh -c 'f=/var/backups/saga/saga-$(date +%%F-%%H%%M).tar.gz && /usr/local/bin/saga sicherung erstellen -data /var/lib/saga -ziel "$f" && /usr/local/bin/saga sicherung pruefen -datei "$f" && find /var/backups/saga -name "saga-*.tar.gz" -mtime +14 -delete'
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/saga
+ReadOnlyPaths=/var/lib/saga
+PrivateTmp=yes

@@ -1,0 +1,23 @@
+# docker compose -f deploy/compose.yml up -d
+# Vorher: deploy/geheim.key anlegen (head -c 32 /dev/urandom | base64 > deploy/geheim.key) und getrennt sichern.
+services:
+  saga:
+    build: { context: .., dockerfile: deploy/Dockerfile }
+    image: saga:latest
+    restart: unless-stopped
+    command: ["-hosts", "saga.firma.de", "-ssh", ":2222", "-proxy", "172.16.0.0/12"]
+    ports:
+      - "127.0.0.1:7420:7420"   # nur für den Proxy auf dem Rechner
+      - "2222:2222"             # Git über SSH (nur im VPN freigeben)
+    volumes:
+      - saga-daten:/var/lib/saga
+    secrets: [saga_geheim]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+secrets:
+  saga_geheim:
+    file: ./geheim.key
+volumes:
+  saga-daten:

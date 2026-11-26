@@ -1,0 +1,17 @@
+# Caddy vor Saga: TLS (eigene CA im VPN: tls /etc/ssl/saga.crt /etc/ssl/saga.key), große Pushes, Ereignisstrom.
+saga.firma.de {
+	encode zstd gzip
+	request_body {
+		max_size 600MB
+	}
+	reverse_proxy 127.0.0.1:7420 {
+		flush_interval -1
+		transport http {
+			read_timeout 30m
+		}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+}

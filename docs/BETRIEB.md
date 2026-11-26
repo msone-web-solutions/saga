@@ -1,0 +1,181 @@
+# Saga betreiben
+
+Saga ersetzt GitLab samt GitLab CI für interne Teams: Git-Server (HTTP und SSH), Pipelines nach
+`.gitlab-ci.yml`, Runner, Merge-Requests, Merge-Train, Umgebungen, Secrets – ein einziges Programm.
+Diese Anleitung richtet sich an Admins.
+
+## Aufbau
+
+```
+Browser/git ──TLS──▶ Proxy (Caddy/nginx) ──▶ saga server (127.0.0.1:7420, SSH :2222)
+                                                │  Daten: /var/lib/saga (Repos, Zustand, Logs, Artefakte)
+                                                │  Schlüssel der Secrets: /etc/saga/geheim.key (getrennt!)
+                                                ▼
+                     saga runner (je Rechner) ── Docker ── Job-Container (abgeschottet)
+```
+
+- **Server**: ein Prozess, keine Datenbank. Zustand in `state.json`, Repos als Bare-Repos.
+- **Runner**: verbinden sich zum Server, führen Jobs in Containern aus. Normale Runner laufen auf eigenen
+  Rechnern; Build-Runner mit Docker-Zugang auf einem eigenen, abgegrenzten Rechner.
+- **Netz**: nur im VPN erreichbar. Der Server braucht nach außen nur, was Spiegel, Webhooks und Import
+  ansprechen; Runner brauchen Docker Hub (bzw. den Registry-Spiegel).
+
+## Installation (Debian/Ubuntu, systemd)
+
+```bash
+tar xzf saga-<version>-linux.tar.gz && cd saga-<version>-linux
+sudo ./install.sh                 # Server + Runner auf diesem Rechner
+sudo ./install.sh --nur-runner    # weiterer Runner (Server-Adresse und Token danach eintragen)
+```
+
+`install.sh` legt die Benutzer `saga` und `saga-runner` an, den Schlüssel `/etc/saga/geheim.key`
+(**sofort getrennt sichern** – ohne ihn sind alle Secrets verloren), das Runner-Token und die Units
+`saga.service`, `saga-runner.service`, `saga-sicherung.timer`.
+
+Danach in `/etc/systemd/system/saga.service` anpassen und `systemctl daemon-reload && systemctl restart saga`:
+
+| Option | Zweck |
+|---|---|
+| `-hosts saga.firma.de` | Hostname der Weboberfläche (Schutz gegen DNS-Rebinding) |
+| `-ssh :2222` | Git über SSH |
+| `-proxy 10.0.0.0/8` | Netze vertrauter Reverse-Proxys (sonst nur 127.0.0.1) |
+| `-ldap-url ldaps://…` | Anmeldung über das Firmenverzeichnis (siehe unten) |
+| `-artefakte-tage 30` | Standardfrist für Artefakte ohne `expire_in` |
+| `-isolation vm` | alle Jobs nur auf Firecracker-Runnern (später) |
+
+Ersten Admin anlegen – der Link gilt 24 Stunden, das Passwort setzt der Admin selbst:
+
+```bash
+sudo -u saga saga nutzer neu -data /var/lib/saga -name marcel -admin -adresse https://saga.firma.de
+```
+
+### Als Container
+
+```bash
+head -c 32 /dev/urandom | base64 > deploy/geheim.key   # getrennt sichern!
+docker compose -f deploy/compose.yml up -d
+```
+
+Der Container läuft schreibgeschützt ohne Capabilities. Runner gehören nicht in diesen Container.
+
+### TLS-Proxy
+
+Beispiele in `deploy/proxy/` (Caddy, nginx). Wichtig: Pushes bis 500 MB, kein Puffern
+(Ereignisstrom, Live-Logs), lange Timeouts. Saga glaubt `X-Forwarded-Proto/-For` nur von 127.0.0.1
+oder aus den Netzen in `-proxy`.
+
+## Runner
+
+```bash
+saga runner -name bau-1 -slots 4 -token-datei /etc/saga/runner.token   # Standard: abgeschottete Container
+saga runner -name ansible-1 -tags ansible -ohne-tags=false             # nur Jobs mit tags: [ansible]
+saga runner -name docker-1 -tags docker -docker-socket                 # Image-Bau über den Docker-Socket
+saga runner -name dind-1 -tags docker -privilegiert                    # Image-Bau mit docker:dind
+```
+
+- Jobs laufen nur in Containern, mit Grenzen (4 GB, 4 CPUs, 2048 Prozesse), ohne Netz – außer
+  `netz: true` (GitLab-Format: Standard) über einen Ausgangs-Proxy, der interne Adressen sperrt.
+- **Docker-Zugang** (`-docker-socket`, `-privilegiert`) heißt: der Job beherrscht den Rechner. Solche
+  Runner nehmen nur Jobs mit passenden Tags und nur aus Läufen auf `main` und Tags – nie Branches
+  oder Kandidaten im Merge-Train (`-auch-branches` hebt das bewusst auf). Eigener Rechner, keine
+  anderen Dienste darauf.
+- Runner-Token anlegen: `saga token neu -name runner-x -rollen runner -datei /etc/saga/runner.token`.
+- Übersicht im Leitstand unter „Runner“.
+
+## Benutzer und Anmeldung
+
+- **Lokal**: `saga nutzer neu|link|liste|loeschen`. Passwörter ab 12 Zeichen, Passkeys auf der Konto-Seite.
+- **LDAP/Active Directory**:
+  ```
+  -ldap-url ldaps://ldap.firma.de -ldap-basis ou=people,dc=firma,dc=de -ldap-filter "(uid=%s)"
+  -ldap-bind-dn cn=saga,ou=dienste,dc=firma,dc=de -ldap-bind-pw-datei /etc/saga/ldap.pw
+  -ldap-gruppe cn=entwickler,ou=gruppen,dc=firma,dc=de [-ldap-ca /etc/saga/firma-ca.pem]
+  ```
+  Active Directory: `-ldap-filter "(sAMAccountName=%s)"`. Nur verschlüsselt (ldaps oder `-ldap-starttls`).
+  Beim ersten Anmelden entsteht der Benutzer in Saga; das Passwort prüft immer das Verzeichnis.
+- **Maschinen** (Agenten, Skripte): Tokens mit Rollen `lesen`, `schreiben`, `runner`, `admin`,
+  optional auf Repos beschränkt: `saga token neu -name deploybot -rollen lesen -repos app`.
+- **SSH**: jeder Benutzer hinterlegt seine Schlüssel auf der Konto-Seite (ed25519 empfohlen, RSA ab 3072 Bit).
+- Alle Menschen haben dieselben Rechte (lesen, schreiben); `-admin` darf zusätzlich Webhooks, Spiegel,
+  Import anlegen und Repos löschen.
+
+## Secrets
+
+```bash
+saga geheimnis setzen -repo app -name DEPLOY_SSH_KEY -umgebung produktion < id_deploy
+saga geheimnis liste -repo app
+```
+
+AES-256-GCM in `data/geheimnisse.json`, Schlüssel in `/etc/saga/geheim.key`. Geschützte Secrets bekommen
+nur Läufe auf `main` und Tags; mit `-umgebung` nur Jobs dieser `environment`. Im Log maskiert.
+
+## Sicherung und Wiederherstellung
+
+`saga-sicherung.timer` sichert täglich nach `/var/backups/saga` und prüft jede Sicherung sofort.
+Für die Kopie außer Haus z. B. restic (verschlüsselt, append-only):
+
+```bash
+restic -r sftp:backup@storagebox:/saga backup /var/backups/saga
+```
+
+Wiederherstellen (nur in einen leeren Ordner), dann Schlüssel zurück an seinen Platz:
+
+```bash
+saga sicherung pruefen -datei saga-2026-11-26-0230.tar.gz
+saga sicherung zurueckspielen -datei saga-2026-11-26-0230.tar.gz -data /var/lib/saga-neu
+```
+
+Einmal im Monat echt üben: auf einem zweiten Rechner zurückspielen, Server starten, klonen, einen Lauf starten.
+
+## Umzug aus GitLab
+
+```bash
+saga import -name app -url https://gitlab.firma.de/gruppe/app.git -token-datei gitlab.token \
+            -gitlab https://gitlab.firma.de -projekt gruppe/app
+```
+
+Holt alle Branches und Tags, übernimmt die CI-Variablen als Secrets (geschützt, Umgebung), startet
+keine Läufe. Die `.gitlab-ci.yml` läuft weitgehend unverändert; was Saga nicht kennt, steht als Hinweis am
+ersten Lauf. Während der Umstellung: Spiegel zurück nach GitLab (Leitstand oder API, nur admin).
+
+## Webhooks und Spiegel (nur admin)
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" https://saga.firma.de/api/repos/app/anbindung/webhooks \
+  -d '{"url":"https://chat.firma.de/hooks/abc","format":"chat","ereignisse":["deploy","land"]}'
+curl -X POST -H "Authorization: Bearer $TOKEN" https://saga.firma.de/api/repos/app/anbindung/spiegel \
+  -d '{"url":"https://github.com/firma/app.git","token":"…"}'
+```
+
+Webhooks sind mit HMAC-SHA256 signiert (`X-Saga-Signatur`, Schlüssel wird einmal angezeigt).
+Spiegel schieben `main` und Tags (oder `alle_branches`) nach jeder Landung.
+
+## Überwachung
+
+- Logs: `journalctl -u saga -u saga-runner`. Anmeldungen und Fehlversuche stehen dort mit Adresse.
+- Kennzahlen: `GET /api/metrics`, Ereignisse `GET /api/events` (Server-Sent Events).
+- Platz: Saga warnt unter 2 GB frei und lehnt Pushes unter 512 MB ab. Artefakte verfallen nach `expire_in`.
+
+## Sicherheit – Prüfliste vor dem Einsatz
+
+- [ ] Nur im VPN erreichbar, Port 7420 nur für den Proxy, SSH-Port nur im VPN
+- [ ] TLS mit Firmen-CA oder öffentlichem Zertifikat, HSTS
+- [ ] `geheim.key` getrennt gesichert (Tresor), nicht im Backup
+- [ ] Festplatten verschlüsselt (LUKS)
+- [ ] Build-Runner mit Docker-Zugang auf eigenem Rechner, sonst nichts darauf
+- [ ] LDAP nur verschlüsselt, Dienstkonto nur mit Leserechten, Gruppe gesetzt
+- [ ] Sicherung täglich, Kopie außer Haus, Wiederherstellung geübt
+- [ ] Betriebssystem-Updates automatisch (unattended-upgrades), Saga-Updates mit Neustart
+- [ ] Pentest vor dem Livegang
+
+## Updates
+
+Neues Paket entpacken, `install -m 0755 saga-linux-amd64 /usr/local/bin/saga`, `systemctl restart saga saga-runner`.
+Laufende Jobs gehen beim Neustart zurück in die Warteschlange; der Zustand wird beim Beenden gespeichert.
+
+## Grenzen (Stand jetzt)
+
+- Ein Server, keine Hochverfügbarkeit. Ausfallplan: Sicherung auf zweitem Rechner zurückspielen
+  (Minuten bis wenige Stunden). Aktiv/passiv mit laufender Replikation ist geplant.
+- Firecracker (microVM je Job) ist vorbereitet (`-executor firecracker`), aber noch nicht gebaut.
+- Aus GitLab nicht unterstützt: `include: remote/project/template`, `cache`, `rules:changes`, Kind-Pipelines.

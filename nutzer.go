@@ -276,20 +276,43 @@ func (a *anmeldeDienst) speichern() {
 	}
 }
 
+// vertrauteProxies: Netze, aus denen ein Reverse-Proxy X-Forwarded-Proto/-For setzen
+// darf (saga server -proxy 10.0.0.0/8). Der eigene Rechner ist immer vertraut.
+var vertrauteProxies []*net.IPNet
+
+func vomProxy(r *http.Request) bool {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	for _, n := range vertrauteProxies {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 func istHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	// Ein Proxy auf demselben Rechner (Herd/nginx) darf TLS melden, sonst niemand.
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback() && r.Header.Get("X-Forwarded-Proto") == "https"
+	// Nur ein vertrauter Proxy (Herd, nginx, Caddy) darf TLS melden, sonst niemand.
+	return vomProxy(r) && r.Header.Get("X-Forwarded-Proto") == "https"
 }
 
+// clientIP: Adresse des Browsers. Hinter einem vertrauten Proxy gilt der letzte Eintrag
+// in X-Forwarded-For – den hat der Proxy selbst angehängt; alles davor kann der Client
+// frei erfinden (sonst ließe sich die Sperre nach Fehlversuchen umgehen).
 func clientIP(r *http.Request) string {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		if f := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); f != "" {
+	if vomProxy(r) {
+		teile := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+		if f := strings.TrimSpace(teile[len(teile)-1]); f != "" && net.ParseIP(f) != nil {
 			return f
 		}
 	}
