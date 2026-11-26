@@ -25,7 +25,9 @@ export default function MRSeite({ stream, down, repo, ansicht }: SagaPage<{ repo
             </>
         );
     }
-    const { mr, head, lauf, landungen } = ansicht;
+    const { mr, head, lauf } = ansicht;
+    const landungen = ansicht.landungen ?? [];
+    const commits = ansicht.commits ?? [];
     const ich = `nutzer:${auth.user?.name ?? ''}`;
     const basis = `/api/repos/${encodeURIComponent(repo)}/mrs/${mr.nr}`;
     const tun = async (aktion: string, daten?: unknown) => {
@@ -134,12 +136,12 @@ export default function MRSeite({ stream, down, repo, ansicht }: SagaPage<{ repo
                     </div>
                 </Panel>
 
-                <Panel title={`Commits (${ansicht.commits.length})`}>
-                    {ansicht.commits.length === 0 ? (
+                <Panel title={`Commits (${commits.length})`}>
+                    {commits.length === 0 ? (
                         <Empty>Keine Commits gegenüber {mr.ziel}.</Empty>
                     ) : (
                         <ul className="divide-y text-sm">
-                            {ansicht.commits.map((c) => (
+                            {commits.map((c) => (
                                 <li key={c.sha} className="flex gap-3 px-4 py-2">
                                     <Link href={commitUrl(repo, c.sha)} className="font-mono text-xs hover:underline">
                                         {short(c.sha)}

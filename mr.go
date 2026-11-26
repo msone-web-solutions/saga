@@ -191,7 +191,7 @@ func (s *Server) apiMR(w http.ResponseWriter, r *http.Request) {
 	head := refs(dir)["refs/heads/"+cp.Branch]
 	ziel := refs(dir)["refs/heads/"+cp.Ziel]
 	var diff string
-	var commits []commitView
+	commits := []commitView{}
 	if head != "" && ziel != "" {
 		out, _ := exec.Command("git", "-C", dir, "diff", "--no-color", "--no-ext-diff", ziel+"..."+head).Output()
 		if len(out) > 2<<20 {
@@ -217,7 +217,7 @@ func (s *Server) apiMR(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	var landungen []*Landing
+	landungen := []*Landing{}
 	for i := len(s.landOrder) - 1; i >= 0 && len(landungen) < 10; i-- {
 		if l := s.landings[s.landOrder[i]]; l.Repo == repo && l.Branch == cp.Branch && !l.Created.Before(cp.Erstellt) {
 			landungen = append(landungen, l)
