@@ -39,7 +39,7 @@ func (s *Server) laufAnlegen(p *Pipeline, pl laufPlan, uebernehmen *Pipeline) {
 			Stage: g.Stage, StufenNr: pl.konf.stufenIndex(g.Stage), Needs: g.Needs, NeedsGesetzt: g.NeedsGesetzt,
 			When: g.When, AllowFailure: g.AllowFailure, Env: g.Env, Tags: g.Tags, Umgebung: g.Umgebung,
 			Isolation: g.Isolation, Artefakte: g.Artefakte, ArtefakteWann: g.ArtefakteWann,
-			Abhaengig: g.Abhaengig, AbhGesetzt: g.AbhGesetzt, DefHash: g.defHash(), Dienste: g.Dienste}
+			Abhaengig: g.Abhaengig, AbhGesetzt: g.AbhGesetzt, DefHash: g.defHash(), Dienste: g.Dienste, ArtefakteFrist: g.ArtefakteFrist}
 		if j.Timeout <= 0 || j.Timeout > maxTimeout {
 			j.Timeout = maxTimeout
 		}

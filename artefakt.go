@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Artefakte: Nach einem Job packt der Runner die genannten Pfade als tar.gz und
@@ -52,6 +53,14 @@ func (s *Server) runnerArtefaktHoch(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	if j := s.jobs[id]; j != nil {
 		j.ArtefaktBytes = n
+		frist := time.Duration(s.artefakteTage) * 24 * time.Hour
+		if j.ArtefakteFrist > 0 {
+			frist = time.Duration(j.ArtefakteFrist) * time.Second
+		}
+		if j.ArtefakteFrist >= 0 {
+			bis := time.Now().Add(frist)
+			j.ArtefakteBis = &bis
+		}
 		s.markDirty()
 	}
 	s.mu.Unlock()
@@ -127,4 +136,42 @@ func haeltDeploy(p *Pipeline, deploys map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// artefakteVerfallen löscht abgelaufene Artefakte (unter s.mu). Die Artefakte des
+// letzten grünen Laufs je Branch bleiben – wie in GitLab („keep latest“).
+func (s *Server) artefakteVerfallen(jetzt time.Time) int {
+	letzte := map[string]bool{}
+	gesehen := map[string]bool{}
+	for i := len(s.order) - 1; i >= 0; i-- {
+		p := s.pipelines[s.order[i]]
+		k := p.Repo + "\x00" + p.Ref
+		if gesehen[k] || (p.Status != "success" && p.Status != "gelandet" && p.Status != "manual") {
+			continue
+		}
+		gesehen[k] = true
+		for _, jid := range p.JobIDs {
+			if j := s.jobs[jid]; j != nil {
+				letzte[j.artefaktID()] = true
+			}
+		}
+	}
+	n := 0
+	for _, j := range s.jobs {
+		if j.ArtefaktBytes == 0 || j.ArtefaktVon != "" || j.ArtefakteBis == nil || jetzt.Before(*j.ArtefakteBis) || letzte[j.ID] {
+			continue
+		}
+		os.Remove(s.artefaktPfad(j.ID))
+		j.ArtefaktBytes, j.ArtefakteWeg = 0, true
+		for _, x := range s.jobs {
+			if x.ArtefaktVon == j.ID {
+				x.ArtefaktBytes, x.ArtefakteWeg = 0, true
+			}
+		}
+		n++
+	}
+	if n > 0 {
+		s.markDirty()
+	}
+	return n
 }

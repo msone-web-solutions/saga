@@ -48,6 +48,36 @@ export type Deployment = {
 
 export type Zeitplan = { id: string; repo: string; ref: string; cron: string; text?: string; aktiv: boolean; letzter?: string; naechster?: string; variablen?: Record<string, string> };
 
+export type Kommentar = { id: string; von: string; text: string; zeit: string; datei?: string; zeile?: number; sha?: string };
+export type MergeRequest = {
+    id: string;
+    nr: number;
+    repo: string;
+    branch: string;
+    ziel: string;
+    titel: string;
+    text?: string;
+    autor: string;
+    status: 'offen' | 'gelandet' | 'geschlossen';
+    erstellt: string;
+    geaendert: string;
+    kommentare: Kommentar[];
+    freigaben: { von: string; sha: string; zeit: string }[];
+};
+export type RepoEinstellung = { freigaben: number; nur_mit_mr: boolean };
+export type MRAnsicht = {
+    mr: MergeRequest;
+    head: string;
+    diff: string;
+    commits: Commit[];
+    lauf: Run | null;
+    landungen: { id: string; status: string; note?: string }[];
+    freigaben_noetig: number;
+    freigaben_gueltig: number;
+};
+export type BaumEintrag = { name: string; pfad: string; typ: 'datei' | 'ordner' | 'modul'; groesse: number };
+export type BlameZeile = { sha: string; autor: string; zeit: string; titel: string; text: string };
+
 export type Umgebung = { name: string; aktuell: Deployment | null; historie: Deployment[] };
 
 export type Run = {
@@ -67,7 +97,7 @@ export type Run = {
     hinweise?: string[];
 };
 
-export type Runner = { name: string; slots: number; busy: number; connected: string };
+export type Runner = { name: string; slots: number; busy: number; connected: string; tags?: string[]; executor?: string; ohne_tags?: boolean; docker?: string; branches?: boolean };
 
 export type SagaEvent = { seq: number; time: string; type: string; repo?: string; text: string };
 

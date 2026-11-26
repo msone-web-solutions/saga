@@ -26,7 +26,15 @@ export default function RepoPage({ stream, down, repo, commits, umgebungen, zeit
             <Head title={repo.name} />
             <div className="flex flex-col gap-4 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                    <h1 className="text-lg font-semibold">{repo.name}</h1>
+                    <div className="flex flex-wrap items-baseline gap-3">
+                        <h1 className="text-lg font-semibold">{repo.name}</h1>
+                        <Link href={`/repos/${encodeURIComponent(repo.name)}/code?ref=${encodeURIComponent(branch)}`} className="text-sm hover:underline">
+                            Code
+                        </Link>
+                        <Link href={`/repos/${encodeURIComponent(repo.name)}/mrs`} className="text-sm hover:underline">
+                            Merge-Requests
+                        </Link>
+                    </div>
                     <div className="flex items-center gap-4">
                         <LiveDot live={live} />
                         <Select value={branch} onValueChange={(v) => router.get(repoUrl(repo.name, v), {}, { preserveScroll: true })}>

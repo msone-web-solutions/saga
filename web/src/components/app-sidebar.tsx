@@ -1,5 +1,5 @@
 import { Link } from '@inertiajs/react';
-import { Activity, FolderGit2, ListChecks } from 'lucide-react';
+import { Activity, Cpu, FolderGit2, ListChecks } from 'lucide-react';
 import AppLogo from '@/components/app-logo';
 import { NavMain } from '@/components/nav-main';
 import { NavUser } from '@/components/nav-user';
@@ -19,6 +19,7 @@ const mainNavItems: NavItem[] = [
     { title: 'Leitstand', href: dashboard(), icon: Activity },
     { title: 'Repos', href: '/repos', icon: FolderGit2 },
     { title: 'Läufe', href: '/runs', icon: ListChecks },
+    { title: 'Runner', href: '/runner', icon: Cpu },
 ];
 
 export function AppSidebar() {

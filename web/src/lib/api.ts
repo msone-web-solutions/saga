@@ -41,10 +41,11 @@ export async function senden<T = Record<string, unknown>>(pfad: string, daten?: 
         body: daten === undefined ? undefined : JSON.stringify(daten),
     });
     let d = {} as T;
+    const roh = await r.text();
     try {
-        d = (await r.json()) as T;
+        d = (roh ? JSON.parse(roh) : {}) as T;
     } catch {
-        // leere Antwort
+        d = { fehler: roh.trim() } as T; // Klartext-Fehler des Servers
     }
 
     return { ok: r.ok, status: r.status, daten: d };

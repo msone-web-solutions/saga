@@ -227,42 +227,50 @@ func (s *Server) apiLand(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ungültiger Commit", 400)
 		return
 	}
-	head := strings.TrimSpace(gitOutIn(s.repoDir(repo), "rev-parse", "-q", "--verify", "refs/heads/"+body.Branch))
-	if head == "" {
-		http.Error(w, "Branch "+body.Branch+" gibt es in Saga nicht – erst pushen", 404)
-		return
-	}
-	if body.SHA != "" && !strings.HasPrefix(head, body.SHA) {
-		http.Error(w, fmt.Sprintf("Branch %s steht in Saga auf %s, nicht auf %s – erst pushen", body.Branch, head[:8], body.SHA), 409)
+	l, code, text := s.landungAnlegen(repo, body.Branch, body.SHA, wer(r), hatRolle(r, "admin"))
+	if l == nil {
+		http.Error(w, text, code)
 		return
 	}
 	s.mu.Lock()
+	b, _ := json.Marshal(l)
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(b)
+}
+
+// landungAnlegen meldet einen Branch für den Merge-Train an (ohne s.mu). Bei Fehler:
+// nil, HTTP-Code und Meldung.
+func (s *Server) landungAnlegen(repo, branch, sha, wer string, admin bool) (*Landing, int, string) {
+	head := strings.TrimSpace(gitOutIn(s.repoDir(repo), "rev-parse", "-q", "--verify", "refs/heads/"+branch))
+	if head == "" {
+		return nil, 404, "Branch " + branch + " gibt es in Saga nicht – erst pushen"
+	}
+	if sha != "" && !strings.HasPrefix(head, sha) {
+		return nil, 409, fmt.Sprintf("Branch %s steht in Saga auf %s, nicht auf %s – erst pushen", branch, head[:8], sha)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, id := range s.landOrder {
-		if l := s.landings[id]; l.Repo == repo && l.Branch == body.Branch && l.SHA == head && l.offen() {
-			b, _ := json.Marshal(l)
-			s.mu.Unlock()
-			w.Header().Set("Content-Type", "application/json")
-			w.Write(b) // schon in der Warteschlange
-			return
+		if l := s.landings[id]; l.Repo == repo && l.Branch == branch && l.SHA == head && l.offen() {
+			return l, 200, "" // schon in der Warteschlange
 		}
 	}
+	if grund := s.landeRegel(repo, branch, head, admin); grund != "" {
+		return nil, 403, grund
+	}
 	jetzt := time.Now()
-	l := &Landing{ID: s.newID("l"), Repo: repo, Branch: body.Branch, SHA: head, Target: landTarget, By: wer(r),
-		Status: "wartet", Created: jetzt, Admin: hatRolle(r, "admin")}
-	l.Seit, l.Verloren = s.erbeSeit(repo, body.Branch, jetzt)
+	l := &Landing{ID: s.newID("l"), Repo: repo, Branch: branch, SHA: head, Target: landTarget, By: wer,
+		Status: "wartet", Created: jetzt, Admin: admin}
+	l.Seit, l.Verloren = s.erbeSeit(repo, branch, jetzt)
 	s.landings[l.ID] = l
 	s.landOrder = append(s.landOrder, l.ID)
 	s.publish("land", repo, fmt.Sprintf("%s will %s@%s nach %s landen (%s)", l.By, l.Branch, head[:8], landTarget, l.ID))
 	s.kickLanding(repo)
 	s.markDirty()
-	b, _ := json.Marshal(l)
-	s.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
-	w.Write(b)
+	return l, 200, ""
 }
 
-// apiLandWait blockiert, bis die Landung entschieden ist (wie saga wait).
 func (s *Server) apiLandWait(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	timeout := 900
@@ -710,6 +718,7 @@ func (s *Server) gelandet(l *Landing, laufID, zusatz string) {
 		note += " · " + zusatz
 	}
 	s.finishLanding(l, "gelandet", note)
+	s.mrGelandet(l)
 }
 
 // ---------- Befehl: saga land ----------

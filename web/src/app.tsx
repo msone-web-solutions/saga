@@ -15,7 +15,11 @@ import Konto from '@/pages/konto';
 import NichtGefundenSeite from '@/pages/nicht-gefunden';
 import CommitPage from '@/pages/saga/commit';
 import JobPage from '@/pages/saga/job';
+import Code from '@/pages/saga/code';
 import Leitstand from '@/pages/saga/leitstand';
+import MRSeite from '@/pages/saga/mr';
+import MRs from '@/pages/saga/mrs';
+import RunnerSeite from '@/pages/saga/runner';
 import RepoPage from '@/pages/saga/repo';
 import Repos from '@/pages/saga/repos';
 import Runs from '@/pages/saga/runs';
@@ -79,6 +83,49 @@ const routen: Route[] = [
             return { repo, sha: voll, diff, pipeline };
         },
     },
+    {
+        muster: /^\/repos\/([A-Za-z0-9][A-Za-z0-9._-]*)\/mrs$/,
+        component: 'saga/mrs',
+        seite: seite(MRs),
+        layout: AppLayout,
+        lader: async ({ params: [name] }) => {
+            const [repos, mrs, einstellung] = await Promise.all([json<Repo[]>('/api/repos'), json(`/api/repos/${q(name)}/mrs`), json(`/api/repos/${q(name)}/einstellungen`)]);
+            const repo = repos.find((r) => r.name === name);
+            if (!repo) throw new NichtGefunden();
+            return { repo, mrs, einstellung };
+        },
+    },
+    {
+        muster: /^\/repos\/([A-Za-z0-9][A-Za-z0-9._-]*)\/mrs\/([0-9]+)$/,
+        component: 'saga/mr',
+        seite: seite(MRSeite),
+        layout: AppLayout,
+        lader: async ({ params: [repo, nr] }) => ({ repo, ansicht: await json(`/api/repos/${q(repo)}/mrs/${nr}`) }),
+    },
+    {
+        muster: /^\/repos\/([A-Za-z0-9][A-Za-z0-9._-]*)\/code$/,
+        component: 'saga/code',
+        seite: seite(Code),
+        layout: AppLayout,
+        lader: async ({ params: [name], query }) => {
+            const repos = await json<Repo[]>('/api/repos');
+            const repo = repos.find((r) => r.name === name);
+            if (!repo) throw new NichtGefunden();
+            const refName = query.get('ref') || (repo.branches.some((b) => b.name === 'main') ? 'main' : (repo.branches[0]?.name ?? 'main'));
+            const pfad = query.get('pfad') ?? '';
+            const qs = `ref=${q(refName)}&pfad=${q(pfad)}`;
+            let baum = null;
+            let datei = null;
+            try {
+                baum = ((await json<{ eintraege: unknown[] }>(`/api/repos/${q(name)}/baum?${qs}`)).eintraege);
+            } catch {
+                datei = await json(`/api/repos/${q(name)}/datei?${qs}`);
+            }
+            const historie = await json(`/api/repos/${q(name)}/historie?${qs}`);
+            return { repo, refName, pfad, baum, datei, historie };
+        },
+    },
+    { muster: /^\/runner$/, component: 'saga/runner', seite: seite(RunnerSeite), layout: AppLayout, lader: async () => ({ state: await json('/api/state') }) },
     { muster: /^\/runs$/, component: 'saga/runs', seite: seite(Runs), layout: AppLayout, lader: async () => ({ state: await json('/api/state') }) },
     {
         muster: /^\/jobs\/(j[0-9]+)$/,

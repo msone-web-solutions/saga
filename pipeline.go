@@ -22,29 +22,30 @@ import (
 // wird nichts.
 
 type jobDef struct {
-	Name          string
-	Image         string
-	Setup         *Setup
-	Script        []string
-	Timeout       int
-	Netz          bool
-	Stage         string
-	Needs         []string
-	NeedsGesetzt  bool // needs: [] heißt „sofort starten“, fehlendes needs heißt „nach den früheren Stufen“
-	When          string
-	AllowFailure  bool
-	AFGesetzt     bool
-	Rules         []regel
-	Only, Except  []string
-	Variables     map[string]string
-	Artefakte     []string
-	ArtefakteWann string // on_success (Standard), always, on_failure
-	Abhaengig     []string
-	AbhGesetzt    bool
-	Tags          []string
-	Umgebung      string
-	Isolation     string // "" oder "vm"
-	Dienste       []Dienst
+	Name           string
+	Image          string
+	Setup          *Setup
+	Script         []string
+	Timeout        int
+	Netz           bool
+	Stage          string
+	Needs          []string
+	NeedsGesetzt   bool // needs: [] heißt „sofort starten“, fehlendes needs heißt „nach den früheren Stufen“
+	When           string
+	AllowFailure   bool
+	AFGesetzt      bool
+	Rules          []regel
+	Only, Except   []string
+	Variables      map[string]string
+	Artefakte      []string
+	ArtefakteWann  string // on_success (Standard), always, on_failure
+	ArtefakteFrist int    // Sekunden; 0 = Standard des Servers, -1 = nie verfallen
+	Abhaengig      []string
+	AbhGesetzt     bool
+	Tags           []string
+	Umgebung       string
+	Isolation      string // "" oder "vm"
+	Dienste        []Dienst
 }
 
 // Dienst: Begleit-Container eines Jobs (GitLab: services), z. B. mysql:8 oder docker:dind.
@@ -429,6 +430,15 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 	maps.Copy(d.Variables, alsVariablen(m["variables"]))
 	if v, ok := m["artifacts"].(map[string]any); ok {
 		d.Artefakte = alsListe(v["paths"])
+		if e, ok := v["expire_in"].(string); ok {
+			if strings.TrimSpace(e) == "never" {
+				d.ArtefakteFrist = -1
+			} else if t, err := alsSekunden(e); err == nil {
+				d.ArtefakteFrist = t
+			} else {
+				return nil, fmt.Errorf("artifacts.expire_in %q nicht lesbar", e)
+			}
+		}
 		if w, ok := v["when"].(string); ok {
 			d.ArtefakteWann = w
 		}
@@ -954,7 +964,7 @@ func alsVariablen(v any) map[string]string {
 	return out
 }
 
-var dauerTeil = regexp.MustCompile(`(\d+)\s*(h|hours?|m|min|minutes?|s|sec|seconds?)`)
+var dauerTeil = regexp.MustCompile(`(\d+)\s*(weeks?|wk|days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b`)
 
 func alsSekunden(v any) (int, error) {
 	switch x := v.(type) {
@@ -967,10 +977,14 @@ func alsSekunden(v any) (int, error) {
 		gesamt := 0
 		for _, m := range dauerTeil.FindAllStringSubmatch(x, -1) {
 			n, _ := strconv.Atoi(m[1])
-			switch m[2][0] {
-			case 'h':
+			switch {
+			case strings.HasPrefix(m[2], "w"):
+				gesamt += n * 7 * 86400
+			case strings.HasPrefix(m[2], "d"):
+				gesamt += n * 86400
+			case m[2][0] == 'h':
 				gesamt += n * 3600
-			case 'm':
+			case m[2][0] == 'm':
 				gesamt += n * 60
 			default:
 				gesamt += n

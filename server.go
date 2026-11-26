@@ -49,30 +49,33 @@ type Job struct {
 	Netz       bool       `json:"netz,omitempty"`    // Container mit Netz (sonst abgeschottet: kein Internet, kein Zugriff auf den Rechner)
 
 	// Ablauf (Stufen, needs, rules) – siehe pipeline.go und ablauf.go
-	Stage         string            `json:"stage,omitempty"`
-	StufenNr      int               `json:"stufen_nr"`
-	Needs         []string          `json:"needs,omitempty"`
-	NeedsGesetzt  bool              `json:"needs_gesetzt,omitempty"`
-	When          string            `json:"when,omitempty"`
-	AllowFailure  bool              `json:"allow_failure,omitempty"`
-	Env           map[string]string `json:"env,omitempty"` // Variablen ohne Geheimnisse
-	Tags          []string          `json:"tags,omitempty"`
-	Umgebung      string            `json:"umgebung,omitempty"`
-	Isolation     string            `json:"isolation,omitempty"`
-	Artefakte     []string          `json:"artefakte,omitempty"`
-	ArtefakteWann string            `json:"artefakte_wann,omitempty"`
-	Abhaengig     []string          `json:"abhaengig,omitempty"`
-	AbhGesetzt    bool              `json:"abh_gesetzt,omitempty"`
-	Holen         []string          `json:"holen,omitempty"` // Jobs, deren Artefakte vor dem Skript ausgepackt werden
-	ArtefaktBytes int64             `json:"artefakt_bytes,omitempty"`
-	ArtefaktVon   string            `json:"artefakt_von,omitempty"` // übernommener Job: Artefakte liegen beim Original
-	Uebernommen   string            `json:"uebernommen,omitempty"`  // grün aus dem Kandidatenlauf übernommen
-	DefHash       string            `json:"def_hash,omitempty"`
-	GestartetVon  string            `json:"gestartet_von,omitempty"`
-	Ersetzt       string            `json:"ersetzt,omitempty"`       // dieser Job wiederholt …
-	ErsetztDurch  string            `json:"ersetzt_durch,omitempty"` // … und wurde wiederholt von
-	Dienste       []Dienst          `json:"dienste,omitempty"`       // Begleit-Container (services)
-	Vertraut      bool              `json:"vertraut,omitempty"`      // Lauf auf main/Tag: Docker-Zugang erlaubt
+	Stage          string            `json:"stage,omitempty"`
+	StufenNr       int               `json:"stufen_nr"`
+	Needs          []string          `json:"needs,omitempty"`
+	NeedsGesetzt   bool              `json:"needs_gesetzt,omitempty"`
+	When           string            `json:"when,omitempty"`
+	AllowFailure   bool              `json:"allow_failure,omitempty"`
+	Env            map[string]string `json:"env,omitempty"` // Variablen ohne Geheimnisse
+	Tags           []string          `json:"tags,omitempty"`
+	Umgebung       string            `json:"umgebung,omitempty"`
+	Isolation      string            `json:"isolation,omitempty"`
+	Artefakte      []string          `json:"artefakte,omitempty"`
+	ArtefakteWann  string            `json:"artefakte_wann,omitempty"`
+	Abhaengig      []string          `json:"abhaengig,omitempty"`
+	AbhGesetzt     bool              `json:"abh_gesetzt,omitempty"`
+	Holen          []string          `json:"holen,omitempty"` // Jobs, deren Artefakte vor dem Skript ausgepackt werden
+	ArtefaktBytes  int64             `json:"artefakt_bytes,omitempty"`
+	ArtefakteFrist int               `json:"artefakte_frist,omitempty"`
+	ArtefakteBis   *time.Time        `json:"artefakte_bis,omitempty"`
+	ArtefakteWeg   bool              `json:"artefakte_weg,omitempty"` // abgelaufen und gelöscht
+	ArtefaktVon    string            `json:"artefakt_von,omitempty"`  // übernommener Job: Artefakte liegen beim Original
+	Uebernommen    string            `json:"uebernommen,omitempty"`   // grün aus dem Kandidatenlauf übernommen
+	DefHash        string            `json:"def_hash,omitempty"`
+	GestartetVon   string            `json:"gestartet_von,omitempty"`
+	Ersetzt        string            `json:"ersetzt,omitempty"`       // dieser Job wiederholt …
+	ErsetztDurch   string            `json:"ersetzt_durch,omitempty"` // … und wurde wiederholt von
+	Dienste        []Dienst          `json:"dienste,omitempty"`       // Begleit-Container (services)
+	Vertraut       bool              `json:"vertraut,omitempty"`      // Lauf auf main/Tag: Docker-Zugang erlaubt
 
 	slot     bool      // belegt gerade einen Platz beim Runner
 	nichtVor time.Time // nach einer Störung: frühestens dann wieder vergeben
@@ -164,18 +167,25 @@ type Server struct {
 	dirty     chan struct{}
 	changed   chan struct{} // wird bei jeder Zustandsänderung geschlossen und ersetzt
 
-	tokens      *tokenStore
-	konten      *anmeldeDienst // Menschen in der Weboberfläche
-	geheimnisse *geheimStore   // verschlüsselte Secrets je Repo
-	deployments []*Deployment
-	zeitplaene  []*Zeitplan
-	mindestIso  string   // "vm": jeder Job nur auf Firecracker-Runnern
-	hosts       []string // zusätzliche erlaubte Host-Namen (außer 127.0.0.1, localhost, ::1)
-	landings    map[string]*Landing
-	landOrder   []string
-	landWorkers map[string]bool
-	quit        chan struct{}
-	saverDone   chan struct{}
+	tokens        *tokenStore
+	konten        *anmeldeDienst // Menschen in der Weboberfläche
+	geheimnisse   *geheimStore   // verschlüsselte Secrets je Repo
+	deployments   []*Deployment
+	zeitplaene    []*Zeitplan
+	mrs           []*MergeRequest
+	webhooks      []*Webhook
+	spiegel       []*Spiegel
+	zustellungen  chan zustellung
+	spiegelSchub  chan string
+	einstellungen map[string]*RepoEinstellung
+	mindestIso    string   // "vm": jeder Job nur auf Firecracker-Runnern
+	artefakteTage int      // Standardfrist für Artefakte ohne expire_in
+	hosts         []string // zusätzliche erlaubte Host-Namen (außer 127.0.0.1, localhost, ::1)
+	landings      map[string]*Landing
+	landOrder     []string
+	landWorkers   map[string]bool
+	quit          chan struct{}
+	saverDone     chan struct{}
 }
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -186,6 +196,7 @@ func runServer(args []string) {
 	data := fs.String("data", "data", "Datenordner")
 	hosts := fs.String("hosts", "", "weitere erlaubte Host-Namen, kommagetrennt (Schutz gegen DNS-Rebinding)")
 	iso := fs.String("isolation", "container", "Mindest-Isolation für alle Jobs: container oder vm (nur Firecracker-Runner)")
+	artTage := fs.Int("artefakte-tage", 30, "Artefakte ohne expire_in verfallen nach so vielen Tagen")
 	fs.Parse(args)
 
 	abs, _ := filepath.Abs(*data)
@@ -193,6 +204,7 @@ func runServer(args []string) {
 	if err != nil {
 		log.Fatal(err)
 	}
+	s.artefakteTage = *artTage
 	if *iso == "vm" {
 		s.mindestIso = "vm"
 	}
@@ -252,14 +264,18 @@ func newServer(abs string) (*Server, error) {
 		dirty:     make(chan struct{}, 1),
 		changed:   make(chan struct{}),
 
-		tokens:      &tokenStore{path: filepath.Join(abs, "tokens.json")},
-		konten:      neuerAnmeldeDienst(abs),
-		geheimnisse: neuerGeheimStore(abs),
-		landings:    map[string]*Landing{},
-		landWorkers: map[string]bool{},
-		quit:        make(chan struct{}),
-		halt:        make(chan struct{}),
-		saverDone:   make(chan struct{}),
+		tokens:        &tokenStore{path: filepath.Join(abs, "tokens.json")},
+		konten:        neuerAnmeldeDienst(abs),
+		geheimnisse:   neuerGeheimStore(abs),
+		einstellungen: map[string]*RepoEinstellung{},
+		zustellungen:  make(chan zustellung, 1000),
+		artefakteTage: 30,
+		spiegelSchub:  make(chan string, 100),
+		landings:      map[string]*Landing{},
+		landWorkers:   map[string]bool{},
+		quit:          make(chan struct{}),
+		halt:          make(chan struct{}),
+		saverDone:     make(chan struct{}),
 	}
 	s.evFile, _ = os.OpenFile(filepath.Join(abs, "events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if old, _ := filepath.Glob(filepath.Join(abs, "push-*")); len(old) > 0 {
@@ -285,6 +301,8 @@ func newServer(abs string) (*Server, error) {
 	}
 	s.mu.Unlock()
 	go s.saver()
+	go s.zusteller()
+	go s.spiegler()
 	return s, nil
 }
 
@@ -314,6 +332,20 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/jobs/{id}/artefakt", s.apiArtefakt)
 	mux.HandleFunc("GET /api/repos/{repo}/umgebungen", s.apiUmgebungen)
 	mux.HandleFunc("POST /api/repos/{repo}/laeufe", s.apiLaufStarten)
+	mux.HandleFunc("GET /api/repos/{repo}/baum", s.apiBaum)
+	mux.HandleFunc("GET /api/repos/{repo}/datei", s.apiDatei)
+	mux.HandleFunc("GET /api/repos/{repo}/historie", s.apiHistorie)
+	mux.HandleFunc("GET /api/repos/{repo}/blame", s.apiBlame)
+	mux.HandleFunc("GET /api/repos/{repo}/anbindung/{art}", s.apiAnbindung)
+	mux.HandleFunc("POST /api/repos/{repo}/anbindung/{art}", s.apiAnbindung)
+	mux.HandleFunc("DELETE /api/anbindung/{id}", s.apiAnbindungLoeschen)
+	mux.HandleFunc("POST /api/import", s.apiImport)
+	mux.HandleFunc("GET /api/repos/{repo}/mrs", s.apiMRs)
+	mux.HandleFunc("POST /api/repos/{repo}/mrs", s.apiMRNeu)
+	mux.HandleFunc("GET /api/repos/{repo}/mrs/{nr}", s.apiMR)
+	mux.HandleFunc("POST /api/repos/{repo}/mrs/{nr}/{aktion}", s.apiMRAktion)
+	mux.HandleFunc("GET /api/repos/{repo}/einstellungen", s.apiEinstellungen)
+	mux.HandleFunc("PUT /api/repos/{repo}/einstellungen", s.apiEinstellungen)
 	mux.HandleFunc("GET /api/repos/{repo}/zeitplaene", s.apiZeitplaene)
 	mux.HandleFunc("POST /api/repos/{repo}/zeitplaene", s.apiZeitplanNeu)
 	mux.HandleFunc("DELETE /api/zeitplaene/{id}", s.apiZeitplanLoeschen)
@@ -434,6 +466,12 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	dir := s.repoDir(name)
 	isPush := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-receive-pack")
+	if isPush {
+		if frei := plattenFrei(s.dataDir); frei > 0 && frei < 512<<20 {
+			http.Error(w, "Saga: Platte fast voll – Push abgelehnt, bis wieder Platz ist", http.StatusInsufficientStorage)
+			return
+		}
+	}
 	// Große Pushes kommen in Häppchen (chunked) ohne Längenangabe. Das CGI-Paket
 	// lehnt das ab, deshalb erst in eine Datei schreiben und dann mit Länge weiterreichen.
 	if len(r.TransferEncoding) > 0 {
@@ -1028,6 +1066,7 @@ func (s *Server) publish(typ, repo, text string) {
 		default:
 		}
 	}
+	s.melden(ev)
 }
 
 func sseStart(w http.ResponseWriter) (http.Flusher, bool) {
@@ -1183,16 +1222,20 @@ func (s *Server) apiState(w http.ResponseWriter, r *http.Request) {
 // ---------- Speichern ----------
 
 type savedState struct {
-	Landings  map[string]*Landing  `json:"landings"`
-	LandOrder []string             `json:"land_order"`
-	Seq       int                  `json:"seq"`
-	NextID    int                  `json:"next_id"`
-	Order     []string             `json:"order"`
-	JobOrder  []string             `json:"job_order"`
-	Pipelines map[string]*Pipeline `json:"pipelines"`
-	Jobs      map[string]*Job      `json:"jobs"`
-	Deploys   []*Deployment        `json:"deployments,omitempty"`
-	Plaene    []*Zeitplan          `json:"zeitplaene,omitempty"`
+	Landings  map[string]*Landing         `json:"landings"`
+	LandOrder []string                    `json:"land_order"`
+	Seq       int                         `json:"seq"`
+	NextID    int                         `json:"next_id"`
+	Order     []string                    `json:"order"`
+	JobOrder  []string                    `json:"job_order"`
+	Pipelines map[string]*Pipeline        `json:"pipelines"`
+	Jobs      map[string]*Job             `json:"jobs"`
+	Deploys   []*Deployment               `json:"deployments,omitempty"`
+	Plaene    []*Zeitplan                 `json:"zeitplaene,omitempty"`
+	MRs       []*MergeRequest             `json:"mrs,omitempty"`
+	Webhooks  []*Webhook                  `json:"webhooks,omitempty"`
+	Spiegel   []*Spiegel                  `json:"spiegel,omitempty"`
+	Regeln    map[string]*RepoEinstellung `json:"einstellungen,omitempty"`
 }
 
 // markDirty wird immer unter s.mu aufgerufen.
@@ -1230,7 +1273,7 @@ func (s *Server) saver() {
 
 func (s *Server) save() {
 	s.mu.Lock()
-	b, _ := json.Marshal(savedState{s.landings, s.landOrder, s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs, s.deployments, s.zeitplaene})
+	b, _ := json.Marshal(savedState{s.landings, s.landOrder, s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs, s.deployments, s.zeitplaene, s.mrs, s.webhooks, s.spiegel, s.einstellungen})
 	s.mu.Unlock()
 	tmp := filepath.Join(s.dataDir, "state.json.tmp")
 	err := writeSynced(tmp, b)
@@ -1281,6 +1324,11 @@ func (s *Server) load() {
 	}
 	s.deployments = st.Deploys
 	s.zeitplaene = st.Plaene
+	s.mrs = st.MRs
+	s.webhooks, s.spiegel = st.Webhooks, st.Spiegel
+	if st.Regeln != nil {
+		s.einstellungen = st.Regeln
+	}
 	// Läufe, die beim Beenden liefen, kommen zurück in die Warteschlange.
 	for _, j := range s.jobs {
 		if j.Status == "running" {
@@ -1359,6 +1407,9 @@ const behalteLaeufe = 300
 func (s *Server) aufraeumen(behalte int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if n := s.artefakteVerfallen(time.Now()); n > 0 {
+		s.publish("betrieb", "", fmt.Sprintf("%d abgelaufene Artefakte gelöscht", n))
+	}
 	geschuetzt := map[string]bool{}
 	for _, l := range s.landings {
 		if l.offen() {
