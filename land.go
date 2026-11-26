@@ -236,6 +236,7 @@ func (s *Server) apiLand(w http.ResponseWriter, r *http.Request) {
 	b, _ := json.Marshal(l)
 	s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code) // 202 neu angemeldet, 200 schon in der Warteschlange
 	w.Write(b)
 }
 
@@ -268,7 +269,7 @@ func (s *Server) landungAnlegen(repo, branch, sha, wer string, admin bool) (*Lan
 	s.publish("land", repo, fmt.Sprintf("%s will %s@%s nach %s landen (%s)", l.By, l.Branch, head[:8], landTarget, l.ID))
 	s.kickLanding(repo)
 	s.markDirty()
-	return l, 200, ""
+	return l, http.StatusAccepted, ""
 }
 
 func (s *Server) apiLandWait(w http.ResponseWriter, r *http.Request) {
