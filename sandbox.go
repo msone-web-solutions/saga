@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,6 +36,7 @@ type pool struct {
 	seq      int
 	ready    map[string][]string
 	starting map[string]int
+	extra    []string // zusätzliche docker-run-Argumente (Docker-Socket beim Build-Runner)
 }
 
 func newPool(prefix string, size int) *pool {
@@ -173,7 +175,7 @@ func (p *pool) cacheVolume(repo string, vertraut bool) string {
 func vertrauterLauf(j *Job) bool { return strings.HasPrefix(j.Ref, "land/") || j.Ref == landTarget }
 
 // startSandbox startet einen Job-Container; cache "" = Wegwerf-Volume.
-func startSandbox(ctx context.Context, name, cache, image string, netz bool) error {
+func startSandbox(ctx context.Context, name, cache, image string, netz bool, extra ...string) error {
 	netzName := jobNetz
 	if netz {
 		// Jeder Job mit Netz bekommt ein eigenes internes Netz, in dem nur er und der
@@ -192,6 +194,7 @@ func startSandbox(ctx context.Context, name, cache, image string, netz bool) err
 		vol = cache + ":/cache"
 	}
 	args := append([]string{"run", "-d", "--rm", "--name", name, "-v", vol, "--network", netzName}, grenzen...)
+	args = append(args, extra...)
 	out, err := docker(ctx, append(args, image, "sleep", sandboxSleep)...)
 	if err != nil {
 		if netz {
@@ -447,6 +450,9 @@ func (r *runner) prepare(ctx context.Context, j *Job, dir string, out io.Writer)
 // errStoerung markiert Fehler der Umgebung (Docker), nicht des Codes.
 type errStoerung struct{ error }
 
+// errKonfig: die Pipeline verlangt etwas, das dieser Runner nicht darf – rot, kein Neuversuch.
+type errKonfig struct{ error }
+
 // runInSandbox führt das Skript in einem Container aus – in einem warmen aus
 // dem Vorrat, sonst in einem frisch gestarteten.
 func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, env []string, out io.Writer) int {
@@ -488,7 +494,13 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		t0 := time.Now()
 		name = fmt.Sprintf("%sjob-%s-%d", r.pool.prefix, j.ID, j.Attempt)
 		removeSandbox(name)
-		if err := startSandbox(ctx, name, cache, image, j.Netz); err != nil {
+		var extra []string
+		if j.Vertraut || r.branches {
+			extra = r.pool.extra
+		} else if len(r.pool.extra) > 0 {
+			fmt.Fprintln(out, "▸ kein Docker-Zugang: nur Läufe auf main und Tags bekommen ihn")
+		}
+		if err := startSandbox(ctx, name, cache, image, j.Netz, extra...); err != nil {
 			fmt.Fprintln(out, "Sandbox starten fehlgeschlagen:", err)
 			return exitStoerung
 		}
@@ -502,6 +514,18 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		fmt.Fprintln(out, "Quelle kopieren fehlgeschlagen (Container nicht bereit):", err)
 		return exitStoerung
 	}
+	if len(j.Dienste) > 0 {
+		aufraeumen, err := r.diensteStarten(ctx, j, name, dir, env, out)
+		defer aufraeumen()
+		if err != nil {
+			fmt.Fprintln(out, "■ Begleit-Container:", err)
+			var k errKonfig
+			if errors.As(err, &k) {
+				return 1 // falsch konfiguriert: rot, nicht neu versuchen
+			}
+			return exitStoerung
+		}
+	}
 	for _, id := range j.Holen {
 		if err := r.artefaktAuspacken(ctx, j, id, name); err != nil {
 			fmt.Fprintf(out, "Artefakte von %s holen fehlgeschlagen: %v\n", id, err)
@@ -511,16 +535,15 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 	}
 	args := []string{"exec", "-w", "/work"}
 	if j.Netz {
-		env = append(env, proxyEnv...)
+		env = append(env, mitDiensten(proxyEnv, j.Dienste)...)
 	}
-	// Werte gehen über die Umgebung des docker-Aufrufs, nicht über die Befehlszeile:
-	// so stehen Secrets nie in der Prozessliste des Rechners.
-	cmdEnv := os.Environ()
-	for _, e := range env {
-		k, _, _ := strings.Cut(e, "=")
-		args = append(args, "-e", k)
-		cmdEnv = append(cmdEnv, e)
+	envArgs, cmdEnv, envAufraeumen, err := dockerUmgebung(env, dir, "exec")
+	if err != nil {
+		fmt.Fprintln(out, "Umgebung:", err)
+		return exitStoerung
 	}
+	defer envAufraeumen()
+	args = append(args, envArgs...)
 	args = append(args, name, "sh", "-c", script)
 	c := exec.CommandContext(ctx, "docker", args...)
 	c.Env = cmdEnv
@@ -664,4 +687,171 @@ func (z *zaehlLeser) Read(p []byte) (int, error) {
 	n, err := z.r.Read(p)
 	z.n += int64(n)
 	return n, err
+}
+
+// diensteStarten startet die Begleit-Container eines Jobs in einem eigenen internen
+// Netz und hängt den Job-Container dazu. Erreichbar sind sie unter ihren Aliasen
+// (mysql, redis, docker …). Rückgabe: Aufräumen (immer aufrufen).
+func (r *runner) diensteStarten(ctx context.Context, j *Job, jobContainer, dir string, env []string, out io.Writer) (func(), error) {
+	netz := jobContainer + "-dienste"
+	var namen []string
+	aufraeumen := func() {
+		c := context.Background()
+		docker(c, "network", "disconnect", "-f", netz, jobContainer)
+		for _, n := range namen {
+			docker(c, "rm", "-f", n)
+		}
+		docker(c, "network", "rm", netz)
+	}
+	if err := legeJobNetzAn(ctx, netz); err != nil {
+		return aufraeumen, err
+	}
+	// Variablen des Jobs (ohne Secrets) gehen wie in GitLab auch an die Dienste.
+	var dienstEnv []string
+	for _, e := range env {
+		k, _, _ := strings.Cut(e, "=")
+		if _, ausJob := j.Env[k]; ausJob || strings.HasPrefix(k, "CI") || strings.HasPrefix(k, "SAGA") {
+			dienstEnv = append(dienstEnv, e)
+		}
+	}
+	for i, dn := range j.Dienste {
+		name := fmt.Sprintf("%s-svc-%d", jobContainer, i)
+		namen = append(namen, name)
+		args := []string{"run", "-d", "--rm", "--name", name, "--network", netz}
+		for _, a := range dn.Alias {
+			args = append(args, "--network-alias", a)
+		}
+		dind := strings.HasPrefix(dn.Image, "docker:") && strings.Contains(dn.Image, "dind")
+		if dind {
+			if !r.privileg || !(j.Vertraut || r.branches) {
+				return aufraeumen, errKonfig{fmt.Errorf("%s braucht einen Runner mit -privilegiert und einen Lauf auf main oder einem Tag", dn.Image)}
+			}
+			args = append(args, "--privileged")
+		} else {
+			args = append(args, grenzen...)
+		}
+		alle := slices.Clone(dienstEnv)
+		for k, v := range dn.Variablen {
+			if geheimName.MatchString(k) {
+				alle = append(alle, k+"="+v)
+			}
+		}
+		envArgs, cmdEnv, envAufraeumen, err := dockerUmgebung(alle, dir, fmt.Sprintf("dienst-%d", i))
+		if err != nil {
+			return aufraeumen, err
+		}
+		defer envAufraeumen()
+		args = append(args, envArgs...)
+		if len(dn.Entrypoint) > 0 {
+			args = append(args, "--entrypoint", dn.Entrypoint[0])
+		}
+		args = append(args, dn.Image)
+		if len(dn.Entrypoint) > 1 {
+			args = append(args, dn.Entrypoint[1:]...)
+		}
+		args = append(args, dn.Command...)
+		c := exec.CommandContext(ctx, "docker", args...)
+		c.Env = cmdEnv
+		if b, err := c.CombinedOutput(); err != nil {
+			return aufraeumen, fmt.Errorf("%s starten: %v %s", dn.Image, err, strings.TrimSpace(string(b)))
+		}
+		if dind {
+			// dind lädt Basis-Images und schiebt Images: es braucht das Internet.
+			if b, err := docker(ctx, "network", "connect", "bridge", name); err != nil {
+				return aufraeumen, fmt.Errorf("%s ins Internet: %v %s", dn.Image, err, strings.TrimSpace(string(b)))
+			}
+		}
+		fmt.Fprintf(out, "▸ Begleit-Container %s gestartet (erreichbar als %s)\n", dn.Image, strings.Join(dn.Alias, ", "))
+	}
+	if b, err := docker(ctx, "network", "connect", netz, jobContainer); err != nil {
+		return aufraeumen, fmt.Errorf("Job ins Netz der Dienste: %v %s", err, strings.TrimSpace(string(b)))
+	}
+	// Warten, bis die Dienste laufen (und gesund sind, falls das Image eine Prüfung hat).
+	for _, n := range namen {
+		bereit := false
+		for ende := time.Now().Add(60 * time.Second); time.Now().Before(ende) && ctx.Err() == nil; time.Sleep(500 * time.Millisecond) {
+			b, err := docker(ctx, "inspect", "-f", "{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", n)
+			f := strings.Fields(string(b))
+			if err == nil && len(f) >= 1 && f[0] == "true" && (len(f) == 1 || f[1] == "healthy") {
+				bereit = true
+				break
+			}
+			if err != nil || (len(f) >= 1 && f[0] == "false") {
+				logs, _ := docker(ctx, "logs", "--tail", "20", n)
+				return aufraeumen, fmt.Errorf("%s läuft nicht: %s", n, strings.TrimSpace(string(logs)))
+			}
+		}
+		if !bereit {
+			fmt.Fprintf(out, "▸ %s meldet nach 60 s noch nicht „gesund“ – der Job startet trotzdem\n", n)
+		}
+	}
+	return aufraeumen, nil
+}
+
+// dockerUmgebung reicht Variablen an einen Container weiter, ohne dass der docker-Aufruf
+// des Runners selbst sie liest:
+//   - Werte gehen über die Umgebung des Aufrufs (-e NAME), nie über die Befehlszeile –
+//     so stehen Secrets nicht in der Prozessliste;
+//   - Variablen, die der docker-Client selbst auswertet (DOCKER_HOST, DOCKER_CONFIG …),
+//     gehen über eine Env-Datei (0600) – sonst lenkte ein Job den Runner um.
+func dockerUmgebung(env []string, dir, name string) (args, cmdEnv []string, aufraeumen func(), err error) {
+	aufraeumen = func() {}
+	var datei []string
+	for _, e := range env {
+		k, v, _ := strings.Cut(e, "=")
+		if clientVariable(k) {
+			if strings.ContainsAny(v, "\n\r") {
+				return nil, nil, aufraeumen, fmt.Errorf("%s darf keinen Zeilenumbruch enthalten", k)
+			}
+			datei = append(datei, k+"="+v)
+			continue
+		}
+		args = append(args, "-e", k)
+		cmdEnv = append(cmdEnv, e)
+	}
+	cmdEnv = append(clientUmgebung(), cmdEnv...)
+	if len(datei) > 0 {
+		pfad := filepath.Join(dir, ".saga-env-"+name)
+		if err := os.WriteFile(pfad, []byte(strings.Join(datei, "\n")+"\n"), 0o600); err != nil {
+			return nil, nil, aufraeumen, err
+		}
+		aufraeumen = func() { os.Remove(pfad) }
+		args = append(args, "--env-file", pfad)
+	}
+	return args, cmdEnv, aufraeumen, nil
+}
+
+// clientUmgebung: die Umgebung des Runners für den docker-Aufruf.
+func clientUmgebung() []string { return os.Environ() }
+
+// clientVariable: Variablen, die der docker-Client oder der Prozessstart selbst auswertet.
+func clientVariable(k string) bool {
+	switch k {
+	case "HOME", "PATH", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR":
+		return true
+	}
+	for _, p := range []string{"DOCKER_", "BUILDKIT_", "COMPOSE_", "LD_", "DYLD_"} {
+		if strings.HasPrefix(k, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// mitDiensten: Begleit-Container erreicht der Job direkt, nicht über den Ausgangs-Proxy.
+func mitDiensten(proxy []string, dienste []Dienst) []string {
+	if len(dienste) == 0 {
+		return proxy
+	}
+	var namen []string
+	for _, d := range dienste {
+		namen = append(namen, d.Alias...)
+	}
+	out := slices.Clone(proxy)
+	for i, e := range out {
+		if k, v, _ := strings.Cut(e, "="); k == "NO_PROXY" || k == "no_proxy" {
+			out[i] = k + "=" + v + "," + strings.Join(namen, ",")
+		}
+	}
+	return out
 }

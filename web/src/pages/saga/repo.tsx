@@ -1,12 +1,13 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { Empty, JobListe, LiveDot, Panel, SagaDown, StatusBadge } from '@/components/saga/parts';
 import { Umgebungen } from '@/components/saga/umgebungen';
+import { LaufUndZeitplaene } from '@/components/saga/zeitplaene';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useSagaLive } from '@/hooks/use-saga-live';
 import { commitUrl, repoUrl, short, when } from '@/lib/saga';
-import type { Commit, Repo, SagaPage, Umgebung } from '@/types/saga';
+import type { Commit, Repo, SagaPage, Umgebung, Zeitplan } from '@/types/saga';
 
-export default function RepoPage({ stream, down, repo, commits, umgebungen, ...rest }: SagaPage<{ repo: Repo; ref: string; commits: Commit[]; umgebungen: Umgebung[] }>) {
+export default function RepoPage({ stream, down, repo, commits, umgebungen, zeitplaene, ...rest }: SagaPage<{ repo: Repo; ref: string; commits: Commit[]; umgebungen: Umgebung[]; zeitplaene: Zeitplan[] }>) {
     // "ref" ist in React ein reserviertes Prop, deshalb aus dem Rest lesen.
     const branch = (rest as { ref?: string }).ref ?? '';
     const live = useSagaLive(stream, down ? [] : ['repo', 'commits', 'umgebungen']);
@@ -44,6 +45,8 @@ export default function RepoPage({ stream, down, repo, commits, umgebungen, ...r
                 </div>
 
                 {umgebungen && umgebungen.length > 0 && <Umgebungen repo={repo.name} umgebungen={umgebungen} />}
+
+                <LaufUndZeitplaene repo={repo.name} branch={branch} zeitplaene={zeitplaene ?? []} />
 
                 <Panel title={`Commits auf ${branch}`} aside={<span className="text-xs text-muted-foreground">{commits.length === 100 ? 'die letzten 100' : commits.length}</span>}>
                     {commits.length === 0 ? (

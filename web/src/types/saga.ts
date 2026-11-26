@@ -46,6 +46,8 @@ export type Deployment = {
     status: 'success' | 'failed';
 };
 
+export type Zeitplan = { id: string; repo: string; ref: string; cron: string; text?: string; aktiv: boolean; letzter?: string; naechster?: string; variablen?: Record<string, string> };
+
 export type Umgebung = { name: string; aktuell: Deployment | null; historie: Deployment[] };
 
 export type Run = {

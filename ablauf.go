@@ -21,7 +21,7 @@ import (
 func (s *Server) laufAnlegen(p *Pipeline, pl laufPlan, uebernehmen *Pipeline) {
 	now := time.Now()
 	ctx := laufKontext{Repo: p.Repo, Ref: p.Ref, SHA: p.SHA, Quelle: p.Quelle, Author: pl.author, Message: pl.msg}
-	geplant, hinweise := pl.konf.auswahl(ctx)
+	geplant, hinweise := pl.konf.auswahl(ctx, pl.extra)
 	p.Hinweise = append(slices.Clone(pl.konf.Hinweise), hinweise...)
 	p.Stages = pl.konf.Stages
 	pl.konf.sortiereNachStufe(geplant)
@@ -39,7 +39,7 @@ func (s *Server) laufAnlegen(p *Pipeline, pl laufPlan, uebernehmen *Pipeline) {
 			Stage: g.Stage, StufenNr: pl.konf.stufenIndex(g.Stage), Needs: g.Needs, NeedsGesetzt: g.NeedsGesetzt,
 			When: g.When, AllowFailure: g.AllowFailure, Env: g.Env, Tags: g.Tags, Umgebung: g.Umgebung,
 			Isolation: g.Isolation, Artefakte: g.Artefakte, ArtefakteWann: g.ArtefakteWann,
-			Abhaengig: g.Abhaengig, AbhGesetzt: g.AbhGesetzt, DefHash: g.defHash()}
+			Abhaengig: g.Abhaengig, AbhGesetzt: g.AbhGesetzt, DefHash: g.defHash(), Dienste: g.Dienste}
 		if j.Timeout <= 0 || j.Timeout > maxTimeout {
 			j.Timeout = maxTimeout
 		}
@@ -53,6 +53,12 @@ func (s *Server) laufAnlegen(p *Pipeline, pl laufPlan, uebernehmen *Pipeline) {
 			j.ArtefaktVon, j.ArtefaktBytes = a.artefaktID(), a.ArtefaktBytes
 			s.appendLog(j.ID, []byte(fmt.Sprintf("▸ Übernommen aus Lauf %s (Job %s): derselbe Stand war vor der Landung grün.\n", a.PipelineID, a.ID)))
 			continue
+		}
+		for _, dn := range g.Dienste {
+			if !imageErlaubt(dn.Image) {
+				j.Status, j.ExitCode, j.Finished = "failed", 126, &now
+				s.appendLog(j.ID, []byte("■ Abgelehnt: service "+dn.Image+" ist kein erlaubtes Image (Docker Hub, ohne eigene Registry).\n"))
+			}
 		}
 		if !imageErlaubt(g.Image) {
 			j.Status, j.ExitCode, j.Finished = "failed", 126, &now
@@ -196,6 +202,7 @@ func (s *Server) einreihen(j *Job, alle []*Job) {
 	}
 	j.Status = "queued"
 	j.Queued = time.Now()
+	j.Vertraut = s.vertraut(j)
 	if !slices.Contains(s.jobOrder, j.ID) {
 		s.jobOrder = append(s.jobOrder, j.ID)
 	}

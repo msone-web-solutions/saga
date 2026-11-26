@@ -71,6 +71,8 @@ type Job struct {
 	GestartetVon  string            `json:"gestartet_von,omitempty"`
 	Ersetzt       string            `json:"ersetzt,omitempty"`       // dieser Job wiederholt …
 	ErsetztDurch  string            `json:"ersetzt_durch,omitempty"` // … und wurde wiederholt von
+	Dienste       []Dienst          `json:"dienste,omitempty"`       // Begleit-Container (services)
+	Vertraut      bool              `json:"vertraut,omitempty"`      // Lauf auf main/Tag: Docker-Zugang erlaubt
 
 	slot     bool      // belegt gerade einen Platz beim Runner
 	nichtVor time.Time // nach einer Störung: frühestens dann wieder vergeben
@@ -115,8 +117,10 @@ type RunnerInfo struct {
 	Connected  time.Time `json:"connected"`
 	LastSeen   time.Time `json:"last_seen"`
 	Tags       []string  `json:"tags,omitempty"`
-	Executor   string    `json:"executor"`  // container oder firecracker
-	OhneTags   bool      `json:"ohne_tags"` // nimmt auch Jobs ohne tags
+	Executor   string    `json:"executor"`         // container oder firecracker
+	OhneTags   bool      `json:"ohne_tags"`        // nimmt auch Jobs ohne tags
+	Docker     string    `json:"docker,omitempty"` // Docker-Zugang der Jobs: socket, privilegiert oder beides (Komma)
+	Branches   bool      `json:"branches"`         // Docker-Runner nimmt auch Branch-Läufe
 	ch         chan runnerMsg
 	herzschlag bool // der Runner beantwortet Pings – Schweigen heißt: eingefroren
 }
@@ -164,6 +168,7 @@ type Server struct {
 	konten      *anmeldeDienst // Menschen in der Weboberfläche
 	geheimnisse *geheimStore   // verschlüsselte Secrets je Repo
 	deployments []*Deployment
+	zeitplaene  []*Zeitplan
 	mindestIso  string   // "vm": jeder Job nur auf Firecracker-Runnern
 	hosts       []string // zusätzliche erlaubte Host-Namen (außer 127.0.0.1, localhost, ::1)
 	landings    map[string]*Landing
@@ -217,6 +222,7 @@ func runServer(args []string) {
 		os.Exit(0)
 	}()
 	go s.waechter()
+	go s.zeitplanTakt()
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
@@ -307,6 +313,10 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/jobs/{id}/wiederholen", s.apiJobWiederholen)
 	mux.HandleFunc("GET /api/jobs/{id}/artefakt", s.apiArtefakt)
 	mux.HandleFunc("GET /api/repos/{repo}/umgebungen", s.apiUmgebungen)
+	mux.HandleFunc("POST /api/repos/{repo}/laeufe", s.apiLaufStarten)
+	mux.HandleFunc("GET /api/repos/{repo}/zeitplaene", s.apiZeitplaene)
+	mux.HandleFunc("POST /api/repos/{repo}/zeitplaene", s.apiZeitplanNeu)
+	mux.HandleFunc("DELETE /api/zeitplaene/{id}", s.apiZeitplanLoeschen)
 	mux.HandleFunc("POST /runner/jobs/{id}/artefakt", s.runnerArtefaktHoch)
 	mux.HandleFunc("GET /runner/artefakte/{id}", s.runnerArtefaktHolen)
 	s.konten.routen(mux)
@@ -515,6 +525,8 @@ type laufPlan struct {
 	author, msg, note string
 	datei             string // .saga.yml oder .gitlab-ci.yml
 	konf              *konfig
+	quelle            string            // leer: push bzw. merge_train
+	extra             map[string]string // Variablen des Laufs (Zeitplan, Start per Hand)
 }
 
 // pipelineDateien: gelesen wird die erste, die es gibt.
@@ -541,7 +553,7 @@ func (s *Server) planeLauf(repo, sha, cfgVon string) laufPlan {
 			pl.note = d.name + " größer als 64 KB"
 			break
 		}
-		k, err := leseKonfig(raw, d.format)
+		k, err := leseKonfigMit(raw, d.format, func(pfad string) ([]byte, error) { return gitShow(dir, cfgVon, pfad) })
 		if err != nil {
 			pl.note = d.name + ": " + err.Error()
 			break
@@ -564,6 +576,9 @@ func (s *Server) startRun(repo, branch, sha string, pl laufPlan) *Pipeline {
 	quelle := "push"
 	if strings.HasPrefix(branch, "land/") {
 		quelle = "merge_train"
+	}
+	if pl.quelle != "" {
+		quelle = pl.quelle
 	}
 	p := &Pipeline{ID: s.newID("p"), Repo: repo, Ref: branch, SHA: sha, Message: pl.msg, Author: pl.author,
 		Status: "running", Note: pl.note, Created: now, JobIDs: []string{}, Quelle: quelle}
@@ -771,6 +786,8 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 	if ri.Executor == "" {
 		ri.Executor = "container"
 	}
+	ri.Docker = r.URL.Query().Get("docker")
+	ri.Branches = r.URL.Query().Get("branches") == "1"
 	for _, t := range strings.Split(r.URL.Query().Get("tags"), ",") {
 		if t = strings.TrimSpace(t); t != "" {
 			ri.Tags = append(ri.Tags, t)
@@ -782,7 +799,11 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 		s.requeueRunner(name)
 	}
 	s.runners[name] = ri
-	s.publish("runner", "", fmt.Sprintf("Runner %s verbunden (%d Plätze, %s%s)", name, slots, ri.Executor, tagText(ri.Tags)))
+	dz := ""
+	if ri.Docker != "" {
+		dz = ", Docker-Zugang " + ri.Docker
+	}
+	s.publish("runner", "", fmt.Sprintf("Runner %s verbunden (%d Plätze, %s%s%s)", name, slots, ri.Executor, tagText(ri.Tags), dz))
 	s.dispatch()
 	s.mu.Unlock()
 
@@ -1171,6 +1192,7 @@ type savedState struct {
 	Pipelines map[string]*Pipeline `json:"pipelines"`
 	Jobs      map[string]*Job      `json:"jobs"`
 	Deploys   []*Deployment        `json:"deployments,omitempty"`
+	Plaene    []*Zeitplan          `json:"zeitplaene,omitempty"`
 }
 
 // markDirty wird immer unter s.mu aufgerufen.
@@ -1208,7 +1230,7 @@ func (s *Server) saver() {
 
 func (s *Server) save() {
 	s.mu.Lock()
-	b, _ := json.Marshal(savedState{s.landings, s.landOrder, s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs, s.deployments})
+	b, _ := json.Marshal(savedState{s.landings, s.landOrder, s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs, s.deployments, s.zeitplaene})
 	s.mu.Unlock()
 	tmp := filepath.Join(s.dataDir, "state.json.tmp")
 	err := writeSynced(tmp, b)
@@ -1258,6 +1280,7 @@ func (s *Server) load() {
 		s.landings, s.landOrder = st.Landings, st.LandOrder
 	}
 	s.deployments = st.Deploys
+	s.zeitplaene = st.Plaene
 	// Läufe, die beim Beenden liefen, kommen zurück in die Warteschlange.
 	for _, j := range s.jobs {
 		if j.Status == "running" {

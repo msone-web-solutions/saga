@@ -103,8 +103,9 @@ Saga liest eine `.saga.yml` oder – wenn es die nicht gibt – eine `.gitlab-ci
 `stages`, `default`, `extends` (auch Vorlagen `.name`), `image`, `before_script`/`script`/`after_script`,
 `variables`, `needs` (auch `needs: []`), `dependencies`, `rules` mit `if`/`when`/`allow_failure`/`variables`,
 `only`/`except` (refs), `when` (`on_success`, `on_failure`, `always`, `manual`, `never`), `allow_failure`,
-`artifacts.paths`/`when`, `tags`, `environment`, `timeout`. Was Saga nicht kennt (`include`, `services`, `cache`,
-`rules:changes`, `trigger` …), steht als Hinweis am Lauf – nichts wird still ignoriert. Saga-eigene Felder:
+`artifacts.paths`/`when`, `tags`, `environment`, `timeout`, `services` (Begleit-Container), `include: local`
+(auch verschachtelt). Was Saga nicht kennt (`include: remote/project/template`, `cache`, `rules:changes`, `trigger` …),
+steht als Hinweis am Lauf – nichts wird still ignoriert. Saga-eigene Felder:
 `netz` (GitLab-Jobs haben Netz über den Ausgangs-Proxy, `.saga.yml`-Jobs nicht), `setup`, `isolation: vm`.
 
 Ablauf: Jobs ohne `needs` warten auf alle Jobs früherer Stufen; ist dort einer rot (ohne `allow_failure`),
@@ -136,6 +137,44 @@ anderen Pfad). Geschützte Secrets (Standard) bekommen nur Läufe auf main und T
 Kandidaten im Merge-Train, denn dort läuft noch nicht gelandeter Code. Mit `-umgebung` nur Jobs dieser
 `environment`. Der Runner bekommt die Werte nur für den einen Versuch, gibt sie über die Umgebung (nicht die
 Befehlszeile) an den Container und maskiert sie im Log als `[maskiert]`.
+
+Begleit-Container (`services`): Jeder Job bekommt ein eigenes internes Netz mit seinen Diensten, erreichbar unter
+ihrem Alias (`mysql:8.4` → `mysql`, `bitnami/redis` → `bitnami__redis` und `bitnami-redis`, oder `alias:`). Die
+Dienste bekommen die Variablen des Jobs (ohne Secrets) und kein Internet. Saga wartet, bis sie laufen (und „healthy“
+sind, wenn das Image eine Prüfung hat).
+
+Lauf per Hand (GitLab: Run pipeline) und Zeitpläne (GitLab: Pipeline schedules) starten einen Lauf für die Spitze eines
+Branches, mit eigenen Variablen; `CI_PIPELINE_SOURCE` ist dann `web` bzw. `schedule`:
+
+    ./saga lauf -repo app -ref main -var MODUS=voll
+    ./saga zeitplan neu -repo app -ref main -cron "0 3 * * 1-5" -text Nachtlauf -var MODUS=nacht
+    ./saga zeitplan liste -repo app
+    ./saga zeitplan loeschen -id z12
+
+Im Leitstand steht beides auf der Repo-Seite (Knopf „Lauf starten“, Liste der Zeitpläne).
+
+Docker-Images bauen und pushen – ein eigener Build-Runner mit Docker-Zugang, wie ein GitLab-Docker-Runner:
+
+    ./saga runner -name bau-1 -tags docker -docker-socket      # Jobs bekommen den Docker-Socket des Rechners
+    ./saga runner -name bau-2 -tags docker -privilegiert       # docker:dind als privilegierter Begleit-Container
+
+Docker-Zugang heißt: der Job beherrscht den Runner-Rechner. Deshalb nehmen solche Runner nur Jobs mit passenden
+`tags` (Standard `-ohne-tags=false`) und nur aus Läufen auf main und Tags – nie Branch-Läufe oder Kandidaten im
+Merge-Train (`-auch-branches` erlaubt das ausdrücklich). Jobs dafür per `rules` an main binden, sonst warten
+Branch-Läufe auf einen Runner, den es für sie nicht gibt. Beispiel mit Socket:
+
+    image-bauen:
+      image: docker:27-cli
+      tags: [docker]
+      script:
+        - docker build -t firma/app:$CI_COMMIT_SHORT_SHA .
+        - echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USER" --password-stdin
+        - docker push firma/app:$CI_COMMIT_SHORT_SHA
+      rules: [{ if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH }]
+
+Mit dind statt Socket: `services: [docker:27-dind]` und `variables: { DOCKER_HOST: tcp://docker:2375,
+DOCKER_TLS_CERTDIR: "" }`. Variablen, die der docker-Client selbst liest (`DOCKER_*`, `HOME`, `PATH` …), gibt der
+Runner per Env-Datei nur in den Container – sie lenken nie den docker-Aufruf des Runners um.
 
 Runner mit Tags und Ausführung:
 

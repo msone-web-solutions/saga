@@ -85,11 +85,11 @@ func TestGitlabKonfigLesen(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	branch, _ := k.auswahl(laufKontext{Repo: "app", Ref: "agent/x", SHA: strings.Repeat("a", 40), Quelle: "push"})
+	branch, _ := k.auswahl(laufKontext{Repo: "app", Ref: "agent/x", SHA: strings.Repeat("a", 40), Quelle: "push"}, nil)
 	if got := namen(branch); !slices.Equal(got, []string{"build/on_success", "lint/on_success", "test:unit/on_success"}) {
 		t.Fatalf("Branch-Lauf: %v", got)
 	}
-	main, _ := k.auswahl(laufKontext{Repo: "app", Ref: "main", SHA: strings.Repeat("a", 40), Quelle: "push"})
+	main, _ := k.auswahl(laufKontext{Repo: "app", Ref: "main", SHA: strings.Repeat("a", 40), Quelle: "push"}, nil)
 	if got := namen(main); !slices.Equal(got, []string{"build/on_success", "deploy-prod/manual", "deploy-staging/on_success", "lint/on_success", "test:unit/on_success"}) {
 		t.Fatalf("main-Lauf: %v", got)
 	}
@@ -101,11 +101,11 @@ func TestGitlabKonfigLesen(t *testing.T) {
 			t.Fatalf("Variablen fehlen: %v", g.Env)
 		}
 	}
-	kandidat, _ := k.auswahl(laufKontext{Repo: "app", Ref: "land/agent/x", SHA: strings.Repeat("a", 40), Quelle: "merge_train"})
+	kandidat, _ := k.auswahl(laufKontext{Repo: "app", Ref: "land/agent/x", SHA: strings.Repeat("a", 40), Quelle: "merge_train"}, nil)
 	if len(kandidat) != 3 {
 		t.Fatalf("Kandidat im Merge-Train darf keine Deploy-Jobs haben: %v", namen(kandidat))
 	}
-	tag, _ := k.auswahl(laufKontext{Repo: "app", Ref: "tags/v1.0", SHA: strings.Repeat("a", 40), Quelle: "push"})
+	tag, _ := k.auswahl(laufKontext{Repo: "app", Ref: "tags/v1.0", SHA: strings.Repeat("a", 40), Quelle: "push"}, nil)
 	if !slices.Contains(namen(tag), "nur-tags/on_success") {
 		t.Fatalf("only: [tags] greift nicht: %v", namen(tag))
 	}
@@ -495,5 +495,28 @@ staging:
 	}
 	if !slices.Contains(r.msg("staging").Job.Holen, jobs["test"].artefaktID()) {
 		t.Fatalf("Deploy bekommt die Artefakte des übernommenen Jobs nicht: %v", r.msg("staging").Job.Holen)
+	}
+}
+
+// Job-Variablen wie DOCKER_HOST dürfen nie den docker-Aufruf des Runners selbst umlenken.
+func TestDockerVariablenNichtFuerDenRunner(t *testing.T) {
+	dir := t.TempDir()
+	args, cmdEnv, weg, err := dockerUmgebung([]string{"DOCKER_HOST=tcp://boese:2375", "HOME=/tmp/x", "A=1", "GEHEIM=wert-123"}, dir, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer weg()
+	for _, e := range cmdEnv[len(os.Environ()):] {
+		if strings.HasPrefix(e, "DOCKER_HOST=") || strings.HasPrefix(e, "HOME=") {
+			t.Fatalf("%s in der Umgebung des docker-Aufrufs", e)
+		}
+	}
+	if strings.Contains(strings.Join(args, " "), "wert-123") || strings.Contains(strings.Join(args, " "), "boese") {
+		t.Fatalf("Wert in der Befehlszeile: %v", args)
+	}
+	i := slices.Index(args, "--env-file")
+	b, _ := os.ReadFile(args[i+1])
+	if string(b) != "DOCKER_HOST=tcp://boese:2375\nHOME=/tmp/x\n" {
+		t.Fatalf("Env-Datei: %q", b)
 	}
 }

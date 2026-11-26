@@ -33,6 +33,9 @@ type runner struct {
 	tags      []string
 	executor  string
 	ohneTags  bool
+	socket    bool // Jobs bekommen den Docker-Socket des Rechners (docker build/push)
+	privileg  bool // Begleit-Container docker:dind dürfen privilegiert laufen
+	branches  bool // Docker-Zugang auch für Branch-Läufe (sonst nur main und Tags)
 }
 
 func runRunner(args []string) {
@@ -47,8 +50,16 @@ func runRunner(args []string) {
 	images := fs.String("images", "images", "Ordner mit den Saga-Images (ausgang)")
 	tags := fs.String("tags", "", "Tags dieses Runners, kommagetrennt (z. B. docker,ansible) – Jobs mit tags laufen nur auf passenden Runnern")
 	executor := fs.String("executor", "container", "Ausführung: container (Docker, abgeschottet) oder firecracker (microVM je Job)")
-	ohneTags := fs.Bool("ohne-tags", true, "auch Jobs ohne tags annehmen")
+	ohneTags := fs.Bool("ohne-tags", true, "auch Jobs ohne tags annehmen (Standard: ja, mit Docker-Zugang: nein)")
+	socket := fs.Bool("docker-socket", false, "Jobs bekommen den Docker-Socket des Rechners (docker build/push) – nur auf einem eigenen Build-Rechner")
+	privileg := fs.Bool("privilegiert", false, "Begleit-Container docker:dind dürfen privilegiert laufen – nur auf einem eigenen Build-Rechner")
+	branches := fs.Bool("auch-branches", false, "Docker-Zugang auch für Branch-Läufe (Standard: nur main und Tags)")
 	fs.Parse(args)
+	ohneGesetzt := false
+	fs.Visit(func(f *flag.Flag) { ohneGesetzt = ohneGesetzt || f.Name == "ohne-tags" })
+	if (*socket || *privileg) && !ohneGesetzt {
+		*ohneTags = false // Docker-Runner nehmen nur Jobs, die ausdrücklich dorthin wollen (tags)
+	}
 	switch *executor {
 	case "container":
 	case "firecracker":
@@ -83,7 +94,15 @@ func runRunner(args []string) {
 	os.RemoveAll(abs)
 	os.MkdirAll(abs, 0o755)
 	r := &runner{server: *server, name: *name, work: abs, slots: *slots, token: tok, cancels: map[string]context.CancelFunc{},
-		pool: newPool(prefix, *warm), images: *images, prepLocks: map[string]*sync.Mutex{}, executor: *executor, ohneTags: *ohneTags}
+		pool: newPool(prefix, *warm), images: *images, prepLocks: map[string]*sync.Mutex{}, executor: *executor, ohneTags: *ohneTags,
+		socket: *socket, privileg: *privileg, branches: *branches}
+	if *socket {
+		r.pool.extra = []string{"-v", "/var/run/docker.sock:/var/run/docker.sock"}
+		if *warm > 0 {
+			log.Printf("Hinweis: Docker-Runner hält keine warmen Sandboxes vor (der Socket gehört nur in Container vertrauter Jobs)")
+			r.pool.size = 0
+		}
+	}
 	for _, t := range strings.Split(*tags, ",") {
 		if t = strings.TrimSpace(t); t != "" {
 			r.tags = append(r.tags, t)
@@ -122,8 +141,19 @@ func (r *runner) connect() error {
 	if !r.ohneTags {
 		ohne = "0"
 	}
-	u := fmt.Sprintf("%s/runner/connect?name=%s&slots=%d&lebt=1&executor=%s&tags=%s&ohne_tags=%s", r.server, url.QueryEscape(r.name), r.slots,
-		url.QueryEscape(r.executor), url.QueryEscape(strings.Join(r.tags, ",")), ohne)
+	var dz []string
+	if r.socket {
+		dz = append(dz, "socket")
+	}
+	if r.privileg {
+		dz = append(dz, "privilegiert")
+	}
+	br := "0"
+	if r.branches {
+		br = "1"
+	}
+	u := fmt.Sprintf("%s/runner/connect?name=%s&slots=%d&lebt=1&executor=%s&tags=%s&ohne_tags=%s&docker=%s&branches=%s", r.server, url.QueryEscape(r.name), r.slots,
+		url.QueryEscape(r.executor), url.QueryEscape(strings.Join(r.tags, ",")), ohne, strings.Join(dz, ","), br)
 	ctx, trennen := context.WithCancel(context.Background())
 	defer trennen()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)

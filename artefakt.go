@@ -105,6 +105,11 @@ func (s *Server) passt(j *Job, ri *RunnerInfo) bool {
 	if (j.Isolation == "vm" || s.mindestIso == "vm") && ri.Executor != "firecracker" {
 		return false
 	}
+	// Docker-Zugang (Socket des Rechners, privilegierte Begleit-Container) heißt: der Job
+	// beherrscht den Runner. Solche Runner bekommen nur Läufe auf main und Tags.
+	if ri.Docker != "" && !ri.Branches && !s.vertraut(j) {
+		return false
+	}
 	return true
 }
 

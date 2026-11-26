@@ -8,7 +8,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "Aufruf: saga server|runner|wait|land|token|nutzer|geheimnis|credential|last [Optionen]")
+		fmt.Fprintln(os.Stderr, "Aufruf: saga server|runner|wait|land|token|nutzer|geheimnis|zeitplan|lauf|credential|last [Optionen]")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -28,6 +28,10 @@ func main() {
 		runNutzer(os.Args[2:])
 	case "geheimnis":
 		runGeheimnis(os.Args[2:])
+	case "zeitplan":
+		runZeitplan(os.Args[2:])
+	case "lauf":
+		runLauf(os.Args[2:])
 	case "credential":
 		runCredential(os.Args[2:])
 	default:

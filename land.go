@@ -627,11 +627,15 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	// admin-Token landet.
 	if plan.konf != nil && len(plan.konf.Geschuetzt) > 0 && !l.Admin {
 		geaendert := strings.Split(strings.TrimSpace(gitOutIn(dir, "diff", "--name-only", "--no-renames", basis, cand)), "\n")
-		if treffer := geschuetzteTreffer(append(plan.konf.Geschuetzt, ".saga.yml", ".gitlab-ci.yml"), geaendert); len(treffer) > 0 {
+		if treffer := geschuetzteTreffer(append(append(plan.konf.Geschuetzt, ".saga.yml", ".gitlab-ci.yml"), plan.konf.Dateien...), geaendert); len(treffer) > 0 {
 			return fail("abgelehnt", "ändert geschützte Pfade ("+strings.Join(treffer, ", ")+") – das darf nur, wer mit admin-Token landet")
 		}
 	}
-	gleicheTests := exec.Command("git", "-C", dir, "diff", "--quiet", basis, cand, "--", ".saga.yml", ".gitlab-ci.yml").Run() == nil
+	pipelinePfade := []string{"diff", "--quiet", basis, cand, "--", ".saga.yml", ".gitlab-ci.yml"}
+	if plan.konf != nil {
+		pipelinePfade = append(pipelinePfade, plan.konf.Dateien...)
+	}
+	gleicheTests := exec.Command("git", append([]string{"-C", dir}, pipelinePfade...)...).Run() == nil
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

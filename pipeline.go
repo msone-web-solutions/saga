@@ -44,6 +44,29 @@ type jobDef struct {
 	Tags          []string
 	Umgebung      string
 	Isolation     string // "" oder "vm"
+	Dienste       []Dienst
+}
+
+// Dienst: Begleit-Container eines Jobs (GitLab: services), z. B. mysql:8 oder docker:dind.
+type Dienst struct {
+	Image      string            `json:"image"`
+	Alias      []string          `json:"alias"`
+	Command    []string          `json:"command,omitempty"`
+	Entrypoint []string          `json:"entrypoint,omitempty"`
+	Variablen  map[string]string `json:"variablen,omitempty"`
+}
+
+// dienstAlias: wie GitLab – Name ohne Tag, „/“ wird zu „__“ und „-“.
+func dienstAlias(img string) []string {
+	name := strings.SplitN(img, "@", 2)[0]
+	if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
+		name = name[:i]
+	}
+	a := []string{strings.ReplaceAll(name, "/", "__")}
+	if strings.Contains(name, "/") {
+		a = append(a, strings.ReplaceAll(name, "/", "-"))
+	}
+	return a
 }
 
 type regel struct {
@@ -61,6 +84,7 @@ type konfig struct {
 	Jobs       map[string]*jobDef
 	Geschuetzt []string
 	Hinweise   []string
+	Dateien    []string // per include eingebundene Dateien (gehören zur Pipeline wie die Hauptdatei)
 }
 
 var standardStufen = []string{".pre", "build", "test", "deploy", ".post"}
@@ -70,7 +94,10 @@ var gitlabReserviert = map[string]bool{"stages": true, "variables": true, "defau
 	"include": true, "image": true, "services": true, "before_script": true, "after_script": true, "cache": true, "pages": false}
 
 // leseKonfig wandelt den Inhalt einer .saga.yml oder .gitlab-ci.yml um.
-func leseKonfig(raw []byte, format string) (*konfig, error) {
+func leseKonfig(raw []byte, format string) (*konfig, error) { return leseKonfigMit(raw, format, nil) }
+
+// leseKonfigMit liest auch include: local – holen liefert Dateien aus demselben Commit.
+func leseKonfigMit(raw []byte, format string, holen func(pfad string) ([]byte, error)) (*konfig, error) {
 	var top map[string]any
 	if err := yaml.Unmarshal(raw, &top); err != nil {
 		return nil, fmt.Errorf("nicht lesbar: %v", err)
@@ -79,6 +106,14 @@ func leseKonfig(raw []byte, format string) (*konfig, error) {
 		top = map[string]any{}
 	}
 	k := &konfig{Format: format, Jobs: map[string]*jobDef{}, Variables: map[string]string{}}
+	if top["include"] != nil {
+		zaehler := 0
+		gemischt, err := k.einbinden(top, holen, 0, &zaehler)
+		if err != nil {
+			return nil, err
+		}
+		top = gemischt
+	}
 	k.Stages = alsListe(top["stages"])
 	k.Variables = alsVariablen(top["variables"])
 	k.Geschuetzt = alsListe(top["geschuetzt"])
@@ -105,7 +140,12 @@ func leseKonfig(raw []byte, format string) (*konfig, error) {
 				}
 			}
 		}
-		for _, s := range []string{"include", "services", "cache", "workflow"} {
+		if v, ok := top["services"]; ok {
+			if _, schon := defaults["services"]; !schon {
+				defaults["services"] = v
+			}
+		}
+		for _, s := range []string{"cache", "workflow"} {
 			if _, ok := top[s]; ok {
 				k.Hinweise = append(k.Hinweise, s+" wird von Saga nicht unterstützt und ignoriert")
 			}
@@ -147,6 +187,77 @@ func leseKonfig(raw []byte, format string) (*konfig, error) {
 		k.Jobs[n] = d
 	}
 	return k, k.pruefen()
+}
+
+// einbinden löst include auf: Eingebundene Dateien kommen zuerst, die einbindende
+// Datei gewinnt (Zuordnungen werden tief gemischt, Listen ersetzt) – wie in GitLab.
+func (k *konfig) einbinden(top map[string]any, holen func(string) ([]byte, error), tiefe int, zaehler *int) (map[string]any, error) {
+	eintraege := alsRoheListe(top["include"])
+	rest := maps.Clone(top)
+	delete(rest, "include")
+	if len(eintraege) == 0 {
+		return rest, nil
+	}
+	if tiefe >= 5 {
+		return nil, fmt.Errorf("include zu tief verschachtelt (höchstens 5 Ebenen)")
+	}
+	basis := map[string]any{}
+	for _, e := range eintraege {
+		pfad := ""
+		switch x := e.(type) {
+		case string:
+			if strings.HasPrefix(x, "http://") || strings.HasPrefix(x, "https://") {
+				k.Hinweise = append(k.Hinweise, "include remote wird nicht unterstützt: "+x)
+				continue
+			}
+			pfad = x
+		case map[string]any:
+			if l, ok := x["local"].(string); ok {
+				pfad = l
+				if x["rules"] != nil || x["inputs"] != nil {
+					k.Hinweise = append(k.Hinweise, "include:local mit rules/inputs: Bedingung wird nicht ausgewertet ("+l+")")
+				}
+			} else {
+				for _, art := range []string{"remote", "template", "project", "component"} {
+					if x[art] != nil {
+						k.Hinweise = append(k.Hinweise, fmt.Sprintf("include %s wird nicht unterstützt (%v)", art, x[art]))
+					}
+				}
+				continue
+			}
+		default:
+			continue
+		}
+		pfad = strings.TrimPrefix(pfad, "/")
+		if pfad == "" || strings.Contains(pfad, "..") || strings.ContainsAny(pfad, "*?[") || !artefaktPfad.MatchString(pfad) {
+			return nil, fmt.Errorf("include %q ist nicht erlaubt (nur Dateien aus dem Repo, ohne .. und Platzhalter)", pfad)
+		}
+		if holen == nil {
+			return nil, fmt.Errorf("include %q: Dateien können hier nicht gelesen werden", pfad)
+		}
+		*zaehler++
+		k.Dateien = append(k.Dateien, pfad)
+		if *zaehler > 20 {
+			return nil, fmt.Errorf("mehr als 20 eingebundene Dateien")
+		}
+		roh, err := holen(pfad)
+		if err != nil {
+			return nil, fmt.Errorf("include %q fehlt im Commit", pfad)
+		}
+		if len(roh) > 64<<10 {
+			return nil, fmt.Errorf("include %q größer als 64 KB", pfad)
+		}
+		var teil map[string]any
+		if err := yaml.Unmarshal(roh, &teil); err != nil {
+			return nil, fmt.Errorf("include %q nicht lesbar: %v", pfad, err)
+		}
+		teil, err = k.einbinden(teil, holen, tiefe+1, zaehler)
+		if err != nil {
+			return nil, err
+		}
+		basis = tiefMischen(basis, teil)
+	}
+	return tiefMischen(basis, rest), nil
 }
 
 // aufloesen setzt extends um: Vorlagen werden tief zusammengeführt, Listen ersetzt.
@@ -342,14 +453,44 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 	if v, ok := m["isolation"].(string); ok {
 		d.Isolation = v
 	}
-	if v, ok := m["services"]; ok && v != nil {
-		k.Hinweise = append(k.Hinweise, name+": services (Begleit-Container) unterstützt Saga noch nicht")
+	if v, ok := wert("services"); ok && v != nil {
+		for _, x := range alsRoheListe(v) {
+			var dn Dienst
+			switch y := x.(type) {
+			case string:
+				dn.Image = y
+			case map[string]any:
+				dn.Image, _ = y["name"].(string)
+				dn.Alias = alsListe(y["alias"])
+				if len(dn.Alias) == 1 && strings.Contains(dn.Alias[0], ",") {
+					dn.Alias = strings.Split(dn.Alias[0], ",")
+				}
+				dn.Command = alsListe(y["command"])
+				dn.Entrypoint = alsListe(y["entrypoint"])
+				dn.Variablen = alsVariablen(y["variables"])
+			}
+			if dn.Image == "" {
+				return nil, fmt.Errorf("services: Eintrag ohne name")
+			}
+			dn.Alias = append(dn.Alias, dienstAlias(dn.Image)...)
+			for _, a := range dn.Alias {
+				if !geheimNameLocker.MatchString(a) {
+					return nil, fmt.Errorf("services: Alias %q ungültig", a)
+				}
+			}
+			d.Dienste = append(d.Dienste, dn)
+		}
+		if len(d.Dienste) > 5 {
+			return nil, fmt.Errorf("höchstens 5 services je Job")
+		}
 	}
 	if _, ok := m["cache"]; ok {
 		k.Hinweise = append(k.Hinweise, name+": cache wird ignoriert (Saga nutzt setup)")
 	}
 	return d, nil
 }
+
+var geheimNameLocker = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
 
 var jobName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,79}$`)
 
@@ -464,7 +605,7 @@ type geplanterJob struct {
 }
 
 // auswahl bestimmt die Jobs dieses Laufs. Fehler in Ausdrücken landen in hinweise.
-func (k *konfig) auswahl(c laufKontext) (jobs []geplanterJob, hinweise []string) {
+func (k *konfig) auswahl(c laufKontext, extra map[string]string) (jobs []geplanterJob, hinweise []string) {
 	basis := c.variablen()
 	maps.Copy(basis, k.Variables)
 	namen := slices.Sorted(maps.Keys(k.Jobs))
@@ -472,6 +613,7 @@ func (k *konfig) auswahl(c laufKontext) (jobs []geplanterJob, hinweise []string)
 		d := k.Jobs[n]
 		vars := maps.Clone(basis)
 		maps.Copy(vars, d.Variables)
+		maps.Copy(vars, extra) // Variablen des Laufs gehen vor (wie in GitLab)
 		g := geplanterJob{jobDef: d, When: d.When, AllowFailure: d.AllowFailure, Env: vars}
 		if d.When == "manual" && !d.AFGesetzt {
 			g.AllowFailure = true // wie GitLab: manuelle Jobs halten den Lauf nicht auf
@@ -556,7 +698,7 @@ func refPasst(liste []string, c laufKontext) bool {
 // defHash: Fingerabdruck der Jobbeschreibung – ein grüner Job darf nur übernommen
 // werden, wenn er genauso definiert war.
 func (g geplanterJob) defHash() string {
-	b, _ := json.Marshal([]any{g.Image, g.Setup, g.Script, g.Netz, g.Stage, g.Needs, g.Artefakte, g.Tags, g.Isolation})
+	b, _ := json.Marshal([]any{g.Image, g.Setup, g.Script, g.Netz, g.Stage, g.Needs, g.Artefakte, g.Tags, g.Isolation, g.Dienste})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:8])
 }

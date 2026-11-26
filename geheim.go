@@ -137,8 +137,7 @@ func (s *Server) geheimnisseFuer(j *Job) (map[string]string, error) {
 	if s.geheimnisse == nil {
 		return nil, nil
 	}
-	p := s.pipelines[j.PipelineID]
-	vertraut := p != nil && p.Quelle != "merge_train" && (j.Ref == landTarget || strings.HasPrefix(j.Ref, "tags/"))
+	vertraut := s.vertraut(j)
 	var passend []geheimEintrag
 	for _, e := range s.geheimnisse.lies() {
 		if e.Repo != j.Repo || (e.Umgebung != "" && e.Umgebung != j.Umgebung) || (e.Geschuetzt && !vertraut) {
@@ -164,6 +163,13 @@ func (s *Server) geheimnisseFuer(j *Job) (map[string]string, error) {
 		out[e.Name] = v
 	}
 	return out, nil
+}
+
+// vertraut: Läufe auf main und Tags (nicht im Merge-Train) – nur sie bekommen
+// geschützte Secrets und Docker-Zugang (unter s.mu).
+func (s *Server) vertraut(j *Job) bool {
+	p := s.pipelines[j.PipelineID]
+	return p != nil && p.Quelle != "merge_train" && (j.Ref == landTarget || strings.HasPrefix(j.Ref, "tags/"))
 }
 
 // ---------- Befehl: saga geheimnis ----------
