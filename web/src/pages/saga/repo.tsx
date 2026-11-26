@@ -1,14 +1,15 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { Empty, JobChip, LiveDot, Panel, SagaDown, StatusBadge } from '@/components/saga/parts';
+import { Empty, JobListe, LiveDot, Panel, SagaDown, StatusBadge } from '@/components/saga/parts';
+import { Umgebungen } from '@/components/saga/umgebungen';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useSagaLive } from '@/hooks/use-saga-live';
 import { commitUrl, repoUrl, short, when } from '@/lib/saga';
-import type { Commit, Repo, SagaPage } from '@/types/saga';
+import type { Commit, Repo, SagaPage, Umgebung } from '@/types/saga';
 
-export default function RepoPage({ stream, down, repo, commits, ...rest }: SagaPage<{ repo: Repo; ref: string; commits: Commit[] }>) {
+export default function RepoPage({ stream, down, repo, commits, umgebungen, ...rest }: SagaPage<{ repo: Repo; ref: string; commits: Commit[]; umgebungen: Umgebung[] }>) {
     // "ref" ist in React ein reserviertes Prop, deshalb aus dem Rest lesen.
     const branch = (rest as { ref?: string }).ref ?? '';
-    const live = useSagaLive(stream, down ? [] : ['repo', 'commits']);
+    const live = useSagaLive(stream, down ? [] : ['repo', 'commits', 'umgebungen']);
 
     if (down || !repo || !commits) {
         return (
@@ -42,6 +43,8 @@ export default function RepoPage({ stream, down, repo, commits, ...rest }: SagaP
                     </div>
                 </div>
 
+                {umgebungen && umgebungen.length > 0 && <Umgebungen repo={repo.name} umgebungen={umgebungen} />}
+
                 <Panel title={`Commits auf ${branch}`} aside={<span className="text-xs text-muted-foreground">{commits.length === 100 ? 'die letzten 100' : commits.length}</span>}>
                     {commits.length === 0 ? (
                         <Empty>Keine Commits auf diesem Branch.</Empty>
@@ -61,13 +64,7 @@ export default function RepoPage({ stream, down, repo, commits, ...rest }: SagaP
                                     </span>
                                 </div>
                                 {c.pipeline?.note && <div className="mt-1 text-xs text-muted-foreground">{c.pipeline.note}</div>}
-                                {c.pipeline?.jobs && c.pipeline.jobs.length > 0 && (
-                                    <div className="mt-2 flex flex-wrap gap-1.5">
-                                        {c.pipeline.jobs.map((j) => (
-                                            <JobChip key={j.id} job={j} />
-                                        ))}
-                                    </div>
-                                )}
+                                <JobListe jobs={c.pipeline?.jobs} />
                             </div>
                         ))
                     )}

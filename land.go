@@ -433,6 +433,10 @@ func (s *Server) zugSchritt(repo string, zug []*Landing) bool {
 			s.finishLanding(kopf, "rot", fmt.Sprintf("Lauf %s ist rot – main bleibt auf %s", p.ID, short8(main)))
 			s.mu.Unlock()
 			return true
+		case "manual":
+			s.finishLanding(kopf, "abgelehnt", fmt.Sprintf("Lauf %s wartet auf einen manuellen Job – im Merge-Train dürfen nur Jobs ohne Freigabe nötig sein (rules für main nutzen)", p.ID))
+			s.mu.Unlock()
+			return true
 		}
 	}
 	s.mu.Unlock()
@@ -602,24 +606,32 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	// nach dessen Landung hat. Nur ohne .saga.yml in der Basis zählt die des Kandidaten.
 	// Ohne .saga.yml in der Basis gibt es keine geschützte Pipeline – und ein Kandidat,
 	// der sie löscht, nähme allen späteren Landungen die Tests.
-	if exec.Command("git", "-C", dir, "cat-file", "-e", basis+":.saga.yml").Run() != nil {
-		return fail("abgelehnt", "main hat keine .saga.yml – die Pipeline kommt einmalig per saga.direkt auf main, danach wird gelandet")
+	hatPipeline := func(rev string) bool {
+		for _, d := range pipelineDateien {
+			if exec.Command("git", "-C", dir, "cat-file", "-e", rev+":"+d.name).Run() == nil {
+				return true
+			}
+		}
+		return false
 	}
-	if exec.Command("git", "-C", dir, "cat-file", "-e", cand+":.saga.yml").Run() != nil {
-		return fail("abgelehnt", ".saga.yml wird gelöscht – main bliebe ohne Tests")
+	if !hatPipeline(basis) {
+		return fail("abgelehnt", "main hat keine .saga.yml oder .gitlab-ci.yml – die Pipeline kommt einmalig per saga.direkt auf main, danach wird gelandet")
+	}
+	if !hatPipeline(cand) {
+		return fail("abgelehnt", "die Pipeline-Datei wird gelöscht – main bliebe ohne Tests")
 	}
 	cfgVon := basis
 	plan := s.planeLauf(l.Repo, cand, cfgVon)
 	// Geschützte Pfade (aus der Pipeline von main): Tests, Pipeline, Deploy-Skripte –
 	// ein Agent soll sie nicht selbst entschärfen können. Ändern darf sie nur, wer mit
 	// admin-Token landet.
-	if len(plan.cfg.Geschuetzt) > 0 && !l.Admin {
+	if plan.konf != nil && len(plan.konf.Geschuetzt) > 0 && !l.Admin {
 		geaendert := strings.Split(strings.TrimSpace(gitOutIn(dir, "diff", "--name-only", "--no-renames", basis, cand)), "\n")
-		if treffer := geschuetzteTreffer(append(plan.cfg.Geschuetzt, ".saga.yml"), geaendert); len(treffer) > 0 {
+		if treffer := geschuetzteTreffer(append(plan.konf.Geschuetzt, ".saga.yml", ".gitlab-ci.yml"), geaendert); len(treffer) > 0 {
 			return fail("abgelehnt", "ändert geschützte Pfade ("+strings.Join(treffer, ", ")+") – das darf nur, wer mit admin-Token landet")
 		}
 	}
-	gleicheTests := exec.Command("git", "-C", dir, "diff", "--quiet", basis, cand, "--", ".saga.yml").Run() == nil
+	gleicheTests := exec.Command("git", "-C", dir, "diff", "--quiet", basis, cand, "--", ".saga.yml", ".gitlab-ci.yml").Run() == nil
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -688,13 +700,7 @@ func (s *Server) commitLanding(l *Landing, p *Pipeline, dahinter int) bool {
 // gelandet hält eine Landung als gelandet fest und legt den Stand von main als
 // Eintrag an (unter s.mu).
 func (s *Server) gelandet(l *Landing, laufID, zusatz string) {
-	now := time.Now()
-	msg := strings.TrimSpace(gitOutIn(s.repoDir(l.Repo), "log", "-1", "--format=%s", l.Candidate))
-	mp := &Pipeline{ID: s.newID("p"), Repo: l.Repo, Ref: landTarget, SHA: l.Candidate, Message: msg, Author: l.By,
-		Status: "gelandet", Note: fmt.Sprintf("über die Merge-Queue gelandet (%s), getestet in Lauf %s", l.ID, laufID),
-		Created: now, Finished: &now, JobIDs: []string{}}
-	s.pipelines[mp.ID] = mp
-	s.order = append(s.order, mp.ID)
+	s.mainLauf(l.Repo, l.Candidate, l.By, s.pipelines[laufID], fmt.Sprintf("über die Merge-Queue gelandet (%s), getestet in Lauf %s", l.ID, laufID))
 	note := fmt.Sprintf("main %s → %s", short8(l.Base), short8(l.Candidate))
 	if zusatz != "" {
 		note += " · " + zusatz

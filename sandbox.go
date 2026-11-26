@@ -11,6 +11,7 @@ import (
 	"hash/fnv"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -501,15 +502,28 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		fmt.Fprintln(out, "Quelle kopieren fehlgeschlagen (Container nicht bereit):", err)
 		return exitStoerung
 	}
+	for _, id := range j.Holen {
+		if err := r.artefaktAuspacken(ctx, j, id, name); err != nil {
+			fmt.Fprintf(out, "Artefakte von %s holen fehlgeschlagen: %v\n", id, err)
+			return exitStoerung
+		}
+		fmt.Fprintf(out, "▸ Artefakte von %s ausgepackt\n", id)
+	}
 	args := []string{"exec", "-w", "/work"}
 	if j.Netz {
 		env = append(env, proxyEnv...)
 	}
+	// Werte gehen über die Umgebung des docker-Aufrufs, nicht über die Befehlszeile:
+	// so stehen Secrets nie in der Prozessliste des Rechners.
+	cmdEnv := os.Environ()
 	for _, e := range env {
-		args = append(args, "-e", e)
+		k, _, _ := strings.Cut(e, "=")
+		args = append(args, "-e", k)
+		cmdEnv = append(cmdEnv, e)
 	}
 	args = append(args, name, "sh", "-c", script)
 	c := exec.CommandContext(ctx, "docker", args...)
+	c.Env = cmdEnv
 	c.Cancel = func() error {
 		removeSandbox(name)
 		return c.Process.Kill()
@@ -526,6 +540,14 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		// Der Container ist während des Jobs verschwunden (Docker neu gestartet o. Ä.).
 		fmt.Fprintln(out, "■ Container während des Jobs verschwunden – Störung, kein Testergebnis")
 		return exitStoerung
+	}
+	wann := j.ArtefakteWann
+	if len(j.Artefakte) > 0 && ctx.Err() == nil && (wann == "always" || (wann == "on_failure") == (code != 0)) {
+		if n, err := r.artefaktHochladen(ctx, j, name); err != nil {
+			fmt.Fprintln(out, "■ Artefakte nicht gespeichert:", err)
+		} else {
+			fmt.Fprintf(out, "▸ Artefakte gespeichert (%s, %d KB)\n", strings.Join(j.Artefakte, " "), n>>10)
+		}
 	}
 	return code
 }
@@ -575,4 +597,71 @@ func laeuft(name string) bool {
 	defer stop()
 	out, err := exec.CommandContext(ctx, "docker", "inspect", "-f", "{{.State.Running}}", name).Output()
 	return err == nil && strings.TrimSpace(string(out)) == "true"
+}
+
+// artefaktAuspacken holt die Artefakte eines früheren Jobs und packt sie in /work aus.
+func (r *runner) artefaktAuspacken(ctx context.Context, j *Job, id, container string) error {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/runner/artefakte/%s?job=%s", r.server, id, j.ID), nil)
+	req.Header.Set("Authorization", "Bearer "+r.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("Server antwortet %s", resp.Status)
+	}
+	c := exec.CommandContext(ctx, "docker", "exec", "-i", "-w", "/work", container, "tar", "xzf", "-")
+	c.Stdin = resp.Body
+	if out, err := c.CombinedOutput(); err != nil {
+		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// artefaktHochladen packt die Pfade aus artifacts.paths im Container und lädt sie hoch.
+// Die Pfade sind geprüft (nur Buchstaben, Ziffern, . _ - / *), Platzhalter wertet die Shell aus.
+func (r *runner) artefaktHochladen(ctx context.Context, j *Job, container string) (int64, error) {
+	cmd := "tar czf - -- " + strings.Join(j.Artefakte, " ")
+	c := exec.CommandContext(ctx, "docker", "exec", "-w", "/work", container, "sh", "-c", cmd)
+	var fehler bytes.Buffer
+	c.Stderr = &fehler
+	pr, pw := io.Pipe()
+	c.Stdout = pw
+	zaehler := &zaehlLeser{r: pr}
+	done := make(chan error, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/runner/jobs/%s/artefakt?attempt=%d", r.server, j.ID, j.Attempt), zaehler)
+		req.Header.Set("Authorization", "Bearer "+r.token)
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != 204 {
+				err = fmt.Errorf("Server antwortet %s", resp.Status)
+			}
+		}
+		pr.CloseWithError(err)
+		done <- err
+	}()
+	err := c.Run()
+	pw.CloseWithError(err)
+	if uerr := <-done; uerr != nil && err == nil {
+		err = uerr
+	}
+	if err != nil {
+		return 0, fmt.Errorf("%v %s", err, strings.TrimSpace(fehler.String()))
+	}
+	return zaehler.n, nil
+}
+
+type zaehlLeser struct {
+	r io.Reader
+	n int64
+}
+
+func (z *zaehlLeser) Read(p []byte) (int, error) {
+	n, err := z.r.Read(p)
+	z.n += int64(n)
+	return n, err
 }

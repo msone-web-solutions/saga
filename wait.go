@@ -244,7 +244,7 @@ func runWait(args []string) {
 	switch {
 	case res.TimedOut:
 		os.Exit(3)
-	case res.Pipeline.Status == "success" || res.Pipeline.Status == "skipped" || res.Pipeline.Status == "gelandet":
+	case res.Pipeline.Status == "success" || res.Pipeline.Status == "skipped" || res.Pipeline.Status == "gelandet" || res.Pipeline.Status == "manual": // manual: alles Automatische ist grün, der Rest wartet auf einen Klick
 		os.Exit(0)
 	case res.Pipeline.Status == "superseded":
 		os.Exit(2)

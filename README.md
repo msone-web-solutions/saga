@@ -97,6 +97,54 @@ Fundstellen, Summenzeile), das Log-Ende und den Aufruf für das volle Log.
         timeout: 600         # optional, Sekunden; Standard 30 Minuten
         netz: true           # optional: Job braucht Internet (Standard: abgeschottet)
 
+## Pipelines wie GitLab CI
+
+Saga liest eine `.saga.yml` oder – wenn es die nicht gibt – eine `.gitlab-ci.yml`. Aus GitLab versteht Saga:
+`stages`, `default`, `extends` (auch Vorlagen `.name`), `image`, `before_script`/`script`/`after_script`,
+`variables`, `needs` (auch `needs: []`), `dependencies`, `rules` mit `if`/`when`/`allow_failure`/`variables`,
+`only`/`except` (refs), `when` (`on_success`, `on_failure`, `always`, `manual`, `never`), `allow_failure`,
+`artifacts.paths`/`when`, `tags`, `environment`, `timeout`. Was Saga nicht kennt (`include`, `services`, `cache`,
+`rules:changes`, `trigger` …), steht als Hinweis am Lauf – nichts wird still ignoriert. Saga-eigene Felder:
+`netz` (GitLab-Jobs haben Netz über den Ausgangs-Proxy, `.saga.yml`-Jobs nicht), `setup`, `isolation: vm`.
+
+Ablauf: Jobs ohne `needs` warten auf alle Jobs früherer Stufen; ist dort einer rot (ohne `allow_failure`),
+werden die späteren übersprungen. Manuelle Jobs warten mit Status „wartet auf Start“:
+
+    POST /api/jobs/<id>/starten        # Start per Hand (auch im Leitstand: Job öffnen → Starten)
+    POST /api/jobs/<id>/wiederholen    # fertigen Job neu laufen lassen – so geht auch ein Rollback
+
+Merge-Train und main: Kandidaten laufen mit `CI_PIPELINE_SOURCE=merge_train` und `CI_COMMIT_BRANCH=land/<branch>`,
+also ohne Deploy-Jobs, die per `rules` an main hängen. Nach der Landung entsteht ein Lauf auf main: Jobs, die im
+Kandidaten grün waren und gleich definiert sind, werden übernommen (samt Artefakten), nur die Jobs für main laufen.
+
+Umgebungen: Jeder Job mit `environment` hinterlässt einen Deploy-Eintrag. `GET /api/repos/<repo>/umgebungen`
+zeigt je Umgebung den aktuellen Stand und die letzten Deploys; im Leitstand steht das auf der Repo-Seite, mit
+„zurückrollen“ (wiederholt den Deploy-Job des älteren Stands).
+
+Artefakte: `artifacts.paths` werden nach dem Job im Container gepackt (tar.gz, höchstens 512 MB) und gespeichert;
+spätere Jobs bekommen sie vor dem Skript ausgepackt (aus `needs`, `dependencies` oder früheren Stufen).
+Download: `GET /api/jobs/<id>/artefakt`.
+
+Secrets (verschlüsselte CI-Variablen) setzt nur die Befehlszeile, der Wert kommt über stdin:
+
+    ./saga geheimnis setzen -repo app -name DEPLOY_SSH_KEY -umgebung produktion < schluessel
+    ./saga geheimnis liste -repo app
+    ./saga geheimnis loeschen -repo app -name DEPLOY_SSH_KEY -umgebung produktion
+
+AES-256-GCM, Schlüssel in `~/.config/saga/geheim.key` (außerhalb von `data/`, `SAGA_GEHEIM_SCHLUESSEL` setzt einen
+anderen Pfad). Geschützte Secrets (Standard) bekommen nur Läufe auf main und Tags – nie Branch-Läufe und nie
+Kandidaten im Merge-Train, denn dort läuft noch nicht gelandeter Code. Mit `-umgebung` nur Jobs dieser
+`environment`. Der Runner bekommt die Werte nur für den einen Versuch, gibt sie über die Umgebung (nicht die
+Befehlszeile) an den Container und maskiert sie im Log als `[maskiert]`.
+
+Runner mit Tags und Ausführung:
+
+    ./saga runner -name ansible-1 -tags ansible -ohne-tags=false   # nur Jobs mit tags: [ansible]
+    ./saga runner -executor container                               # Standard; firecracker folgt (Linux mit KVM)
+    ./saga server -isolation vm                                     # alle Jobs nur auf Firecracker-Runnern
+
+Ein Job mit `tags` läuft nur auf einem Runner, der alle diese Tags hat; `isolation: vm` nur auf Firecracker-Runnern.
+
 ## Was der POC kann
 
 - Push und Pull über HTTP, durchgereicht an `git http-backend`; `core.fsync=all`, Reflog ohne Ablauf

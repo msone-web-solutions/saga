@@ -1,6 +1,6 @@
 import { Head, Link } from '@inertiajs/react';
 import { DiffView, diffHead } from '@/components/saga/diff-view';
-import { JobChip, LiveDot, SagaDown, StatusBadge } from '@/components/saga/parts';
+import { Hinweise, JobListe, LiveDot, SagaDown, StatusBadge } from '@/components/saga/parts';
 import { useSagaLive } from '@/hooks/use-saga-live';
 import { repoUrl, when } from '@/lib/saga';
 import type { Run, SagaPage } from '@/types/saga';
@@ -41,10 +41,9 @@ export default function CommitPage({ stream, down, repo, sha, diff, pipeline }: 
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                         <StatusBadge status={pipeline?.status ?? 'none'} />
                         {pipeline?.note && <span className="text-xs text-muted-foreground">{pipeline.note}</span>}
-                        {pipeline?.jobs?.map((j) => (
-                            <JobChip key={j.id} job={j} />
-                        ))}
                     </div>
+                    <JobListe jobs={pipeline?.jobs} />
+                    <Hinweise hinweise={pipeline?.hinweise} />
                 </div>
                 <DiffView diff={diff} />
             </div>

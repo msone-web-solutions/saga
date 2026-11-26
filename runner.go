@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,9 @@ type runner struct {
 	pool      *pool
 	images    string
 	prepLocks map[string]*sync.Mutex
+	tags      []string
+	executor  string
+	ohneTags  bool
 }
 
 func runRunner(args []string) {
@@ -41,7 +45,17 @@ func runRunner(args []string) {
 	warm := fs.Int("warm", 4, "vorgehaltene warme Sandboxes je Repo und Image (0 = aus)")
 	tokenDatei := fs.String("token-datei", "", "Datei mit dem Runner-Token (Rolle runner); sonst SAGA_TOKEN")
 	images := fs.String("images", "images", "Ordner mit den Saga-Images (ausgang)")
+	tags := fs.String("tags", "", "Tags dieses Runners, kommagetrennt (z. B. docker,ansible) – Jobs mit tags laufen nur auf passenden Runnern")
+	executor := fs.String("executor", "container", "Ausführung: container (Docker, abgeschottet) oder firecracker (microVM je Job)")
+	ohneTags := fs.Bool("ohne-tags", true, "auch Jobs ohne tags annehmen")
 	fs.Parse(args)
+	switch *executor {
+	case "container":
+	case "firecracker":
+		log.Fatal("Executor firecracker: die Weiche steht, die Ausführung in microVMs folgt (braucht Linux mit KVM) – bis dahin -executor container")
+	default:
+		log.Fatalf("unbekannter Executor %q (container oder firecracker)", *executor)
+	}
 	tok := strings.TrimSpace(os.Getenv("SAGA_TOKEN"))
 	if *tokenDatei != "" {
 		tok = readTokenFile(*tokenDatei)
@@ -69,7 +83,12 @@ func runRunner(args []string) {
 	os.RemoveAll(abs)
 	os.MkdirAll(abs, 0o755)
 	r := &runner{server: *server, name: *name, work: abs, slots: *slots, token: tok, cancels: map[string]context.CancelFunc{},
-		pool: newPool(prefix, *warm), images: *images, prepLocks: map[string]*sync.Mutex{}}
+		pool: newPool(prefix, *warm), images: *images, prepLocks: map[string]*sync.Mutex{}, executor: *executor, ohneTags: *ohneTags}
+	for _, t := range strings.Split(*tags, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			r.tags = append(r.tags, t)
+		}
+	}
 	for {
 		// Ohne Docker kann kein Job laufen: dann gar nicht erst Jobs annehmen, statt
 		// sie alle als Störung zurückzugeben – sie warten beim Server auf andere Runner.
@@ -99,7 +118,12 @@ func dockerBereit() bool {
 // connect hält die Dauerverbindung: Der Server schiebt Jobs und Abbrüche
 // sofort durch, es wird nicht gepollt.
 func (r *runner) connect() error {
-	u := fmt.Sprintf("%s/runner/connect?name=%s&slots=%d&lebt=1", r.server, url.QueryEscape(r.name), r.slots)
+	ohne := "1"
+	if !r.ohneTags {
+		ohne = "0"
+	}
+	u := fmt.Sprintf("%s/runner/connect?name=%s&slots=%d&lebt=1&executor=%s&tags=%s&ohne_tags=%s", r.server, url.QueryEscape(r.name), r.slots,
+		url.QueryEscape(r.executor), url.QueryEscape(strings.Join(r.tags, ",")), ohne)
 	ctx, trennen := context.WithCancel(context.Background())
 	defer trennen()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -145,7 +169,7 @@ func (r *runner) connect() error {
 			go r.postOK("/runner/lebt?name="+url.QueryEscape(r.name), nil)
 		case "job":
 			ctx, cancel := r.anmelden(m.Job) // synchron: ein sofortiges cancel findet den Job
-			go r.run(m.Job, ctx, cancel)
+			go r.run(m.Job, m.Geheim, ctx, cancel)
 		case "cancel":
 			r.mu.Lock()
 			for key, c := range r.cancels {
@@ -167,9 +191,24 @@ func (r *runner) cancelAll() {
 }
 
 type logBuf struct {
-	mu   sync.Mutex
-	buf  bytes.Buffer
-	voll bool
+	mu     sync.Mutex
+	buf    bytes.Buffer
+	voll   bool
+	masken []string // Secret-Werte, die nie im Log erscheinen
+	laenge int      // längste Maske
+}
+
+// maskieren merkt sich Secret-Werte; auch jede Zeile eines mehrzeiligen Werts.
+func (l *logBuf) maskieren(werte map[string]string) {
+	for _, v := range werte {
+		for _, t := range append([]string{v}, strings.Split(v, "\n")...) {
+			if t = strings.TrimSpace(t); len(t) >= 6 {
+				l.masken = append(l.masken, t)
+				l.laenge = max(l.laenge, len(t))
+			}
+		}
+	}
+	sort.Slice(l.masken, func(a, b int) bool { return len(l.masken[a]) > len(l.masken[b]) })
 }
 
 // Der Puffer zwischen zwei Sendungen wächst höchstens auf maxPuffer – der Server
@@ -190,7 +229,12 @@ func (l *logBuf) Write(p []byte) (int, error) {
 	return l.buf.Write(p)
 }
 
-func (l *logBuf) take() []byte {
+func (l *logBuf) take() []byte { return l.nehmen(false) }
+
+// nehmen gibt den Puffer maskiert heraus. Solange der Job läuft, bleibt ein Rest in
+// Länge der längsten Maske zurück – ein Secret, das über zwei Sendungen reicht,
+// wird so trotzdem erkannt.
+func (l *logBuf) nehmen(ende bool) []byte {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.buf.Len() == 0 {
@@ -198,7 +242,22 @@ func (l *logBuf) take() []byte {
 	}
 	b := append([]byte(nil), l.buf.Bytes()...)
 	l.buf.Reset()
-	return b
+	if len(l.masken) == 0 {
+		return b
+	}
+	t := string(b)
+	for _, m := range l.masken {
+		t = strings.ReplaceAll(t, m, "[maskiert]")
+	}
+	if !ende && len(t) > 0 {
+		rest := min(l.laenge-1, len(t))
+		l.buf.WriteString(t[len(t)-rest:])
+		t = t[:len(t)-rest]
+	}
+	if t == "" {
+		return nil
+	}
+	return []byte(t)
 }
 
 // postOK schickt eine Meldung und sagt, ob der Server sie angenommen hat
@@ -248,7 +307,7 @@ func (r *runner) anmelden(j *Job) (context.Context, context.CancelFunc) {
 	return ctx, cancel
 }
 
-func (r *runner) run(j *Job, ctx context.Context, cancel context.CancelFunc) {
+func (r *runner) run(j *Job, geheim map[string]string, ctx context.Context, cancel context.CancelFunc) {
 	limit := defaultTimeout
 	if j.Timeout > 0 {
 		limit = time.Duration(j.Timeout) * time.Second
@@ -256,6 +315,7 @@ func (r *runner) run(j *Job, ctx context.Context, cancel context.CancelFunc) {
 	key := fmt.Sprintf("%s/%d", j.ID, j.Attempt)
 	dir := filepath.Join(r.work, fmt.Sprintf("%s-%d", j.ID, j.Attempt))
 	out := &logBuf{}
+	out.maskieren(geheim)
 	logPath := fmt.Sprintf("/runner/jobs/%s/log?attempt=%d", j.ID, j.Attempt)
 
 	// Log in kleinen Häppchen laufend an den Server schicken.
@@ -272,7 +332,7 @@ func (r *runner) run(j *Job, ctx context.Context, cancel context.CancelFunc) {
 					r.post(logPath, b)
 				}
 			case <-stop:
-				if b := out.take(); b != nil {
+				if b := out.nehmen(true); b != nil {
 					r.post(logPath, b)
 				}
 				return
@@ -280,7 +340,7 @@ func (r *runner) run(j *Job, ctx context.Context, cancel context.CancelFunc) {
 		}
 	}()
 
-	exit := r.execute(ctx, j, dir, out)
+	exit := r.execute(ctx, j, geheim, dir, out)
 	if ctx.Err() == context.DeadlineExceeded {
 		fmt.Fprintf(out, "■ Zeitgrenze von %d s überschritten – abgebrochen\n", int(limit.Seconds()))
 		exit = 124
@@ -306,7 +366,7 @@ func (r *runner) run(j *Job, ctx context.Context, cancel context.CancelFunc) {
 	os.RemoveAll(dir)
 }
 
-func (r *runner) execute(ctx context.Context, j *Job, dir string, out *logBuf) int {
+func (r *runner) execute(ctx context.Context, j *Job, geheim map[string]string, dir string, out *logBuf) int {
 	t0 := time.Now()
 	os.RemoveAll(dir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -335,7 +395,20 @@ func (r *runner) execute(ctx context.Context, j *Job, dir string, out *logBuf) i
 	fmt.Fprintf(out, "▸ %s@%s geholt in %d ms\n", j.Repo, j.SHA[:8], time.Since(t0).Milliseconds())
 
 	script := "set -ex\n" + strings.Join(j.Script, "\n") + "\n"
-	env := []string{"CI=1", "SAGA_REPO=" + j.Repo, "SAGA_REF=" + j.Ref, "SAGA_SHA=" + j.SHA, "SAGA_JOB=" + j.Name}
+	env := []string{"CI=1", "SAGA_REPO=" + j.Repo, "SAGA_REF=" + j.Ref, "SAGA_SHA=" + j.SHA, "SAGA_JOB=" + j.Name, "CI_JOB_NAME=" + j.Name,
+		"CI_JOB_ID=" + j.ID, "CI_JOB_STAGE=" + j.Stage, "CI_ENVIRONMENT_NAME=" + j.Umgebung}
+	for _, quelle := range []map[string]string{j.Env, geheim} {
+		namen := make([]string, 0, len(quelle))
+		for k := range quelle {
+			namen = append(namen, k)
+		}
+		sort.Strings(namen)
+		for _, k := range namen {
+			if geheimName.MatchString(k) {
+				env = append(env, k+"="+quelle[k])
+			}
+		}
+	}
 	if j.Image == "" { // der Server lehnt solche Jobs ab; doppelt hält besser
 		fmt.Fprintln(out, "Abgelehnt: Jobs laufen nur in Containern (image fehlt)")
 		return 126

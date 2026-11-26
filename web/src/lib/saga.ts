@@ -1,4 +1,6 @@
 export const statusLabel: Record<string, string> = {
+    created: 'wartet auf Vorgänger',
+    manual: 'wartet auf Start',
     queued: 'wartet',
     running: 'läuft',
     success: 'grün',
@@ -11,6 +13,8 @@ export const statusLabel: Record<string, string> = {
 };
 
 export const statusClass: Record<string, string> = {
+    created: 'text-muted-foreground',
+    manual: 'text-violet-600 dark:text-violet-400',
     queued: 'text-amber-600 dark:text-amber-400',
     running: 'text-sky-600 dark:text-sky-400',
     success: 'text-emerald-600 dark:text-emerald-400',

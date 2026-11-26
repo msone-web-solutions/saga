@@ -57,9 +57,12 @@ const routen: Route[] = [
             if (!branches.includes(ref)) {
                 ref = branches[0] ?? '';
             }
-            const commits = ref === '' ? [] : await json(`/api/repos/${q(name)}/commits?ref=${q(ref)}`);
+            const [commits, umgebungen] = await Promise.all([
+                ref === '' ? [] : json(`/api/repos/${q(name)}/commits?ref=${q(ref)}`),
+                json(`/api/repos/${q(name)}/umgebungen`),
+            ]);
 
-            return { repo, ref, commits };
+            return { repo, ref, commits, umgebungen };
         },
     },
     {

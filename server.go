@@ -21,8 +21,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
 // ---------- Datenmodell ----------
@@ -50,6 +48,30 @@ type Job struct {
 	Timeout    int        `json:"timeout,omitempty"` // Zeitgrenze in Sekunden (0 = Standard des Runners)
 	Netz       bool       `json:"netz,omitempty"`    // Container mit Netz (sonst abgeschottet: kein Internet, kein Zugriff auf den Rechner)
 
+	// Ablauf (Stufen, needs, rules) – siehe pipeline.go und ablauf.go
+	Stage         string            `json:"stage,omitempty"`
+	StufenNr      int               `json:"stufen_nr"`
+	Needs         []string          `json:"needs,omitempty"`
+	NeedsGesetzt  bool              `json:"needs_gesetzt,omitempty"`
+	When          string            `json:"when,omitempty"`
+	AllowFailure  bool              `json:"allow_failure,omitempty"`
+	Env           map[string]string `json:"env,omitempty"` // Variablen ohne Geheimnisse
+	Tags          []string          `json:"tags,omitempty"`
+	Umgebung      string            `json:"umgebung,omitempty"`
+	Isolation     string            `json:"isolation,omitempty"`
+	Artefakte     []string          `json:"artefakte,omitempty"`
+	ArtefakteWann string            `json:"artefakte_wann,omitempty"`
+	Abhaengig     []string          `json:"abhaengig,omitempty"`
+	AbhGesetzt    bool              `json:"abh_gesetzt,omitempty"`
+	Holen         []string          `json:"holen,omitempty"` // Jobs, deren Artefakte vor dem Skript ausgepackt werden
+	ArtefaktBytes int64             `json:"artefakt_bytes,omitempty"`
+	ArtefaktVon   string            `json:"artefakt_von,omitempty"` // übernommener Job: Artefakte liegen beim Original
+	Uebernommen   string            `json:"uebernommen,omitempty"`  // grün aus dem Kandidatenlauf übernommen
+	DefHash       string            `json:"def_hash,omitempty"`
+	GestartetVon  string            `json:"gestartet_von,omitempty"`
+	Ersetzt       string            `json:"ersetzt,omitempty"`       // dieser Job wiederholt …
+	ErsetztDurch  string            `json:"ersetzt_durch,omitempty"` // … und wurde wiederholt von
+
 	slot     bool      // belegt gerade einen Platz beim Runner
 	nichtVor time.Time // nach einer Störung: frühestens dann wieder vergeben
 	logBytes int64     // bisher geschriebene Log-Bytes des aktuellen Versuchs
@@ -74,12 +96,16 @@ type Pipeline struct {
 	Created  time.Time  `json:"created"`
 	Finished *time.Time `json:"finished,omitempty"`
 	JobIDs   []string   `json:"job_ids"`
+	Quelle   string     `json:"quelle,omitempty"` // push, merge_train, web
+	Stages   []string   `json:"stages,omitempty"`
+	Hinweise []string   `json:"hinweise,omitempty"` // was Saga aus der Konfiguration nicht umsetzt
 }
 
 type runnerMsg struct {
-	Type string `json:"type"` // job, cancel, ping
-	Job  *Job   `json:"job,omitempty"`
-	ID   string `json:"id,omitempty"`
+	Type   string            `json:"type"` // job, cancel, ping
+	Job    *Job              `json:"job,omitempty"`
+	ID     string            `json:"id,omitempty"`
+	Geheim map[string]string `json:"geheim,omitempty"` // Secrets nur für diesen Versuch, nie gespeichert
 }
 
 type RunnerInfo struct {
@@ -88,6 +114,9 @@ type RunnerInfo struct {
 	Busy       int       `json:"busy"`
 	Connected  time.Time `json:"connected"`
 	LastSeen   time.Time `json:"last_seen"`
+	Tags       []string  `json:"tags,omitempty"`
+	Executor   string    `json:"executor"`  // container oder firecracker
+	OhneTags   bool      `json:"ohne_tags"` // nimmt auch Jobs ohne tags
 	ch         chan runnerMsg
 	herzschlag bool // der Runner beantwortet Pings – Schweigen heißt: eingefroren
 }
@@ -102,19 +131,6 @@ type Event struct {
 	Type string    `json:"type"`
 	Repo string    `json:"repo,omitempty"`
 	Text string    `json:"text"`
-}
-
-type pipelineCfg struct {
-	// Geschuetzt: Pfade, die nur mit admin-Token gelandet werden dürfen (z. B. tests/, deploy.sh).
-	// Ist die Liste gesetzt, gehört .saga.yml immer dazu.
-	Geschuetzt []string `yaml:"geschuetzt"`
-	Jobs       map[string]struct {
-		Image   string   `yaml:"image"`
-		Setup   *Setup   `yaml:"setup"`
-		Run     []string `yaml:"run"`
-		Timeout int      `yaml:"timeout"`
-		Netz    bool     `yaml:"netz"`
-	} `yaml:"jobs"`
 }
 
 // ---------- Server ----------
@@ -146,7 +162,10 @@ type Server struct {
 
 	tokens      *tokenStore
 	konten      *anmeldeDienst // Menschen in der Weboberfläche
-	hosts       []string       // zusätzliche erlaubte Host-Namen (außer 127.0.0.1, localhost, ::1)
+	geheimnisse *geheimStore   // verschlüsselte Secrets je Repo
+	deployments []*Deployment
+	mindestIso  string   // "vm": jeder Job nur auf Firecracker-Runnern
+	hosts       []string // zusätzliche erlaubte Host-Namen (außer 127.0.0.1, localhost, ::1)
 	landings    map[string]*Landing
 	landOrder   []string
 	landWorkers map[string]bool
@@ -161,12 +180,16 @@ func runServer(args []string) {
 	addr := fs.String("addr", "127.0.0.1:7420", "Adresse (POC: nur lokal)")
 	data := fs.String("data", "data", "Datenordner")
 	hosts := fs.String("hosts", "", "weitere erlaubte Host-Namen, kommagetrennt (Schutz gegen DNS-Rebinding)")
+	iso := fs.String("isolation", "container", "Mindest-Isolation für alle Jobs: container oder vm (nur Firecracker-Runner)")
 	fs.Parse(args)
 
 	abs, _ := filepath.Abs(*data)
 	s, err := newServer(abs)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if *iso == "vm" {
+		s.mindestIso = "vm"
 	}
 	for _, h := range strings.Split(*hosts, ",") {
 		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
@@ -225,6 +248,7 @@ func newServer(abs string) (*Server, error) {
 
 		tokens:      &tokenStore{path: filepath.Join(abs, "tokens.json")},
 		konten:      neuerAnmeldeDienst(abs),
+		geheimnisse: neuerGeheimStore(abs),
 		landings:    map[string]*Landing{},
 		landWorkers: map[string]bool{},
 		quit:        make(chan struct{}),
@@ -279,6 +303,12 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/events", s.apiEvents)
 	mux.HandleFunc("GET /api/jobs/{id}/log", s.apiJobLog)
 	mux.HandleFunc("GET /api/jobs/{id}", s.apiJob)
+	mux.HandleFunc("POST /api/jobs/{id}/starten", s.apiJobStarten)
+	mux.HandleFunc("POST /api/jobs/{id}/wiederholen", s.apiJobWiederholen)
+	mux.HandleFunc("GET /api/jobs/{id}/artefakt", s.apiArtefakt)
+	mux.HandleFunc("GET /api/repos/{repo}/umgebungen", s.apiUmgebungen)
+	mux.HandleFunc("POST /runner/jobs/{id}/artefakt", s.runnerArtefaktHoch)
+	mux.HandleFunc("GET /runner/artefakte/{id}", s.runnerArtefaktHolen)
 	s.konten.routen(mux)
 	mux.Handle("/", oberflaeche())
 	return s.anmeldung(mux)
@@ -483,8 +513,12 @@ func (s *Server) onPush(repo, ref, old, sha string) {
 // laufPlan ist alles, was ein Lauf aus git braucht – gelesen ohne s.mu.
 type laufPlan struct {
 	author, msg, note string
-	cfg               pipelineCfg
+	datei             string // .saga.yml oder .gitlab-ci.yml
+	konf              *konfig
 }
+
+// pipelineDateien: gelesen wird die erste, die es gibt.
+var pipelineDateien = []struct{ name, format string }{{".saga.yml", "saga"}, {".gitlab-ci.yml", "gitlab"}}
 
 // planeLauf liest Autor und Nachricht von sha und die Pipeline aus cfgVon.
 // Für Landungen ist cfgVon main: Ein Branch kann seine eigenen Tests nicht
@@ -496,24 +530,24 @@ func (s *Server) planeLauf(repo, sha, cfgVon string) laufPlan {
 	if parts := strings.SplitN(strings.TrimSpace(string(out)), "\x00", 2); len(parts) == 2 {
 		pl.author, pl.msg = parts[0], parts[1]
 	}
-	raw, err := exec.Command("git", "-C", dir, "show", cfgVon+":.saga.yml").Output()
-	switch {
-	case err != nil:
-		pl.note = "keine .saga.yml im Commit"
-	case yaml.Unmarshal(raw, &pl.cfg) != nil:
-		e := yaml.Unmarshal(raw, &pl.cfg)
-		pl.note = ".saga.yml nicht lesbar: " + e.Error()
-	case len(pl.cfg.Jobs) == 0:
-		pl.note = ".saga.yml ohne Jobs"
-	case len(raw) > 64<<10:
-		pl.note = ".saga.yml größer als 64 KB"
-	case len(pl.cfg.Jobs) > maxJobs:
-		pl.note = fmt.Sprintf(".saga.yml mit %d Jobs – höchstens %d", len(pl.cfg.Jobs), maxJobs)
-	}
-	for _, c := range pl.cfg.Jobs {
-		if c.Setup != nil && len(c.Setup.Files) > maxSetupDateien {
-			pl.note = fmt.Sprintf("setup.files mit %d Dateien – höchstens %d", len(c.Setup.Files), maxSetupDateien)
+	pl.note = "keine .saga.yml oder .gitlab-ci.yml im Commit"
+	for _, d := range pipelineDateien {
+		raw, err := gitShow(dir, cfgVon, d.name)
+		if err != nil {
+			continue
 		}
+		pl.datei, pl.note = d.name, ""
+		if len(raw) > 64<<10 {
+			pl.note = d.name + " größer als 64 KB"
+			break
+		}
+		k, err := leseKonfig(raw, d.format)
+		if err != nil {
+			pl.note = d.name + ": " + err.Error()
+			break
+		}
+		pl.konf = k
+		break
 	}
 	if r := []rune(pl.msg); len(r) > 200 {
 		pl.msg = string(r[:200]) + "…"
@@ -527,38 +561,19 @@ const maxJobs, maxSetupDateien = 20, 20
 // startRun legt einen Lauf an und reiht seine Jobs ein (unter s.mu).
 func (s *Server) startRun(repo, branch, sha string, pl laufPlan) *Pipeline {
 	now := time.Now()
+	quelle := "push"
+	if strings.HasPrefix(branch, "land/") {
+		quelle = "merge_train"
+	}
 	p := &Pipeline{ID: s.newID("p"), Repo: repo, Ref: branch, SHA: sha, Message: pl.msg, Author: pl.author,
-		Status: "running", Note: pl.note, Created: now, JobIDs: []string{}}
+		Status: "running", Note: pl.note, Created: now, JobIDs: []string{}, Quelle: quelle}
 	s.pipelines[p.ID] = p
 	s.order = append(s.order, p.ID)
-	if pl.note != "" {
+	if pl.note != "" || pl.konf == nil {
 		p.Status = "skipped"
 		p.Finished = &now
 	} else {
-		names := make([]string, 0, len(pl.cfg.Jobs))
-		for n := range pl.cfg.Jobs {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		for _, n := range names {
-			c := pl.cfg.Jobs[n]
-			j := &Job{ID: s.newID("j"), PipelineID: p.ID, Repo: repo, Ref: branch, SHA: sha, Name: n,
-				Image: c.Image, Setup: c.Setup, Script: c.Run, Timeout: c.Timeout, Netz: c.Netz, Status: "queued", Queued: now}
-			os.Remove(s.logPath(j.ID))
-			s.jobs[j.ID] = j
-			s.jobOrder = append(s.jobOrder, j.ID)
-			p.JobIDs = append(p.JobIDs, j.ID)
-			if j.Timeout <= 0 || j.Timeout > maxTimeout {
-				j.Timeout = maxTimeout
-			}
-			if !imageErlaubt(c.Image) {
-				// Jobs laufen nur in Containern – nie direkt auf dem Rechner, und der Name darf keine docker-Option sein.
-				j.Status, j.ExitCode, j.Finished = "failed", 126, &now
-				s.appendLog(j.ID, []byte("■ Abgelehnt: Jeder Job braucht ein gültiges image von Docker Hub (z. B. alpine:3.22) oder ein Saga-Basis-Image (saga-php, saga-php-node). Eigene Registries, Vorbereitungs-Images und Jobs direkt auf dem Rechner gibt es in Saga nicht.\n"))
-			}
-		}
-		s.publish("pipeline", repo, fmt.Sprintf("Lauf %s gestartet: %s", p.ID, strings.Join(names, ", ")))
-		s.updatePipeline(p)
+		s.laufAnlegen(p, pl, nil)
 	}
 	s.dispatch()
 	s.markDirty()
@@ -619,7 +634,7 @@ func (s *Server) newID(prefix string) string {
 func (s *Server) cancelJob(j *Job) {
 	now := time.Now()
 	switch j.Status {
-	case "queued":
+	case "queued", "created", "manual":
 		j.Status = "canceled"
 		j.Finished = &now
 	case "running":
@@ -653,18 +668,34 @@ func (s *Server) dispatchRunde(nurLanden bool) bool {
 			continue
 		}
 		var pick *RunnerInfo
+		frei := false
 		for _, ri := range s.runners {
-			if ri.Busy < ri.Slots && (pick == nil || ri.Slots-ri.Busy > pick.Slots-pick.Busy) {
+			if ri.Busy >= ri.Slots {
+				continue
+			}
+			frei = true
+			if s.passt(j, ri) && (pick == nil || ri.Slots-ri.Busy > pick.Slots-pick.Busy) {
 				pick = ri
 			}
 		}
-		if pick == nil {
+		if !frei {
 			return false
+		}
+		if pick == nil {
+			continue // kein passender Runner frei (tags, Isolation) – andere Jobs dürfen vor
 		}
 		cp := *j
 		cp.Attempt++
+		geheim, gerr := s.geheimnisseFuer(j)
+		if gerr != nil {
+			now := time.Now()
+			j.Status, j.ExitCode, j.Finished = "failed", 1, &now
+			s.appendLog(j.ID, []byte("■ Secrets nicht lesbar: "+gerr.Error()+"\n"))
+			s.fortschreiten(s.pipelines[j.PipelineID])
+			continue
+		}
 		select {
-		case pick.ch <- runnerMsg{Type: "job", Job: &cp}:
+		case pick.ch <- runnerMsg{Type: "job", Job: &cp, Geheim: geheim}:
 			pick.Busy++
 			j.Status = "running"
 			j.Runner = pick.Name
@@ -682,17 +713,38 @@ func (s *Server) dispatchRunde(nurLanden bool) bool {
 }
 
 func (s *Server) updatePipeline(p *Pipeline) {
-	if p.Status != "running" {
+	if p.Status != "running" && p.Status != "manual" {
 		return
 	}
-	failed := false
-	for _, jid := range p.JobIDs {
-		switch s.jobs[jid].Status {
+	laeuft, wartet, blockiert, failed := false, false, false, false
+	for _, j := range s.aktiveJobs(p) {
+		switch j.Status {
 		case "queued", "running":
-			return
-		case "failed", "canceled":
+			laeuft = true
+		case "created":
+			wartet = true
+		case "manual":
+			if !j.AllowFailure {
+				blockiert = true
+			}
+		case "failed":
+			if !j.AllowFailure {
+				failed = true
+			}
+		case "canceled":
 			failed = true
 		}
+	}
+	if laeuft || (wartet && !blockiert) {
+		p.Status = "running"
+		return
+	}
+	if blockiert && !failed {
+		if p.Status != "manual" {
+			p.Status = "manual"
+			s.publish("pipeline", p.Repo, fmt.Sprintf("Lauf %s (%s, %s) wartet auf einen Start per Hand", p.ID, p.Ref, short8(p.SHA)))
+		}
+		return
 	}
 	now := time.Now()
 	p.Finished = &now
@@ -701,7 +753,7 @@ func (s *Server) updatePipeline(p *Pipeline) {
 		p.Status = "failed"
 	}
 	s.publish("pipeline", p.Repo, fmt.Sprintf("Lauf %s (%s, %s): %s nach %d ms",
-		p.ID, p.Ref, p.SHA[:8], p.Status, now.Sub(p.Created).Milliseconds()))
+		p.ID, p.Ref, short8(p.SHA), p.Status, now.Sub(p.Created).Milliseconds()))
 }
 
 // ---------- Runner-Schnittstelle ----------
@@ -715,14 +767,22 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ri := &RunnerInfo{Name: name, Slots: slots, Connected: time.Now(), LastSeen: time.Now(), ch: make(chan runnerMsg, 256),
-		herzschlag: r.URL.Query().Get("lebt") == "1"}
+		herzschlag: r.URL.Query().Get("lebt") == "1", Executor: r.URL.Query().Get("executor"), OhneTags: r.URL.Query().Get("ohne_tags") != "0"}
+	if ri.Executor == "" {
+		ri.Executor = "container"
+	}
+	for _, t := range strings.Split(r.URL.Query().Get("tags"), ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			ri.Tags = append(ri.Tags, t)
+		}
+	}
 	s.mu.Lock()
 	if s.runners[name] != nil {
 		// Derselbe Runner meldet sich neu, bevor die alte Verbindung als tot erkannt ist.
 		s.requeueRunner(name)
 	}
 	s.runners[name] = ri
-	s.publish("runner", "", fmt.Sprintf("Runner %s verbunden (%d Plätze)", name, slots))
+	s.publish("runner", "", fmt.Sprintf("Runner %s verbunden (%d Plätze, %s%s)", name, slots, ri.Executor, tagText(ri.Tags)))
 	s.dispatch()
 	s.mu.Unlock()
 
@@ -915,7 +975,8 @@ func (s *Server) runnerDone(w http.ResponseWriter, r *http.Request) {
 			j.Status = "failed"
 		}
 		s.publish("job", j.Repo, fmt.Sprintf("Job %s (%s): %s nach %d ms", j.Name, j.ID, j.Status, j.DurationMs))
-		s.updatePipeline(s.pipelines[j.PipelineID])
+		s.deploymentFesthalten(j)
+		s.fortschreiten(s.pipelines[j.PipelineID])
 	}
 	if j.Status != "queued" && j.Status != "running" {
 		for ch := range s.logSubs[j.ID] {
@@ -1109,6 +1170,7 @@ type savedState struct {
 	JobOrder  []string             `json:"job_order"`
 	Pipelines map[string]*Pipeline `json:"pipelines"`
 	Jobs      map[string]*Job      `json:"jobs"`
+	Deploys   []*Deployment        `json:"deployments,omitempty"`
 }
 
 // markDirty wird immer unter s.mu aufgerufen.
@@ -1146,7 +1208,7 @@ func (s *Server) saver() {
 
 func (s *Server) save() {
 	s.mu.Lock()
-	b, _ := json.Marshal(savedState{s.landings, s.landOrder, s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs})
+	b, _ := json.Marshal(savedState{s.landings, s.landOrder, s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs, s.deployments})
 	s.mu.Unlock()
 	tmp := filepath.Join(s.dataDir, "state.json.tmp")
 	err := writeSynced(tmp, b)
@@ -1195,6 +1257,7 @@ func (s *Server) load() {
 	if st.Landings != nil {
 		s.landings, s.landOrder = st.Landings, st.LandOrder
 	}
+	s.deployments = st.Deploys
 	// Läufe, die beim Beenden liefen, kommen zurück in die Warteschlange.
 	for _, j := range s.jobs {
 		if j.Status == "running" {
@@ -1279,6 +1342,7 @@ func (s *Server) aufraeumen(behalte int) {
 			geschuetzt[l.PipelineID] = true
 		}
 	}
+	deploys := s.deployJobs()
 	letzter := map[string]bool{}
 	jeRepo := map[string]int{}
 	weg := map[string]bool{}
@@ -1289,7 +1353,7 @@ func (s *Server) aufraeumen(behalte int) {
 			letzter[branch] = true
 			continue
 		}
-		if p.Status == "running" || geschuetzt[p.ID] {
+		if p.Status == "running" || p.Status == "manual" || geschuetzt[p.ID] || haeltDeploy(p, deploys) {
 			continue
 		}
 		jeRepo[p.Repo]++
@@ -1302,6 +1366,7 @@ func (s *Server) aufraeumen(behalte int) {
 			}
 			delete(s.jobs, jid)
 			os.Remove(s.logPath(jid))
+			os.Remove(s.artefaktPfad(jid))
 		}
 		delete(s.pipelines, p.ID)
 		weg[p.ID] = true
@@ -1318,7 +1383,7 @@ func (s *Server) aufraeumen(behalte int) {
 	// Der Planer braucht nur Jobs, die noch nicht fertig sind.
 	s.jobOrder = slices.DeleteFunc(s.jobOrder, func(id string) bool {
 		j := s.jobs[id]
-		return j == nil || (j.Status != "queued" && j.Status != "running")
+		return j == nil || (j.Status != "queued" && j.Status != "running" && j.Status != "created" && j.Status != "manual")
 	})
 	if len(weg) == 0 {
 		return

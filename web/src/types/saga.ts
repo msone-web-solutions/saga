@@ -1,5 +1,5 @@
-export type JobStatus = 'queued' | 'running' | 'success' | 'failed' | 'canceled';
-export type RunStatus = 'running' | 'success' | 'failed' | 'superseded' | 'skipped' | 'gelandet';
+export type JobStatus = 'created' | 'manual' | 'queued' | 'running' | 'success' | 'failed' | 'canceled' | 'skipped';
+export type RunStatus = 'running' | 'manual' | 'success' | 'failed' | 'superseded' | 'skipped' | 'gelandet';
 
 export type Job = {
     id: string;
@@ -19,7 +19,34 @@ export type Job = {
     exit_code: number;
     start_ms: number;
     duration_ms: number;
+    stage?: string;
+    when?: string;
+    tags?: string[];
+    umgebung?: string;
+    allow_failure?: boolean;
+    artefakte?: string[];
+    artefakt_bytes?: number;
+    artefakt_von?: string;
+    uebernommen?: string;
+    gestartet_von?: string;
+    ersetzt?: string;
+    ersetzt_durch?: string;
 };
+
+export type Deployment = {
+    id: string;
+    repo: string;
+    umgebung: string;
+    sha: string;
+    ref: string;
+    job_id: string;
+    pipeline_id: string;
+    von?: string;
+    zeit: string;
+    status: 'success' | 'failed';
+};
+
+export type Umgebung = { name: string; aktuell: Deployment | null; historie: Deployment[] };
 
 export type Run = {
     id: string;
@@ -33,6 +60,9 @@ export type Run = {
     created: string;
     finished?: string;
     jobs?: Job[];
+    quelle?: string;
+    stages?: string[];
+    hinweise?: string[];
 };
 
 export type Runner = { name: string; slots: number; busy: number; connected: string };

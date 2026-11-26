@@ -36,12 +36,61 @@ export function JobChip({ job }: { job: Job }) {
         >
             <span className={cn('text-[10px]', statusClass[job.status])}>●</span>
             <span className="font-medium">{job.name}</span>
+            {job.umgebung && <span className="text-muted-foreground">⇢ {job.umgebung}</span>}
+            {job.uebernommen && <span className="text-muted-foreground">übernommen</span>}
             <span className="text-muted-foreground tabular-nums">
                 {job.sandbox ? `${job.sandbox} · ` : ''}
                 {job.started ? `Start ${ms(job.start_ms)}` : statusLabel[job.status]}
                 {job.started && job.finished ? ` · ${ms(job.duration_ms)}` : ''}
             </span>
         </Link>
+    );
+}
+
+/** Jobs eines Laufs, nach Stufen gruppiert; wiederholte Jobs zeigen nur die neueste Fassung. */
+export function JobListe({ jobs }: { jobs?: Job[] }) {
+    const aktiv = (jobs ?? []).filter((j) => !j.ersetzt_durch);
+    if (aktiv.length === 0) {
+        return null;
+    }
+    const stufen: { name: string; jobs: Job[] }[] = [];
+    for (const j of aktiv) {
+        const name = j.stage ?? '';
+        const letzte = stufen[stufen.length - 1];
+        if (letzte && letzte.name === name) {
+            letzte.jobs.push(j);
+        } else {
+            stufen.push({ name, jobs: [j] });
+        }
+    }
+    return (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {stufen.map((st, i) => (
+                <div key={`${st.name}-${i}`} className="flex flex-wrap items-center gap-1.5">
+                    {i > 0 && <span className="text-xs text-muted-foreground">→</span>}
+                    {stufen.length > 1 && st.name && <span className="text-[10px] text-muted-foreground">{st.name}</span>}
+                    {st.jobs.map((j) => (
+                        <JobChip key={j.id} job={j} />
+                    ))}
+                </div>
+            ))}
+        </div>
+    );
+}
+
+export function Hinweise({ hinweise }: { hinweise?: string[] }) {
+    if (!hinweise || hinweise.length === 0) {
+        return null;
+    }
+    return (
+        <details className="mt-2 text-xs text-muted-foreground">
+            <summary className="cursor-pointer">{hinweise.length} Hinweis{hinweise.length > 1 ? 'e' : ''} zur Pipeline</summary>
+            <ul className="mt-1 list-disc pl-5">
+                {hinweise.map((h) => (
+                    <li key={h}>{h}</li>
+                ))}
+            </ul>
+        </details>
     );
 }
 
@@ -63,13 +112,8 @@ export function RunRow({ run }: { run: Run }) {
             </div>
             <div className="mt-1 truncate text-sm">{run.message}</div>
             {run.note && <div className="text-xs text-muted-foreground">{run.note}</div>}
-            {run.jobs && run.jobs.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                    {run.jobs.map((j) => (
-                        <JobChip key={j.id} job={j} />
-                    ))}
-                </div>
-            )}
+            <JobListe jobs={run.jobs} />
+            <Hinweise hinweise={run.hinweise} />
         </div>
     );
 }
