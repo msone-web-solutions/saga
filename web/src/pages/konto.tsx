@@ -2,6 +2,8 @@ import { KeyRound, Trash2 } from 'lucide-react';
 import type { FormEvent } from 'react';
 import { useState } from 'react';
 import AppearanceTabs from '@/components/appearance-tabs';
+import type { SSHSchluessel } from '@/components/ssh-schluessel';
+import { SSHSchluesselVerwaltung } from '@/components/ssh-schluessel';
 import Heading from '@/components/heading';
 import PasswordInput from '@/components/password-input';
 import { Button } from '@/components/ui/button';
@@ -23,7 +25,7 @@ function Abschnitt({ titel, text, children }: { titel: string; text: string; chi
     );
 }
 
-export default function Konto({ passkeys }: { passkeys: Passkey[] }) {
+export default function Konto({ passkeys, ssh }: { passkeys: Passkey[]; ssh: SSHSchluessel[] }) {
     const { auth } = usePage().props;
     const [name, setName] = useState('');
     const [meldung, setMeldung] = useState('');
@@ -103,6 +105,10 @@ export default function Konto({ passkeys }: { passkeys: Passkey[] }) {
                     <p className="text-sm text-muted-foreground">Dieser Browser unterstützt keine Passkeys.</p>
                 )}
                 {meldung && <p className="text-sm" role="status">{meldung}</p>}
+            </Abschnitt>
+
+            <Abschnitt titel="SSH-Schlüssel" text="Für git clone und push über ssh:// – ohne Token.">
+                <SSHSchluesselVerwaltung liste={ssh ?? []} />
             </Abschnitt>
 
             <Abschnitt titel="Passwort" text="Nach dem Ändern sind alle anderen Sitzungen abgemeldet.">

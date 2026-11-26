@@ -56,15 +56,17 @@ type passkeyEintrag struct {
 }
 
 type nutzer struct {
-	Name        string           `json:"name"`
-	Admin       bool             `json:"admin,omitempty"`
-	Erstellt    time.Time        `json:"erstellt"`
-	PwHash      string           `json:"pw_hash,omitempty"`
-	PwStand     int              `json:"pw_stand"` // steigt bei jedem Passwortwechsel: alte Sitzungen enden
-	Handle      string           `json:"handle"`   // WebAuthn-User-Handle (zufällig, base64url)
-	Passkeys    []passkeyEintrag `json:"passkeys,omitempty"`
-	EinrichtSHA string           `json:"einricht_sha,omitempty"`
-	EinrichtBis time.Time        `json:"einricht_bis,omitzero"`
+	Name          string           `json:"name"`
+	Admin         bool             `json:"admin,omitempty"`
+	Erstellt      time.Time        `json:"erstellt"`
+	PwHash        string           `json:"pw_hash,omitempty"`
+	PwStand       int              `json:"pw_stand"` // steigt bei jedem Passwortwechsel: alte Sitzungen enden
+	Handle        string           `json:"handle"`   // WebAuthn-User-Handle (zufällig, base64url)
+	Passkeys      []passkeyEintrag `json:"passkeys,omitempty"`
+	SSHSchluessel []sshSchluessel  `json:"ssh_schluessel,omitempty"`
+	Quelle        string           `json:"quelle,omitempty"` // leer: lokal; ldap: Passwort prüft das Verzeichnis
+	EinrichtSHA   string           `json:"einricht_sha,omitempty"`
+	EinrichtBis   time.Time        `json:"einricht_bis,omitzero"`
 }
 
 // waNutzer erfüllt webauthn.User.
@@ -161,6 +163,25 @@ func (t *nutzerStore) alle() []nutzer {
 	return slices.Clone(t.liste)
 }
 
+// anlegen fügt einen Benutzer hinzu, falls es ihn noch nicht gibt.
+func (t *nutzerStore) anlegen(n nutzer) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.frisch()
+	if slices.ContainsFunc(t.liste, func(x nutzer) bool { return x.Name == n.Name }) {
+		return nil
+	}
+	l := append(slices.Clone(t.liste), n)
+	if err := writeNutzer(t.path, l); err != nil {
+		return err
+	}
+	t.liste = l
+	if fi, err := os.Stat(t.path); err == nil {
+		t.mtime, t.size = fi.ModTime(), fi.Size()
+	}
+	return nil
+}
+
 // aendern ändert genau einen Benutzer und schreibt die Datei.
 func (t *nutzerStore) aendern(name string, f func(n *nutzer) error) error {
 	t.mu.Lock()
@@ -221,7 +242,8 @@ type fehlversuch struct {
 
 type anmeldeDienst struct {
 	nutzer *nutzerStore
-	pfad   string // data/sitzungen.json
+	pfad   string      // data/sitzungen.json
+	ldap   *ldapKonfig // nil: nur lokale Benutzer
 
 	mu         sync.Mutex
 	sitzungen  map[string]*sitzung // Schlüssel: SHA-256 der Sitzungs-ID
@@ -536,6 +558,29 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 			return
 		}
 		n, ok := a.nutzer.lies(in.Name)
+		if a.ldap != nil && (!ok || n.Quelle == "ldap") {
+			// Benutzer aus dem Verzeichnis: das Passwort prüft LDAP, nie Saga.
+			gut, err := a.ldap.pruefen(in.Name, in.Passwort)
+			if err != nil {
+				log.Printf("anmeldung: LDAP-Fehler für %q: %v", in.Name, err)
+				fehlerJSON(w, http.StatusBadGateway, "Das Verzeichnis (LDAP) antwortet nicht. Bitte später erneut versuchen.")
+				return
+			}
+			if !gut {
+				a.fehlschlag(keys...)
+				log.Printf("anmeldung: LDAP-Fehlversuch für %q von %s", in.Name, ip)
+				fehlerJSON(w, http.StatusUnauthorized, "Benutzername oder Passwort stimmt nicht.")
+				return
+			}
+			if !ok {
+				a.nutzer.anlegen(nutzer{Name: in.Name, Quelle: "ldap", Erstellt: time.Now().UTC(), Handle: zufall(32)})
+				n, _ = a.nutzer.lies(in.Name)
+				log.Printf("anmeldung: %s aus LDAP übernommen", in.Name)
+			}
+			a.erfolg(keys...)
+			a.anmelden(w, r, n)
+			return
+		}
 		hash := blindHash
 		if ok && n.PwHash != "" {
 			hash = []byte(n.PwHash)
@@ -619,6 +664,10 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 			fehlerJSON(w, http.StatusTooManyRequests, "Zu viele Fehlversuche. Bitte später erneut versuchen.")
 			return
 		}
+		if n.Quelle == "ldap" {
+			fehlerJSON(w, http.StatusConflict, "Das Passwort kommt aus dem Verzeichnis (LDAP) – dort ändern.")
+			return
+		}
 		if n.PwHash == "" || bcrypt.CompareHashAndPassword([]byte(n.PwHash), []byte(in.Alt)) != nil {
 			a.fehlschlag("pw:" + n.Name)
 			fehlerJSON(w, http.StatusUnauthorized, "Das aktuelle Passwort stimmt nicht.")
@@ -644,6 +693,70 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 		}
 		a.mu.Unlock()
 		log.Printf("anmeldung: %s hat das Passwort geändert", n.Name)
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("GET /auth/ssh", func(w http.ResponseWriter, r *http.Request) {
+		_, n, ok := a.angemeldet(w, r)
+		if !ok {
+			return
+		}
+		out := []sshSchluessel{}
+		out = append(out, n.SSHSchluessel...)
+		writeJSON(w, out)
+	})
+
+	mux.HandleFunc("POST /auth/ssh", func(w http.ResponseWriter, r *http.Request) {
+		_, n, ok := a.angemeldet(w, r)
+		if !ok {
+			return
+		}
+		var in struct{ Name, Schluessel string }
+		if !eingang(w, r, &in) {
+			return
+		}
+		k, err := sshSchluesselLesen(in.Schluessel)
+		if err != nil {
+			fehlerJSON(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		if t := strings.TrimSpace(in.Name); t != "" && len(t) <= 60 {
+			k.Name = t
+		}
+		for _, x := range a.nutzer.alle() {
+			for _, y := range x.SSHSchluessel {
+				if y.Fingerprint == k.Fingerprint {
+					fehlerJSON(w, http.StatusConflict, "Dieser Schlüssel ist schon hinterlegt.")
+					return
+				}
+			}
+		}
+		a.nutzer.aendern(n.Name, func(x *nutzer) error {
+			x.SSHSchluessel = append(x.SSHSchluessel, k)
+			return nil
+		})
+		log.Printf("anmeldung: %s hat einen SSH-Schlüssel hinterlegt (%s)", n.Name, k.Fingerprint)
+		writeJSON(w, k)
+	})
+
+	mux.HandleFunc("DELETE /auth/ssh", func(w http.ResponseWriter, r *http.Request) {
+		_, n, ok := a.angemeldet(w, r)
+		if !ok || !eingang(w, r, nil) {
+			return
+		}
+		fp := r.URL.Query().Get("fp")
+		err := a.nutzer.aendern(n.Name, func(x *nutzer) error {
+			i := slices.IndexFunc(x.SSHSchluessel, func(k sshSchluessel) bool { return k.Fingerprint == fp })
+			if i < 0 {
+				return errors.New("kein solcher Schlüssel")
+			}
+			x.SSHSchluessel = slices.Delete(x.SSHSchluessel, i, i+1)
+			return nil
+		})
+		if err != nil {
+			fehlerJSON(w, http.StatusNotFound, err.Error())
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 

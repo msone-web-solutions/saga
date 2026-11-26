@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -197,7 +198,32 @@ func runServer(args []string) {
 	hosts := fs.String("hosts", "", "weitere erlaubte Host-Namen, kommagetrennt (Schutz gegen DNS-Rebinding)")
 	iso := fs.String("isolation", "container", "Mindest-Isolation für alle Jobs: container oder vm (nur Firecracker-Runner)")
 	artTage := fs.Int("artefakte-tage", 30, "Artefakte ohne expire_in verfallen nach so vielen Tagen")
+	sshAddr := fs.String("ssh", "", "Adresse für Git über SSH, z. B. :2222 (leer = aus)")
+	var lk ldapKonfig
+	fs.StringVar(&lk.URL, "ldap-url", "", "LDAP-Server für die Anmeldung, z. B. ldaps://ldap.firma.de (leer = aus)")
+	fs.StringVar(&lk.Basis, "ldap-basis", "", "Suchbasis, z. B. ou=people,dc=firma,dc=de")
+	fs.StringVar(&lk.Filter, "ldap-filter", "(uid=%s)", "Suchfilter, %s = Benutzername (z. B. (sAMAccountName=%s) für Active Directory)")
+	fs.StringVar(&lk.BindDN, "ldap-bind-dn", "", "Dienstkonto zum Suchen (leer = anonym)")
+	ldapPW := fs.String("ldap-bind-pw-datei", "", "Datei mit dem Passwort des Dienstkontos")
+	fs.StringVar(&lk.Gruppe, "ldap-gruppe", "", "nur Mitglieder dieser Gruppe (DN) dürfen sich anmelden")
+	fs.BoolVar(&lk.StartTLS, "ldap-starttls", false, "ldap:// mit StartTLS")
+	ldapCA := fs.String("ldap-ca", "", "PEM-Datei mit der CA des LDAP-Servers (leer = System-CAs)")
 	fs.Parse(args)
+	if lk.URL != "" {
+		if !strings.HasPrefix(lk.URL, "ldaps://") && !lk.StartTLS {
+			log.Fatal("LDAP nur verschlüsselt: ldaps:// oder -ldap-starttls")
+		}
+		if *ldapPW != "" {
+			lk.BindPW = readTokenFile(*ldapPW)
+		}
+		if *ldapCA != "" {
+			pem, err := os.ReadFile(*ldapCA)
+			lk.CAs = x509.NewCertPool()
+			if err != nil || !lk.CAs.AppendCertsFromPEM(pem) {
+				log.Fatal("-ldap-ca nicht lesbar")
+			}
+		}
+	}
 
 	abs, _ := filepath.Abs(*data)
 	s, err := newServer(abs)
@@ -205,6 +231,10 @@ func runServer(args []string) {
 		log.Fatal(err)
 	}
 	s.artefakteTage = *artTage
+	if lk.URL != "" {
+		s.konten.ldap = &lk
+		log.Printf("Anmeldung zusätzlich über LDAP: %s", lk.URL)
+	}
 	if *iso == "vm" {
 		s.mindestIso = "vm"
 	}
@@ -233,6 +263,11 @@ func runServer(args []string) {
 		s.Close()
 		os.Exit(0)
 	}()
+	if *sshAddr != "" {
+		if err := s.sshStarten(*sshAddr); err != nil {
+			log.Fatal("SSH: ", err)
+		}
+	}
 	go s.waechter()
 	go s.zeitplanTakt()
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
@@ -509,22 +544,36 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 	if !isPush {
 		return
 	}
-	after := refs(dir)
+	s.nachPush(name, before, refs(dir))
+}
+
+// nachPush startet Läufe für geänderte Branches und neue oder versetzte Tags.
+func (s *Server) nachPush(name string, before, after map[string]string) {
 	var changed []string
 	for ref, sha := range after {
-		if strings.HasPrefix(ref, "refs/heads/") && before[ref] != sha {
+		if (strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/tags/")) && before[ref] != sha {
 			changed = append(changed, ref)
 		}
 	}
 	sort.Strings(changed)
 	for _, ref := range changed {
-		s.onPush(name, ref, before[ref], after[ref])
+		sha := after[ref]
+		if strings.HasPrefix(ref, "refs/tags/") {
+			// Annotierte Tags zeigen auf ein Tag-Objekt: gelaufen wird auf dem Commit.
+			if c := strings.TrimSpace(gitOutIn(s.repoDir(name), "rev-parse", "-q", "--verify", ref+"^{commit}")); c != "" {
+				sha = c
+			}
+		}
+		s.onPush(name, ref, before[ref], sha)
 	}
 }
 
 func (s *Server) onPush(repo, ref, old, sha string) {
 	plan := s.planeLauf(repo, sha, sha) // git-Aufrufe vor der Sperre
 	branch := strings.TrimPrefix(ref, "refs/heads/")
+	if tag, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
+		branch = "tags/" + tag // Tag-Läufe: CI_COMMIT_TAG, vertraut wie main
+	}
 	now := time.Now()
 	if old == "" {
 		old = "neu"

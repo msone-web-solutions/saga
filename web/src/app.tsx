@@ -36,7 +36,7 @@ const seite = <T,>(c: ComponentType<T>) => c as unknown as ComponentType<Props>;
 const routen: Route[] = [
     { muster: /^\/anmelden$/, component: 'anmelden', seite: seite(Anmelden), layout: null, oeffentlich: true, lader: async () => ({}) },
     { muster: /^\/einrichten$/, component: 'einrichten', seite: seite(Einrichten), layout: null, oeffentlich: true, lader: async () => ({}) },
-    { muster: /^\/konto$/, component: 'konto', seite: seite(Konto), layout: AppLayout, lader: async () => ({ passkeys: await json('/auth/passkeys') }) },
+    { muster: /^\/konto$/, component: 'konto', seite: seite(Konto), layout: AppLayout, lader: async () => ({ passkeys: await json('/auth/passkeys'), ssh: await json('/auth/ssh') }) },
     {
         muster: /^\/(?:dashboard)?$/,
         component: 'saga/leitstand',
