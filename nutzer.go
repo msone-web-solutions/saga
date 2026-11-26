@@ -1,0 +1,919 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/webauthn"
+	"golang.org/x/crypto/bcrypt"
+)
+
+// Anmeldung für Menschen in der Weboberfläche. Maschinen (git, Runner, Agenten,
+// CLI) melden sich weiter mit Tokens an. Menschen haben Benutzername, Passwort
+// und Passkeys; die Sitzung lebt in einem HttpOnly-Cookie mit SameSite=Strict,
+// schreibende Aufrufe brauchen zusätzlich das CSRF-Token der Sitzung im Header.
+//
+// Angelegt wird ein Benutzer nur über die Befehlszeile (saga nutzer neu). Sie gibt
+// einen Einmal-Link aus, mit dem der Benutzer selbst sein Passwort setzt – kein
+// Passwort läuft je über die Befehlszeile oder ein Log.
+
+const (
+	sitzungCookie   = "saga_sitzung"
+	zeremonieCookie = "saga_passkey"
+	sitzungLeerlauf = 12 * time.Hour
+	sitzungHoechst  = 7 * 24 * time.Hour
+	einrichtFrist   = 24 * time.Hour
+	pwMin, pwMax    = 12, 72 // bcrypt liest höchstens 72 Byte
+	bcryptKosten    = 12
+)
+
+type passkeyEintrag struct {
+	ID       string              `json:"id"` // base64url der Credential-ID
+	Name     string              `json:"name"`
+	Erstellt time.Time           `json:"erstellt"`
+	Zuletzt  *time.Time          `json:"zuletzt,omitempty"`
+	Cred     webauthn.Credential `json:"cred"`
+}
+
+type nutzer struct {
+	Name        string           `json:"name"`
+	Admin       bool             `json:"admin,omitempty"`
+	Erstellt    time.Time        `json:"erstellt"`
+	PwHash      string           `json:"pw_hash,omitempty"`
+	PwStand     int              `json:"pw_stand"` // steigt bei jedem Passwortwechsel: alte Sitzungen enden
+	Handle      string           `json:"handle"`   // WebAuthn-User-Handle (zufällig, base64url)
+	Passkeys    []passkeyEintrag `json:"passkeys,omitempty"`
+	EinrichtSHA string           `json:"einricht_sha,omitempty"`
+	EinrichtBis time.Time        `json:"einricht_bis,omitzero"`
+}
+
+// waNutzer erfüllt webauthn.User.
+type waNutzer struct{ n *nutzer }
+
+func (w waNutzer) WebAuthnID() []byte {
+	b, _ := base64.RawURLEncoding.DecodeString(w.n.Handle)
+	return b
+}
+func (w waNutzer) WebAuthnName() string        { return w.n.Name }
+func (w waNutzer) WebAuthnDisplayName() string { return w.n.Name }
+func (w waNutzer) WebAuthnCredentials() []webauthn.Credential {
+	out := make([]webauthn.Credential, len(w.n.Passkeys))
+	for i, p := range w.n.Passkeys {
+		out[i] = p.Cred
+	}
+	return out
+}
+
+// ---------- Ablage data/nutzer.json ----------
+
+type nutzerStore struct {
+	path  string
+	mu    sync.Mutex
+	mtime time.Time
+	size  int64
+	liste []nutzer
+}
+
+func readNutzer(path string) ([]nutzer, error) {
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var l []nutzer
+	if err := json.Unmarshal(b, &l); err != nil {
+		return nil, fmt.Errorf("%s nicht lesbar: %v", path, err)
+	}
+	return l, nil
+}
+
+func writeNutzer(path string, l []nutzer) error {
+	sort.Slice(l, func(a, b int) bool { return l[a].Name < l[b].Name })
+	b, _ := json.MarshalIndent(l, "", "  ")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// frisch liest die Datei neu, wenn sie sich geändert hat (die Befehlszeile schreibt
+// auch, während der Server läuft). Aufruf unter t.mu.
+func (t *nutzerStore) frisch() {
+	fi, err := os.Stat(t.path)
+	if err != nil {
+		t.liste = nil
+		return
+	}
+	if fi.ModTime().Equal(t.mtime) && fi.Size() == t.size && t.liste != nil {
+		return
+	}
+	l, err := readNutzer(t.path)
+	if err != nil {
+		log.Printf("nutzer: %v – niemand kann sich anmelden", err)
+		l = []nutzer{}
+	}
+	t.liste, t.mtime, t.size = l, fi.ModTime(), fi.Size()
+}
+
+// lies gibt eine Kopie des Benutzers zurück.
+func (t *nutzerStore) lies(name string) (nutzer, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.frisch()
+	for _, n := range t.liste {
+		if n.Name == name {
+			return n, true
+		}
+	}
+	return nutzer{}, false
+}
+
+func (t *nutzerStore) alle() []nutzer {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.frisch()
+	return slices.Clone(t.liste)
+}
+
+// aendern ändert genau einen Benutzer und schreibt die Datei.
+func (t *nutzerStore) aendern(name string, f func(n *nutzer) error) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.frisch()
+	i := slices.IndexFunc(t.liste, func(n nutzer) bool { return n.Name == name })
+	if i < 0 {
+		return errors.New("unbekannter Benutzer")
+	}
+	l := slices.Clone(t.liste)
+	if err := f(&l[i]); err != nil {
+		return err
+	}
+	if err := writeNutzer(t.path, l); err != nil {
+		return err
+	}
+	t.liste = l
+	if fi, err := os.Stat(t.path); err == nil {
+		t.mtime, t.size = fi.ModTime(), fi.Size()
+	}
+	return nil
+}
+
+func sha(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
+}
+
+func zufall(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// ---------- Sitzungen ----------
+
+type sitzung struct {
+	Name    string    `json:"name"`
+	CSRF    string    `json:"csrf"`
+	Beginn  time.Time `json:"beginn"`
+	Zuletzt time.Time `json:"zuletzt"`
+	PwStand int       `json:"pw_stand"`
+	IP      string    `json:"ip"`
+}
+
+type zeremonie struct {
+	daten webauthn.SessionData
+	name  string // bei der Registrierung: wessen Passkey
+	bis   time.Time
+}
+
+type fehlversuch struct {
+	n   int
+	bis time.Time
+}
+
+type anmeldeDienst struct {
+	nutzer *nutzerStore
+	pfad   string // data/sitzungen.json
+
+	mu         sync.Mutex
+	sitzungen  map[string]*sitzung // Schlüssel: SHA-256 der Sitzungs-ID
+	zeremonien map[string]zeremonie
+	fehler     map[string]*fehlversuch
+	wa         map[string]*webauthn.WebAuthn // je Ursprung
+}
+
+func neuerAnmeldeDienst(data string) *anmeldeDienst {
+	a := &anmeldeDienst{
+		nutzer:     &nutzerStore{path: filepath.Join(data, "nutzer.json")},
+		pfad:       filepath.Join(data, "sitzungen.json"),
+		sitzungen:  map[string]*sitzung{},
+		zeremonien: map[string]zeremonie{},
+		fehler:     map[string]*fehlversuch{},
+		wa:         map[string]*webauthn.WebAuthn{},
+	}
+	if b, err := os.ReadFile(a.pfad); err == nil {
+		json.Unmarshal(b, &a.sitzungen)
+	}
+	return a
+}
+
+// speichern unter a.mu: Sitzungen überleben einen Neustart des Servers.
+func (a *anmeldeDienst) speichern() {
+	b, _ := json.Marshal(a.sitzungen)
+	tmp := a.pfad + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		os.Rename(tmp, a.pfad)
+	}
+}
+
+func istHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	// Ein Proxy auf demselben Rechner (Herd/nginx) darf TLS melden, sonst niemand.
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback() && r.Header.Get("X-Forwarded-Proto") == "https"
+}
+
+func clientIP(r *http.Request) string {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if f := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); f != "" {
+			return f
+		}
+	}
+	return host
+}
+
+func ursprung(r *http.Request) string {
+	if istHTTPS(r) {
+		return "https://" + r.Host
+	}
+	return "http://" + r.Host
+}
+
+// aktuelle Sitzung der Anfrage oder nil. Prüft Ablauf, Benutzer und Passwortstand.
+func (a *anmeldeDienst) sitzungVon(r *http.Request) (*sitzung, nutzer) {
+	c, err := r.Cookie(sitzungCookie)
+	if err != nil || len(c.Value) < 20 || len(c.Value) > 100 {
+		return nil, nutzer{}
+	}
+	key := sha(c.Value)
+	a.mu.Lock()
+	s := a.sitzungen[key]
+	jetzt := time.Now()
+	if s != nil && (jetzt.Sub(s.Zuletzt) > sitzungLeerlauf || jetzt.Sub(s.Beginn) > sitzungHoechst) {
+		delete(a.sitzungen, key)
+		a.speichern()
+		s = nil
+	}
+	if s != nil {
+		s.Zuletzt = jetzt
+	}
+	var kopie *sitzung
+	if s != nil {
+		k := *s
+		kopie = &k
+	}
+	a.mu.Unlock()
+	if kopie == nil {
+		return nil, nutzer{}
+	}
+	n, ok := a.nutzer.lies(kopie.Name)
+	if !ok || n.PwStand != kopie.PwStand {
+		a.abmelden(c.Value)
+		return nil, nutzer{}
+	}
+	return kopie, n
+}
+
+func (a *anmeldeDienst) anmelden(w http.ResponseWriter, r *http.Request, n nutzer) {
+	id := zufall(32)
+	s := &sitzung{Name: n.Name, CSRF: zufall(24), Beginn: time.Now(), Zuletzt: time.Now(), PwStand: n.PwStand, IP: clientIP(r)}
+	a.mu.Lock()
+	a.sitzungen[sha(id)] = s
+	a.speichern()
+	a.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: sitzungCookie, Value: id, Path: "/", HttpOnly: true, Secure: istHTTPS(r),
+		SameSite: http.SameSiteStrictMode, MaxAge: int(sitzungHoechst.Seconds())})
+	log.Printf("anmeldung: %s angemeldet von %s", n.Name, s.IP)
+	writeJSON(w, ichAntwort(n, s))
+}
+
+func (a *anmeldeDienst) abmelden(id string) {
+	a.mu.Lock()
+	delete(a.sitzungen, sha(id))
+	a.speichern()
+	a.mu.Unlock()
+}
+
+// alleAbmelden beendet alle Sitzungen eines Benutzers außer der genannten.
+func (a *anmeldeDienst) alleAbmelden(name, ausser string) {
+	a.mu.Lock()
+	for k, s := range a.sitzungen {
+		if s.Name == name && k != ausser {
+			delete(a.sitzungen, k)
+		}
+	}
+	a.speichern()
+	a.mu.Unlock()
+}
+
+func ichAntwort(n nutzer, s *sitzung) map[string]any {
+	return map[string]any{
+		"user": map[string]any{"id": n.Name, "name": n.Name, "email": "", "admin": n.Admin},
+		"csrf": s.CSRF,
+	}
+}
+
+// ---------- Schutz gegen Raten ----------
+
+func (a *anmeldeDienst) gesperrt(keys ...string) time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var rest time.Duration
+	for _, k := range keys {
+		if f := a.fehler[k]; f != nil {
+			rest = max(rest, time.Until(f.bis))
+		}
+	}
+	return rest
+}
+
+func (a *anmeldeDienst) fehlschlag(keys ...string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, k := range keys {
+		f := a.fehler[k]
+		if f == nil {
+			f = &fehlversuch{}
+			a.fehler[k] = f
+		}
+		f.n++
+		schwelle := 5 // je Benutzername
+		if strings.HasPrefix(k, "ip:") {
+			schwelle = 20 // je Adresse, über alle Namen (gegen Durchprobieren vieler Namen)
+		}
+		if f.n >= schwelle { // ab der Schwelle: 1 min, dann verdoppelt bis 15 min
+			d := time.Minute << min(f.n-schwelle, 4)
+			f.bis = time.Now().Add(min(d, 15*time.Minute))
+		}
+	}
+	if len(a.fehler) > 10000 { // Speicher begrenzen
+		for k, f := range a.fehler {
+			if time.Now().After(f.bis) {
+				delete(a.fehler, k)
+			}
+		}
+	}
+}
+
+func (a *anmeldeDienst) erfolg(keys ...string) {
+	a.mu.Lock()
+	for _, k := range keys {
+		delete(a.fehler, k)
+	}
+	a.mu.Unlock()
+}
+
+// ---------- WebAuthn ----------
+
+func (a *anmeldeDienst) webauthnFuer(r *http.Request) (*webauthn.WebAuthn, error) {
+	o := ursprung(r)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if w := a.wa[o]; w != nil {
+		return w, nil
+	}
+	u, _ := url.Parse(o)
+	w, err := webauthn.New(&webauthn.Config{RPID: u.Hostname(), RPDisplayName: "Saga", RPOrigins: []string{o}})
+	if err != nil {
+		return nil, err
+	}
+	a.wa[o] = w
+	return w, nil
+}
+
+func (a *anmeldeDienst) zeremonieMerken(w http.ResponseWriter, r *http.Request, d *webauthn.SessionData, name string) {
+	id := zufall(24)
+	a.mu.Lock()
+	for k, z := range a.zeremonien {
+		if time.Now().After(z.bis) {
+			delete(a.zeremonien, k)
+		}
+	}
+	a.zeremonien[sha(id)] = zeremonie{daten: *d, name: name, bis: time.Now().Add(5 * time.Minute)}
+	a.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: zeremonieCookie, Value: id, Path: "/auth/", HttpOnly: true, Secure: istHTTPS(r),
+		SameSite: http.SameSiteStrictMode, MaxAge: 300})
+}
+
+// zeremonieHolen gibt die Zeremonie genau einmal heraus.
+func (a *anmeldeDienst) zeremonieHolen(w http.ResponseWriter, r *http.Request) (zeremonie, bool) {
+	c, err := r.Cookie(zeremonieCookie)
+	if err != nil {
+		return zeremonie{}, false
+	}
+	http.SetCookie(w, &http.Cookie{Name: zeremonieCookie, Value: "", Path: "/auth/", MaxAge: -1, HttpOnly: true, Secure: istHTTPS(r), SameSite: http.SameSiteStrictMode})
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	z, ok := a.zeremonien[sha(c.Value)]
+	delete(a.zeremonien, sha(c.Value))
+	if !ok || time.Now().After(z.bis) {
+		return zeremonie{}, false
+	}
+	return z, true
+}
+
+// ---------- HTTP ----------
+
+func fehlerJSON(w http.ResponseWriter, code int, text string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"fehler": text})
+}
+
+// eingang prüft schreibende Aufrufe an /auth: JSON, gleicher Ursprung, begrenzte Größe.
+func eingang(w http.ResponseWriter, r *http.Request, ziel any) bool {
+	if o := r.Header.Get("Origin"); o != "" && o != ursprung(r) {
+		fehlerJSON(w, http.StatusForbidden, "fremder Ursprung")
+		return false
+	}
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		fehlerJSON(w, http.StatusForbidden, "fremder Ursprung")
+		return false
+	}
+	if ziel == nil {
+		return true
+	}
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		fehlerJSON(w, http.StatusUnsupportedMediaType, "JSON erwartet")
+		return false
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(ziel); err != nil {
+		fehlerJSON(w, http.StatusBadRequest, "Anfrage nicht lesbar")
+		return false
+	}
+	return true
+}
+
+// angemeldet liefert Sitzung und Benutzer; schreibende Aufrufe brauchen das CSRF-Token.
+func (a *anmeldeDienst) angemeldet(w http.ResponseWriter, r *http.Request) (*sitzung, nutzer, bool) {
+	s, n := a.sitzungVon(r)
+	if s == nil {
+		fehlerJSON(w, http.StatusUnauthorized, "nicht angemeldet")
+		return nil, nutzer{}, false
+	}
+	if r.Method != http.MethodGet && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Saga-CSRF")), []byte(s.CSRF)) != 1 {
+		fehlerJSON(w, http.StatusForbidden, "CSRF-Token fehlt oder ist falsch")
+		return nil, nutzer{}, false
+	}
+	return s, n, true
+}
+
+func pwPruefen(pw string) string {
+	switch {
+	case len(pw) < pwMin:
+		return fmt.Sprintf("Das Passwort braucht mindestens %d Zeichen.", pwMin)
+	case len(pw) > pwMax:
+		return fmt.Sprintf("Das Passwort darf höchstens %d Byte lang sein.", pwMax)
+	}
+	return ""
+}
+
+// Vergleichswert, damit unbekannte Namen genauso lange brauchen wie falsche Passwörter.
+var blindHash, _ = bcrypt.GenerateFromPassword([]byte("saga-blind-vergleich"), bcryptKosten)
+
+func (a *anmeldeDienst) routen(mux *http.ServeMux) {
+	mux.HandleFunc("GET /auth/ich", func(w http.ResponseWriter, r *http.Request) {
+		s, n := a.sitzungVon(r)
+		if s == nil {
+			fehlerJSON(w, http.StatusUnauthorized, "nicht angemeldet")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, ichAntwort(n, s))
+	})
+
+	mux.HandleFunc("POST /auth/anmelden", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Name, Passwort string }
+		if !eingang(w, r, &in) {
+			return
+		}
+		ip := clientIP(r)
+		keys := []string{"ip:" + ip, "name:" + strings.ToLower(in.Name)}
+		if rest := a.gesperrt(keys...); rest > 0 {
+			fehlerJSON(w, http.StatusTooManyRequests, fmt.Sprintf("Zu viele Fehlversuche. Bitte in %d s erneut versuchen.", int(rest.Seconds())+1))
+			return
+		}
+		n, ok := a.nutzer.lies(in.Name)
+		hash := blindHash
+		if ok && n.PwHash != "" {
+			hash = []byte(n.PwHash)
+		}
+		if bcrypt.CompareHashAndPassword(hash, []byte(in.Passwort)) != nil || !ok || n.PwHash == "" {
+			a.fehlschlag(keys...)
+			log.Printf("anmeldung: Fehlversuch für %q von %s", in.Name, ip)
+			fehlerJSON(w, http.StatusUnauthorized, "Benutzername oder Passwort stimmt nicht.")
+			return
+		}
+		a.erfolg(keys...)
+		a.anmelden(w, r, n)
+	})
+
+	mux.HandleFunc("POST /auth/abmelden", func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := a.angemeldet(w, r); !ok {
+			return
+		}
+		if c, err := r.Cookie(sitzungCookie); err == nil {
+			a.abmelden(c.Value)
+		}
+		http.SetCookie(w, &http.Cookie{Name: sitzungCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: istHTTPS(r), SameSite: http.SameSiteStrictMode})
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("POST /auth/einrichten", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Schluessel, Passwort string }
+		if !eingang(w, r, &in) {
+			return
+		}
+		ip := "ip:" + clientIP(r)
+		if rest := a.gesperrt(ip); rest > 0 {
+			fehlerJSON(w, http.StatusTooManyRequests, fmt.Sprintf("Zu viele Fehlversuche. Bitte in %d s erneut versuchen.", int(rest.Seconds())+1))
+			return
+		}
+		if m := pwPruefen(in.Passwort); m != "" {
+			fehlerJSON(w, http.StatusUnprocessableEntity, m)
+			return
+		}
+		want := sha(in.Schluessel)
+		var name string
+		for _, n := range a.nutzer.alle() {
+			if n.EinrichtSHA != "" && subtle.ConstantTimeCompare([]byte(n.EinrichtSHA), []byte(want)) == 1 && time.Now().Before(n.EinrichtBis) {
+				name = n.Name
+			}
+		}
+		if name == "" || in.Schluessel == "" {
+			a.fehlschlag(ip)
+			fehlerJSON(w, http.StatusUnauthorized, "Der Link ist ungültig oder abgelaufen. Bitte einen neuen anfordern (saga nutzer link).")
+			return
+		}
+		hash, err := bcrypt.GenerateFromPassword([]byte(in.Passwort), bcryptKosten)
+		if err != nil {
+			fehlerJSON(w, http.StatusInternalServerError, "Passwort konnte nicht gespeichert werden.")
+			return
+		}
+		err = a.nutzer.aendern(name, func(n *nutzer) error {
+			n.PwHash, n.EinrichtSHA, n.EinrichtBis = string(hash), "", time.Time{}
+			n.PwStand++
+			return nil
+		})
+		if err != nil {
+			fehlerJSON(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		a.alleAbmelden(name, "")
+		n, _ := a.nutzer.lies(name)
+		a.anmelden(w, r, n)
+	})
+
+	mux.HandleFunc("POST /auth/passwort", func(w http.ResponseWriter, r *http.Request) {
+		_, n, ok := a.angemeldet(w, r)
+		if !ok {
+			return
+		}
+		var in struct{ Alt, Neu string }
+		if !eingang(w, r, &in) {
+			return
+		}
+		if rest := a.gesperrt("pw:" + n.Name); rest > 0 {
+			fehlerJSON(w, http.StatusTooManyRequests, "Zu viele Fehlversuche. Bitte später erneut versuchen.")
+			return
+		}
+		if n.PwHash == "" || bcrypt.CompareHashAndPassword([]byte(n.PwHash), []byte(in.Alt)) != nil {
+			a.fehlschlag("pw:" + n.Name)
+			fehlerJSON(w, http.StatusUnauthorized, "Das aktuelle Passwort stimmt nicht.")
+			return
+		}
+		if m := pwPruefen(in.Neu); m != "" {
+			fehlerJSON(w, http.StatusUnprocessableEntity, m)
+			return
+		}
+		hash, _ := bcrypt.GenerateFromPassword([]byte(in.Neu), bcryptKosten)
+		a.nutzer.aendern(n.Name, func(x *nutzer) error {
+			x.PwHash = string(hash)
+			x.PwStand++
+			return nil
+		})
+		// Diese Sitzung bleibt (mit neuem Stand), alle anderen enden.
+		c, _ := r.Cookie(sitzungCookie)
+		a.alleAbmelden(n.Name, sha(c.Value))
+		a.mu.Lock()
+		if s := a.sitzungen[sha(c.Value)]; s != nil {
+			s.PwStand++
+			a.speichern()
+		}
+		a.mu.Unlock()
+		log.Printf("anmeldung: %s hat das Passwort geändert", n.Name)
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("GET /auth/passkeys", func(w http.ResponseWriter, r *http.Request) {
+		_, n, ok := a.angemeldet(w, r)
+		if !ok {
+			return
+		}
+		out := []map[string]any{}
+		for _, p := range n.Passkeys {
+			out = append(out, map[string]any{"id": p.ID, "name": p.Name, "erstellt": p.Erstellt, "zuletzt": p.Zuletzt})
+		}
+		writeJSON(w, out)
+	})
+
+	mux.HandleFunc("DELETE /auth/passkeys/{id}", func(w http.ResponseWriter, r *http.Request) {
+		_, n, ok := a.angemeldet(w, r)
+		if !ok || !eingang(w, r, nil) {
+			return
+		}
+		id := r.PathValue("id")
+		err := a.nutzer.aendern(n.Name, func(x *nutzer) error {
+			i := slices.IndexFunc(x.Passkeys, func(p passkeyEintrag) bool { return p.ID == id })
+			if i < 0 {
+				return errors.New("kein solcher Passkey")
+			}
+			x.Passkeys = slices.Delete(x.Passkeys, i, i+1)
+			return nil
+		})
+		if err != nil {
+			fehlerJSON(w, http.StatusNotFound, err.Error())
+			return
+		}
+		log.Printf("anmeldung: %s hat einen Passkey entfernt", n.Name)
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("POST /auth/passkey/neu/start", func(w http.ResponseWriter, r *http.Request) {
+		_, n, ok := a.angemeldet(w, r)
+		if !ok || !eingang(w, r, nil) {
+			return
+		}
+		wa, err := a.webauthnFuer(r)
+		if err != nil {
+			fehlerJSON(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		var aus []protocol.CredentialDescriptor
+		for _, c := range (waNutzer{&n}).WebAuthnCredentials() {
+			aus = append(aus, c.Descriptor())
+		}
+		opt, d, err := wa.BeginRegistration(waNutzer{&n},
+			webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired),
+			webauthn.WithExclusions(aus))
+		if err != nil {
+			fehlerJSON(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		a.zeremonieMerken(w, r, d, n.Name)
+		writeJSON(w, map[string]any{"optionen": opt})
+	})
+
+	mux.HandleFunc("POST /auth/passkey/neu/ende", func(w http.ResponseWriter, r *http.Request) {
+		_, n, ok := a.angemeldet(w, r)
+		if !ok {
+			return
+		}
+		var in struct {
+			Name    string          `json:"name"`
+			Antwort json.RawMessage `json:"antwort"`
+		}
+		if !eingang(w, r, &in) {
+			return
+		}
+		z, ok := a.zeremonieHolen(w, r)
+		if !ok || z.name != n.Name {
+			fehlerJSON(w, http.StatusBadRequest, "Die Anfrage ist abgelaufen. Bitte erneut versuchen.")
+			return
+		}
+		wa, err := a.webauthnFuer(r)
+		if err != nil {
+			fehlerJSON(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		parsed, err := protocol.ParseCredentialCreationResponseBytes(in.Antwort)
+		if err != nil {
+			fehlerJSON(w, http.StatusBadRequest, "Antwort des Passkeys nicht lesbar.")
+			return
+		}
+		cred, err := wa.CreateCredential(waNutzer{&n}, z.daten, parsed)
+		if err != nil {
+			fehlerJSON(w, http.StatusBadRequest, "Passkey wurde nicht bestätigt.")
+			return
+		}
+		name := strings.TrimSpace(in.Name)
+		if name == "" || len(name) > 60 {
+			name = "Passkey"
+		}
+		err = a.nutzer.aendern(n.Name, func(x *nutzer) error {
+			x.Passkeys = append(x.Passkeys, passkeyEintrag{ID: base64.RawURLEncoding.EncodeToString(cred.ID), Name: name, Erstellt: time.Now().UTC(), Cred: *cred})
+			return nil
+		})
+		if err != nil {
+			fehlerJSON(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		log.Printf("anmeldung: %s hat einen Passkey angelegt (%s)", n.Name, name)
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("POST /auth/passkey/anmelden/start", func(w http.ResponseWriter, r *http.Request) {
+		if !eingang(w, r, nil) {
+			return
+		}
+		wa, err := a.webauthnFuer(r)
+		if err != nil {
+			fehlerJSON(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		opt, d, err := wa.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
+		if err != nil {
+			fehlerJSON(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		a.zeremonieMerken(w, r, d, "")
+		writeJSON(w, map[string]any{"optionen": opt})
+	})
+
+	mux.HandleFunc("POST /auth/passkey/anmelden/ende", func(w http.ResponseWriter, r *http.Request) {
+		if !eingang(w, r, nil) {
+			return
+		}
+		ip := "ip:" + clientIP(r)
+		if rest := a.gesperrt(ip); rest > 0 {
+			fehlerJSON(w, http.StatusTooManyRequests, "Zu viele Fehlversuche. Bitte später erneut versuchen.")
+			return
+		}
+		z, ok := a.zeremonieHolen(w, r)
+		if !ok {
+			fehlerJSON(w, http.StatusBadRequest, "Die Anfrage ist abgelaufen. Bitte erneut versuchen.")
+			return
+		}
+		wa, err := a.webauthnFuer(r)
+		if err != nil {
+			fehlerJSON(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+		if err != nil {
+			fehlerJSON(w, http.StatusBadRequest, "Anfrage nicht lesbar")
+			return
+		}
+		parsed, err := protocol.ParseCredentialRequestResponseBytes(body)
+		if err != nil {
+			a.fehlschlag(ip)
+			fehlerJSON(w, http.StatusBadRequest, "Antwort des Passkeys nicht lesbar.")
+			return
+		}
+		var wer nutzer
+		cred, err := wa.ValidateDiscoverableLogin(func(rawID, handle []byte) (webauthn.User, error) {
+			h := base64.RawURLEncoding.EncodeToString(handle)
+			for _, n := range a.nutzer.alle() {
+				if n.Handle == h {
+					wer = n
+					return waNutzer{&wer}, nil
+				}
+			}
+			return nil, errors.New("unbekannter Passkey")
+		}, z.daten, parsed)
+		if err != nil || wer.Name == "" {
+			a.fehlschlag(ip)
+			log.Printf("anmeldung: Passkey abgelehnt von %s", clientIP(r))
+			fehlerJSON(w, http.StatusUnauthorized, "Dieser Passkey ist hier nicht bekannt.")
+			return
+		}
+		a.erfolg(ip)
+		id := base64.RawURLEncoding.EncodeToString(cred.ID)
+		a.nutzer.aendern(wer.Name, func(x *nutzer) error {
+			for i := range x.Passkeys {
+				if x.Passkeys[i].ID == id {
+					t := time.Now().UTC()
+					x.Passkeys[i].Zuletzt = &t
+					x.Passkeys[i].Cred.Authenticator.SignCount = cred.Authenticator.SignCount
+				}
+			}
+			return nil
+		})
+		n, _ := a.nutzer.lies(wer.Name)
+		a.anmelden(w, r, n)
+	})
+}
+
+// ---------- Befehl: saga nutzer ----------
+
+func runNutzer(args []string) {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "Aufruf: saga nutzer neu|link|liste|loeschen [-data ordner] [-name name] [-adresse https://saga.test]")
+		os.Exit(2)
+	}
+	fs := flag.NewFlagSet("nutzer "+args[0], flag.ExitOnError)
+	data := fs.String("data", "data", "Datenordner des Servers")
+	name := fs.String("name", "", "Benutzername")
+	admin := fs.Bool("admin", false, "Benutzer darf Repos löschen")
+	adresse := fs.String("adresse", "http://localhost:7420", "Adresse der Weboberfläche für den Einrichtungslink")
+	fs.Parse(args[1:])
+	pfad := filepath.Join(*data, "nutzer.json")
+	liste, err := readNutzer(pfad)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	link := func(n *nutzer) string {
+		k := zufall(32)
+		n.EinrichtSHA, n.EinrichtBis = sha(k), time.Now().Add(einrichtFrist).UTC()
+		return strings.TrimRight(*adresse, "/") + "/einrichten#" + k
+	}
+	i := slices.IndexFunc(liste, func(n nutzer) bool { return n.Name == *name })
+	switch args[0] {
+	case "neu":
+		if !repoName.MatchString(*name) {
+			fmt.Fprintln(os.Stderr, "-name fehlt oder ist ungültig (Buchstaben, Ziffern, . _ -)")
+			os.Exit(2)
+		}
+		if i >= 0 {
+			fmt.Fprintf(os.Stderr, "Benutzer %q gibt es schon – neuer Link: saga nutzer link -name %s\n", *name, *name)
+			os.Exit(1)
+		}
+		n := nutzer{Name: *name, Admin: *admin, Erstellt: time.Now().UTC(), Handle: zufall(32)}
+		l := link(&n)
+		liste = append(liste, n)
+		if err := writeNutzer(pfad, liste); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(l)
+		fmt.Fprintf(os.Stderr, "Benutzer %q angelegt. Der Link gilt 24 Stunden und nur einmal.\n", *name)
+	case "link":
+		if i < 0 {
+			fmt.Fprintf(os.Stderr, "kein Benutzer %q\n", *name)
+			os.Exit(1)
+		}
+		l := link(&liste[i])
+		if err := writeNutzer(pfad, liste); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(l)
+		fmt.Fprintln(os.Stderr, "Neuer Einrichtungslink (24 Stunden, einmal). Setzt beim Benutzen das Passwort neu und meldet alle Sitzungen ab.")
+	case "liste":
+		for _, n := range liste {
+			stand := "Passwort gesetzt"
+			if n.PwHash == "" {
+				stand = "wartet auf Einrichtung"
+			}
+			fmt.Printf("%-20s %-24s %d Passkey(s)%s  angelegt %s\n", n.Name, stand, len(n.Passkeys),
+				map[bool]string{true: "  admin", false: ""}[n.Admin], n.Erstellt.Local().Format("02.01.2006"))
+		}
+	case "loeschen":
+		if i < 0 {
+			fmt.Fprintf(os.Stderr, "kein Benutzer %q\n", *name)
+			os.Exit(1)
+		}
+		liste = slices.Delete(liste, i, i+1)
+		if err := writeNutzer(pfad, liste); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Printf("Benutzer %q gelöscht – seine Sitzungen enden sofort\n", *name)
+	default:
+		fmt.Fprintln(os.Stderr, "unbekannt:", args[0])
+		os.Exit(2)
+	}
+}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -25,9 +24,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 )
-
-//go:embed ui.html
-var uiHTML []byte
 
 // ---------- Datenmodell ----------
 
@@ -149,7 +145,8 @@ type Server struct {
 	changed   chan struct{} // wird bei jeder Zustandsänderung geschlossen und ersetzt
 
 	tokens      *tokenStore
-	hosts       []string // zusätzliche erlaubte Host-Namen (außer 127.0.0.1, localhost, ::1)
+	konten      *anmeldeDienst // Menschen in der Weboberfläche
+	hosts       []string       // zusätzliche erlaubte Host-Namen (außer 127.0.0.1, localhost, ::1)
 	landings    map[string]*Landing
 	landOrder   []string
 	landWorkers map[string]bool
@@ -227,9 +224,11 @@ func newServer(abs string) (*Server, error) {
 		changed:   make(chan struct{}),
 
 		tokens:      &tokenStore{path: filepath.Join(abs, "tokens.json")},
+		konten:      neuerAnmeldeDienst(abs),
 		landings:    map[string]*Landing{},
 		landWorkers: map[string]bool{},
 		quit:        make(chan struct{}),
+		halt:        make(chan struct{}),
 		saverDone:   make(chan struct{}),
 	}
 	s.evFile, _ = os.OpenFile(filepath.Join(abs, "events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
@@ -280,11 +279,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/events", s.apiEvents)
 	mux.HandleFunc("GET /api/jobs/{id}/log", s.apiJobLog)
 	mux.HandleFunc("GET /api/jobs/{id}", s.apiJob)
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Write(uiHTML)
-	})
+	s.konten.routen(mux)
+	mux.Handle("/", oberflaeche())
 	return s.anmeldung(mux)
 }
 

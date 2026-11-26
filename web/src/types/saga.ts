@@ -1,0 +1,159 @@
+export type JobStatus = 'queued' | 'running' | 'success' | 'failed' | 'canceled';
+export type RunStatus = 'running' | 'success' | 'failed' | 'superseded' | 'skipped' | 'gelandet';
+
+export type Job = {
+    id: string;
+    pipeline_id: string;
+    repo: string;
+    ref: string;
+    sha: string;
+    name: string;
+    image?: string;
+    script: string[];
+    status: JobStatus;
+    runner?: string;
+    sandbox?: string;
+    queued: string;
+    started?: string;
+    finished?: string;
+    exit_code: number;
+    start_ms: number;
+    duration_ms: number;
+};
+
+export type Run = {
+    id: string;
+    repo: string;
+    ref: string;
+    sha: string;
+    message: string;
+    author: string;
+    status: RunStatus;
+    note?: string;
+    created: string;
+    finished?: string;
+    jobs?: Job[];
+};
+
+export type Runner = { name: string; slots: number; busy: number; connected: string };
+
+export type SagaEvent = { seq: number; time: string; type: string; repo?: string; text: string };
+
+export type SagaState = {
+    runners: Runner[];
+    pipelines: Run[];
+    events: SagaEvent[];
+    queued: number;
+    running: number;
+    total_pipelines: number;
+    total_jobs: number;
+};
+
+export type Repo = {
+    name: string;
+    commits: number;
+    branches: { name: string; sha: string }[];
+};
+
+export type Commit = {
+    sha: string;
+    author: string;
+    time: string;
+    subject: string;
+    pipeline?: Run;
+};
+
+export type SagaPage<T> = { stream: string | null; down: boolean } & Partial<T>;
+
+export type MetricBucket = {
+    t: string;
+    pushes: number;
+    success: number;
+    failed: number;
+    superseded: number;
+    skipped: number;
+    running: number;
+    start_p50: number;
+    run_p50: number;
+    run_p95: number;
+};
+
+export type MetricJob = {
+    id: string;
+    name: string;
+    status: JobStatus;
+    sandbox?: string;
+    runner?: string;
+    start_ms: number;
+    duration_ms: number;
+};
+
+export type MetricRun = {
+    id: string;
+    repo: string;
+    ref: string;
+    sha: string;
+    status: RunStatus;
+    author: string;
+    message: string;
+    created: string;
+    finished?: string;
+    jobs: MetricJob[];
+};
+
+export type MetricHead = { repo: string; ref: string; sha: string; status: RunStatus; created: string };
+
+export type LandingStatus = 'wartet' | 'testet' | 'gelandet' | 'rot' | 'konflikt' | 'abgelehnt';
+
+export type Landing = {
+    id: string;
+    repo: string;
+    branch: string;
+    sha: string;
+    target: string;
+    by: string;
+    status: LandingStatus;
+    note?: string;
+    base?: string;
+    candidate?: string;
+    pipeline_id?: string;
+    attempts: number;
+    fast_forward?: boolean;
+    created: string;
+    finished?: string;
+};
+
+export type Metrics = {
+    now: string;
+    window_min: number;
+    bucket_s: number;
+    buckets: MetricBucket[];
+    recent: MetricRun[];
+    landings: Landing[];
+    heads: MetricHead[];
+    runners: Runner[];
+    events: SagaEvent[];
+    queued: number;
+    running: number;
+    total_pipelines: number;
+    total_jobs: number;
+    totals: {
+        pushes: number;
+        success: number;
+        failed: number;
+        superseded: number;
+        skipped: number;
+        jobs: number;
+        warm: number;
+        kalt: number;
+        gelandet: number;
+        land_offen: number;
+        land_p50: number;
+        land_p95: number;
+        start_p50: number;
+        start_p95: number;
+        run_p50: number;
+        run_p95: number;
+    };
+    server: { uptime_s: number; heap_mb: number; goroutines: number };
+};

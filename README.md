@@ -5,7 +5,7 @@ lokal (127.0.0.1), jeder Zugriff braucht ein Token. Karten #791, #793, #794.
 
 ## Starten
 
-    go build -o saga .
+    ./bauen.sh                         # baut web/ (React, Vite) und das Go-Binary, das die Oberfläche einbettet
     ./saga server                      # http://127.0.0.1:7420
     ./saga runner -name mac -slots 4   # zweites Terminal
 
@@ -33,6 +33,25 @@ Clients nehmen `SAGA_TOKEN` oder `~/.config/saga/token`. Git meldet sich über d
     git config --add credential.http://127.0.0.1:7420.helper '!/pfad/zu/saga credential'
 
 Fremde Host-Namen werden abgewiesen (DNS-Rebinding). Jobs laufen nur in Containern: ein Job ohne `image` wird abgelehnt.
+
+## Weboberfläche
+
+Saga ist eine einzige App: Die Oberfläche (React, Quellen in `web/`) steckt im Binary und läuft unter
+derselben Adresse wie Git und API, lokal https://saga.test (Herd-Proxy auf 127.0.0.1:7420, Server mit
+`-hosts saga.test`). Menschen melden sich mit Benutzername und Passwort oder Passkey an, Maschinen weiter
+mit Tokens. Benutzer legt nur die Befehlszeile an; sie gibt einen Einmal-Link aus (24 Stunden), mit dem
+der Benutzer selbst sein Passwort setzt:
+
+    ./saga nutzer neu -name marcel -adresse https://saga.test   # [-admin] darf Repos löschen
+    ./saga nutzer link -name marcel -adresse https://saga.test  # Passwort vergessen: neuer Link
+    ./saga nutzer liste | loeschen -name marcel
+
+Sitzungen: HttpOnly-Cookie mit SameSite=Strict, 12 Stunden Leerlauf, höchstens 7 Tage, Passwortwechsel
+beendet alle anderen Sitzungen. Schreibende Aufrufe brauchen das CSRF-Token der Sitzung. Ab 5 Fehlversuchen
+je Name bzw. 20 je Adresse sperrt die Anmeldung (1 bis 15 min). Eine Browser-Sitzung darf nie an Git- oder
+Runner-Pfade. Die Seite schickt eine strenge CSP (nur eigener Ursprung).
+
+Entwickeln an der Oberfläche: `cd web && npm run dev` (Vite leitet /api und /auth an 127.0.0.1:7420 weiter).
 
 ## Benutzen
 

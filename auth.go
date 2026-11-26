@@ -169,12 +169,24 @@ func (s *Server) anmeldung(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		if oberflaecheOeffentlich(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		tok := tokenAus(r)
+		if tok == "" && s.konten != nil {
+			if si, n := s.konten.sitzungVon(r); si != nil {
+				s.alsMensch(w, r, si, n, next)
+				return
+			}
+		}
 		e, ok := s.tokens.lookup(tok)
 		if !ok {
-			// Basic-Aufforderung: git fragt dann nach Zugangsdaten, der Browser zeigt einen Anmeldedialog.
-			w.Header().Set("WWW-Authenticate", `Basic realm="Saga", charset="UTF-8"`)
-			http.Error(w, "Anmeldung nötig: Token als Passwort (git) oder als Bearer-Header", http.StatusUnauthorized)
+			if strings.HasPrefix(r.URL.Path, "/git/") {
+				// Basic-Aufforderung: git fragt dann nach Zugangsdaten.
+				w.Header().Set("WWW-Authenticate", `Basic realm="Saga", charset="UTF-8"`)
+			}
+			http.Error(w, "Anmeldung nötig: Token als Passwort (git) oder als Bearer-Header, im Browser über /anmelden", http.StatusUnauthorized)
 			return
 		}
 		if len(e.Repos) > 0 {
@@ -196,6 +208,34 @@ func (s *Server) anmeldung(next http.Handler) http.Handler {
 		r.Header.Set("X-Saga-Rollen", strings.Join(e.Rollen, ","))
 		next.ServeHTTP(w, r)
 	})
+}
+
+// alsMensch lässt eine angemeldete Browser-Sitzung an die API: lesen und schreiben wie
+// ein Token mit Rolle schreiben (admin nur für Admins), nie an Runner- oder Git-Pfade.
+// Schreibende Aufrufe brauchen das CSRF-Token der Sitzung.
+func (s *Server) alsMensch(w http.ResponseWriter, r *http.Request, si *sitzung, n nutzer, next http.Handler) {
+	if strings.HasPrefix(r.URL.Path, "/runner/") || strings.HasPrefix(r.URL.Path, "/git/") {
+		http.Error(w, "Git und Runner nur mit Token", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Saga-CSRF")), []byte(si.CSRF)) != 1 {
+			http.Error(w, "CSRF-Token fehlt oder ist falsch", http.StatusForbidden)
+			return
+		}
+	}
+	rs := []string{"lesen", "schreiben"}
+	if n.Admin {
+		rs = append(rs, "admin")
+	}
+	if rolle := rolleFuer(r); rolle != "lesen" && rolle != "schreiben" && !slices.Contains(rs, rolle) {
+		http.Error(w, fmt.Sprintf("Benutzer %q fehlt die Rolle %q", n.Name, rolle), http.StatusForbidden)
+		return
+	}
+	r.Header.Del("Authorization")
+	r.Header.Set("X-Saga-Token", "nutzer:"+n.Name)
+	r.Header.Set("X-Saga-Rollen", strings.Join(rs, ","))
+	next.ServeHTTP(w, r)
 }
 
 // repoAusPfad: Repo einer Anfrage, die genau ein Repo betrifft. Alles Übergreifende
