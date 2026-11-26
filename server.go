@@ -374,6 +374,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/jobs/{id}/log", s.apiJobLog)
 	mux.HandleFunc("GET /api/jobs/{id}", s.apiJob)
 	mux.HandleFunc("POST /api/jobs/{id}/starten", s.apiJobStarten)
+	mux.HandleFunc("POST /api/pipelines/{id}/abbrechen", s.apiLaufAbbrechen)
 	mux.HandleFunc("POST /api/jobs/{id}/wiederholen", s.apiJobWiederholen)
 	mux.HandleFunc("GET /api/jobs/{id}/artefakt", s.apiArtefakt)
 	mux.HandleFunc("GET /api/repos/{repo}/umgebungen", s.apiUmgebungen)

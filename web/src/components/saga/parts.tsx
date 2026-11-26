@@ -1,4 +1,5 @@
-import { Link } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
+import { senden } from '@/lib/api';
 import { CircleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { clock, commitUrl, jobUrl, ms, repoUrl, short, statusClass, statusLabel } from '@/lib/saga';
@@ -109,6 +110,15 @@ export function RunRow({ run }: { run: Run }) {
                 <span className="text-xs text-muted-foreground">
                     {run.author} · {clock(run.created)} · {run.id}
                 </span>
+                {(run.status === 'running' || run.status === 'manual') && (
+                    <button
+                        type="button"
+                        className="ml-auto text-xs text-muted-foreground underline hover:text-foreground"
+                        onClick={() => void senden(`/api/pipelines/${run.id}/abbrechen`).then(() => router.reload())}
+                    >
+                        Lauf abbrechen
+                    </button>
+                )}
             </div>
             <div className="mt-1 truncate text-sm">{run.message}</div>
             {run.note && <div className="text-xs text-muted-foreground">{run.note}</div>}

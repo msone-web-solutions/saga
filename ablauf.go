@@ -404,3 +404,27 @@ func (s *Server) mainLauf(repo, sha, autor string, kandidat *Pipeline, note stri
 func gitShow(dir, rev, datei string) ([]byte, error) {
 	return exec.Command("git", "-C", dir, "show", rev+":"+datei).Output()
 }
+
+// apiLaufAbbrechen bricht alle offenen Jobs eines Laufs ab (GitLab: Cancel pipeline).
+func (s *Server) apiLaufAbbrechen(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.pipelines[r.PathValue("id")]
+	if p == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if p.Status != "running" && p.Status != "manual" {
+		http.Error(w, "Lauf ist schon fertig ("+p.Status+")", http.StatusConflict)
+		return
+	}
+	for _, j := range s.aktiveJobs(p) {
+		s.cancelJob(j)
+	}
+	now := time.Now()
+	p.Status, p.Finished = "canceled", &now
+	s.publish("pipeline", p.Repo, fmt.Sprintf("%s bricht Lauf %s ab (%s, %s)", wer(r), p.ID, p.Ref, short8(p.SHA)))
+	s.dispatch()
+	s.markDirty()
+	writeJSON(w, p)
+}
