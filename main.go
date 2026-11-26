@@ -8,7 +8,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "Aufruf: saga server|runner|wait|land|token|nutzer|geheimnis|zeitplan|lauf|mr|import|credential|last [Optionen]")
+		fmt.Fprintln(os.Stderr, "Aufruf: saga server|runner|wait|land|token|nutzer|geheimnis|zeitplan|lauf|mr|import|sicherung|credential|last [Optionen]")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -36,6 +36,8 @@ func main() {
 		runMR(os.Args[2:])
 	case "import":
 		runImport(os.Args[2:])
+	case "sicherung":
+		runSicherung(os.Args[2:])
 	case "credential":
 		runCredential(os.Args[2:])
 	default:
