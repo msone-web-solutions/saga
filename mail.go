@@ -78,8 +78,15 @@ func mailSenden(k smtpKonfig, a mailAuftrag) error {
 	if err != nil {
 		return err
 	}
-	c, err := smtp.Dial(k.Adresse)
+	// Feste Zeitgrenze: Ein hängender Server darf den Versand nicht für immer belegen.
+	conn, err := net.DialTimeout("tcp", k.Adresse, 15*time.Second)
 	if err != nil {
+		return err
+	}
+	conn.SetDeadline(time.Now().Add(60 * time.Second))
+	c, err := smtp.NewClient(conn, host)
+	if err != nil {
+		conn.Close()
 		return err
 	}
 	defer c.Close()

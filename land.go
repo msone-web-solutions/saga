@@ -649,6 +649,9 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	cfgVon := basis
 	plan := s.planeLauf(l.Repo, cand, cfgVon)
 	plan.aend = s.aenderungenFuer(l.Repo, cand, basis, plan.konf)
+	// exists im Zug: Dateien aus main zählen mit – sonst schaltete ein Branch einen
+	// Test aus main ab, indem er die Datei löscht, an der der Test hängt.
+	plan.aend.baumDazu(s.repoDir(l.Repo), basis, plan.konf)
 	// Geschützte Pfade (aus der Pipeline von main): Tests, Pipeline, Deploy-Skripte –
 	// ein Agent soll sie nicht selbst entschärfen können. Ändern darf sie nur, wer mit
 	// admin-Token landet.

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 func anfrage(t *testing.T, methode, url, token, body string) (int, string) {
@@ -34,6 +35,8 @@ func TestMergeRequestFreigabeUndLanden(t *testing.T) {
 	anna := neuesToken()
 	l, _ := readTokens(data + "/tokens.json")
 	admin, bot := neuesToken(), neuesToken()
+	// Persönliche Tokens gelten nur, solange es den Benutzer gibt.
+	writeNutzer(data+"/nutzer.json", []nutzer{{Name: "anna", Handle: zufall(32), Erstellt: time.Now()}})
 	writeTokens(data+"/tokens.json", append(l, tokenEintrag{Name: "anna-token", Rollen: []string{"schreiben"}, Hash: tokenHash(anna), Besitzer: "anna"},
 		tokenEintrag{Name: "admin", Rollen: []string{"schreiben", "admin"}, Hash: tokenHash(admin), Maschine: true},
 		tokenEintrag{Name: "bot", Rollen: []string{"schreiben"}, Hash: tokenHash(bot), Maschine: true}))

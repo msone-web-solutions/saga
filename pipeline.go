@@ -449,6 +449,11 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 			if rm["exists"] != nil && len(r.Exists) == 0 {
 				return nil, fmt.Errorf("rules:exists ist leer")
 			}
+			for _, m := range append(slices.Clone(r.Changes), r.Exists...) {
+				if err := globGueltig(m); err != nil {
+					return nil, fmt.Errorf("%s: rules: %v", name, err)
+				}
+			}
 			if len(r.Changes) > 50 || len(r.Exists) > 50 {
 				return nil, fmt.Errorf("rules: höchstens 50 Muster je changes/exists")
 			}

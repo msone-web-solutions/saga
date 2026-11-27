@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // rules:changes und rules:exists wie in GitLab.
@@ -24,6 +26,9 @@ type aenderungen struct {
 	dateien   []string            // geänderte Dateien (bekannt == true)
 	vergleich map[string][]string // compare_to-Ref → geänderte Dateien (fehlt: Ref unbekannt)
 	baum      []string            // alle Dateien im Commit (für exists)
+	// baumUnvollstaendig: zu groß oder nicht lesbar – exists gilt dann als zutreffend
+	// (lieber ein Job zu viel als ein still ausgelassener Test).
+	baumUnvollstaendig bool
 }
 
 // maxBaum: so viele Dateien liest Saga für exists höchstens.
@@ -47,17 +52,30 @@ func (s *Server) aenderungenFuer(repo, sha, vorher string, k *konfig) aenderunge
 			a.vergleich[ref] = d
 		}
 	}
-	if k.brauchtBaum() {
-		out, err := exec.Command("git", "-C", dir, "ls-tree", "-r", "-z", "--name-only", sha).Output()
-		if err == nil {
-			for _, f := range strings.Split(string(out), "\x00") {
-				if f != "" && len(a.baum) < maxBaum {
-					a.baum = append(a.baum, f)
-				}
-			}
-		}
-	}
+	a.baumDazu(dir, sha, k)
 	return a
+}
+
+// baumDazu nimmt die Dateien eines Commits in die Liste für exists auf.
+func (a *aenderungen) baumDazu(dir, sha string, k *konfig) {
+	if k == nil || !k.brauchtBaum() || strings.HasPrefix(sha, "-") {
+		return
+	}
+	out, err := exec.Command("git", "-C", dir, "ls-tree", "-r", "-z", "--name-only", sha).Output()
+	if err != nil {
+		a.baumUnvollstaendig = true
+		return
+	}
+	for _, f := range strings.Split(string(out), "\x00") {
+		if f == "" {
+			continue
+		}
+		if len(a.baum) >= maxBaum {
+			a.baumUnvollstaendig = true
+			return
+		}
+		a.baum = append(a.baum, f)
+	}
 }
 
 // geaenderteDateien: Dateien, die sich zwischen von und bis unterscheiden.
@@ -136,6 +154,9 @@ func (a aenderungen) changesPasst(r regel) bool {
 }
 
 func (a aenderungen) existsPasst(r regel) bool {
+	if a.baumUnvollstaendig {
+		return true
+	}
 	for _, f := range a.baum {
 		for _, m := range r.Exists {
 			if globPasst(m, f) {
@@ -157,9 +178,22 @@ func globPasst(muster, pfad string) bool {
 		re, _ = v.(*regexp.Regexp)
 	} else {
 		re, _ = regexp.Compile("^" + globRegex(muster) + "$")
-		globCache.Store(muster, re)
+		if globZahl.Add(1) < 10000 { // Speicher begrenzen
+			globCache.Store(muster, re)
+		}
 	}
 	return re != nil && re.MatchString(pfad)
+}
+
+var globZahl atomic.Int64
+
+// globGueltig: Muster beim Einlesen der Pipeline prüfen (statt den Job später still
+// auszulassen).
+func globGueltig(muster string) error {
+	if _, err := regexp.Compile("^" + globRegex(strings.TrimPrefix(muster, "/")) + "$"); err != nil {
+		return fmt.Errorf("Muster %q ungültig", muster)
+	}
+	return nil
 }
 
 func globRegex(m string) string {

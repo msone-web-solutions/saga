@@ -3,6 +3,7 @@ package main
 import (
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -96,4 +97,40 @@ php:
 		t.Fatalf("Push mit docs/ und composer.json: %v", got)
 	}
 	_ = r
+}
+
+// Im Merge-Train zählt für exists auch main: Ein Branch schaltet einen Test aus main
+// nicht ab, indem er die Datei löscht, an der der Test hängt.
+func TestExistsImZugMitMain(t *testing.T) {
+	s, _ := newTestServer(t, t.TempDir())
+	ts := httptest.NewServer(s.handler())
+	t.Cleanup(ts.Close)
+	work := t.TempDir()
+	git(t, work, "init", "-q", "-b", "main")
+	commitFile(t, work, ".gitlab-ci.yml", "default: { image: alpine:3.22 }\nphpunit:\n  script: x\n  rules: [{ exists: [phpunit.xml] }]\n", "Pipeline")
+	basis := commitFile(t, work, "phpunit.xml", "<x/>\n", "phpunit")
+	git(t, work, "push", "-q", ts.URL+"/git/app.git", "main")
+	git(t, work, "rm", "-q", "phpunit.xml")
+	git(t, work, "commit", "-q", "-m", "Test weg")
+	cand := strings.TrimSpace(git(t, work, "rev-parse", "HEAD"))
+	git(t, work, "push", "-q", ts.URL+"/git/app.git", "HEAD:refs/heads/agent/x")
+	pl := s.planeLauf("app", cand, basis)
+	pl.aend = s.aenderungenFuer("app", cand, basis, pl.konf)
+	pl.aend.baumDazu(s.repoDir("app"), basis, pl.konf)
+	jobs, _ := pl.konf.auswahl(laufKontext{Repo: "app", Ref: "land/agent/x", SHA: cand, Quelle: "merge_train", Aend: pl.aend}, nil)
+	if len(jobs) != 1 {
+		t.Fatalf("Test aus main im Zug ausgelassen: %d Jobs", len(jobs))
+	}
+}
+
+func TestUngueltigeMusterWerdenAbgelehnt(t *testing.T) {
+	for _, m := range []string{"[z-a]", "[]"} {
+		konf := "x:\n  image: alpine:3.22\n  script: x\n  rules: [{ changes: [\"" + m + "\"] }]\n"
+		if _, err := leseKonfig([]byte(konf), "gitlab"); err == nil {
+			t.Errorf("Muster %q angenommen", m)
+		}
+	}
+	if _, err := leseKonfig([]byte("x:\n  image: alpine:3.22\n  script: x\n  rules: [{ exists: [\"**/*.go\"] }]\n"), "gitlab"); err != nil {
+		t.Errorf("gültiges Muster abgelehnt: %v", err)
+	}
 }

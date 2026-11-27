@@ -202,7 +202,7 @@ func (s *Server) spiegelSchieben(sp Spiegel, token string) string {
 		auth := base64.StdEncoding.EncodeToString([]byte(sp.Benutzer + ":" + token))
 		konf = append(konf, [2]string{"http.extraHeader", "Authorization: Basic " + auth})
 	}
-	c.Env = append(append(c.Environ(), "GIT_TERMINAL_PROMPT=0"), gitKonfigEnv(konf)...)
+	c.Env = append(append(ohneProxyUmgebung(c.Environ()), "GIT_TERMINAL_PROMPT=0"), gitKonfigEnv(konf)...)
 	out, err := c.CombinedOutput()
 	if err != nil {
 		t := strings.TrimSpace(string(out))

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -131,8 +132,17 @@ func gitZiel(ctx context.Context, roh string) ([][2]string, error) {
 			return nil, fmt.Errorf("Ziel %s (%s) ist intern und nicht in -intern-ziele erlaubt", host, ip)
 		}
 	}
-	konf := [][2]string{{"http.followRedirects", "false"}, {"protocol.allow", "never"},
+	// Kein Proxy (sonst verbände der Proxy, nicht die geprüfte Adresse), keine Weiterleitungen.
+	konf := [][2]string{{"http.followRedirects", "false"}, {"http.proxy", ""}, {"protocol.allow", "never"},
 		{"protocol.https.allow", "always"}, {"protocol.http.allow", "always"}, {"protocol.ssh.allow", "always"}}
+	if u.Scheme == "ssh" {
+		// ssh verbindet mit der geprüften Adresse; der Host-Schlüssel gilt weiter für den Namen.
+		ip := ips[0].String()
+		konf = append(konf, [2]string{"core.sshCommand", "ssh -o HostName=" + ip + " -o HostKeyAlias=" + host})
+		if strings.ContainsAny(host, " \t'\"\\;$`") {
+			return nil, fmt.Errorf("Host %q ungültig", host)
+		}
+	}
 	if u.Scheme == "http" || u.Scheme == "https" {
 		port := u.Port()
 		if port == "" {
@@ -146,6 +156,15 @@ func gitZiel(ctx context.Context, roh string) ([][2]string, error) {
 		konf = append(konf, [2]string{"http.curloptResolve", host + ":" + port + ":" + ip})
 	}
 	return konf, nil
+}
+
+// ohneProxyUmgebung: git für Spiegel und Import ohne Proxy-Variablen des Servers.
+func ohneProxyUmgebung(env []string) []string {
+	return slices.DeleteFunc(env, func(e string) bool {
+		k, _, _ := strings.Cut(e, "=")
+		k = strings.ToLower(k)
+		return k == "http_proxy" || k == "https_proxy" || k == "all_proxy" || k == "no_proxy" || k == "git_proxy_command" || k == "git_ssh_command" || k == "git_ssh"
+	})
 }
 
 // gitKonfigEnv: Konfiguration für git über GIT_CONFIG_* (nie in der Befehlszeile).

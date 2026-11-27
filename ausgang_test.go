@@ -127,3 +127,21 @@ func TestAusgangSperreEnthaeltZusatz(t *testing.T) {
 		}
 	}
 }
+
+// Ein persönliches Token, dessen Benutzer es nicht mehr gibt, gilt nicht.
+func TestPersoenlichesTokenOhneBenutzer(t *testing.T) {
+	_, ts, _, data := qaLDAPServer(t)
+	tok := neuesToken()
+	l, _ := readTokens(filepath.Join(data, "tokens.json"))
+	writeTokens(filepath.Join(data, "tokens.json"), append(l, tokenEintrag{Name: "weg-token", Rollen: []string{"lesen"}, Hash: tokenHash(tok), Besitzer: "gibtsnicht"}))
+	if code, _ := anfrage(t, "GET", ts.URL+"/api/repos", tok, ""); code != 401 {
+		t.Fatalf("Token ohne Benutzer: %d", code)
+	}
+}
+
+func TestGitOhneProxyUmgebung(t *testing.T) {
+	env := ohneProxyUmgebung([]string{"PATH=/bin", "HTTPS_PROXY=http://p:1", "http_proxy=x", "GIT_SSH_COMMAND=evil", "HOME=/h"})
+	if strings.Join(env, " ") != "PATH=/bin HOME=/h" {
+		t.Fatalf("%v", env)
+	}
+}
