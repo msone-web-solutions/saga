@@ -52,6 +52,7 @@ func runRunner(args []string) {
 	executor := fs.String("executor", "container", "Ausführung: container (Docker, abgeschottet) oder firecracker (microVM je Job)")
 	ohneTags := fs.Bool("ohne-tags", true, "auch Jobs ohne tags annehmen (Standard: ja, mit Docker-Zugang: nein)")
 	socket := fs.Bool("docker-socket", false, "Jobs bekommen den Docker-Socket des Rechners (docker build/push) – nur auf einem eigenen Build-Rechner")
+	sperreArg := fs.String("ausgang-sperre", "", "weitere Ziele (IP oder Netz, kommagetrennt), die Jobs mit Netz nie erreichen – z. B. öffentliche Netze der Firma")
 	privileg := fs.Bool("privilegiert", false, "Begleit-Container docker:dind dürfen privilegiert laufen – nur auf einem eigenen Build-Rechner")
 	branches := fs.Bool("auch-branches", false, "Docker-Zugang auch für Branch-Läufe (Standard: nur main und Tags)")
 	fs.Parse(args)
@@ -85,6 +86,13 @@ func runRunner(args []string) {
 	cleanupSandboxes(prefix)
 	if err := ensureJobNetz(); err != nil {
 		log.Printf("WARNUNG: Job-Netz %s fehlt (%v) – Container-Jobs werden neu eingereiht, bis Docker läuft", jobNetz, err)
+	}
+	if netze, err := netzListe(*sperreArg); err != nil {
+		log.Fatalf("-ausgang-sperre: %v", err)
+	} else {
+		for _, n := range netze {
+			ausgangZusatz = append(ausgangZusatz, n.String())
+		}
 	}
 	if err := ensureAusgang(*images); err != nil {
 		log.Printf("WARNUNG: Ausgangs-Proxy fehlt (%v) – Jobs mit Netz werden neu eingereiht, bis er läuft", err)

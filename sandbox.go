@@ -11,6 +11,7 @@ import (
 	"hash/fnv"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -71,7 +72,7 @@ const (
 	jobNetz     = "saga-jobs"
 	ausgangNetz = "saga-netz"
 	ausgang     = "saga-ausgang"
-	ausgangTag  = "saga-ausgang:3"
+	ausgangTag  = "saga-ausgang:4"
 	proxyURL    = "http://saga-ausgang:8888"
 )
 
@@ -125,6 +126,26 @@ func ensureJobNetz() error {
 
 var jobNetzWarnung sync.Once
 
+// ausgangZusatz: weitere Ziele, die Jobs nie erreichen (Runner-Option -ausgang-sperre).
+var ausgangZusatz []string
+
+// ausgangSperre: Ziele, die der Proxy zusätzlich zu den privaten Netzen sperrt – die
+// eigenen öffentlichen Adressen dieses Rechners (sonst erreichte ein Job über sie
+// Dienste des Rechners) und -ausgang-sperre.
+func ausgangSperre() string {
+	var z []string
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsGlobalUnicast() && adresseErlaubtMit(n.IP, nil) {
+				z = append(z, n.IP.String())
+			}
+		}
+	}
+	z = append(z, ausgangZusatz...)
+	slices.Sort(z)
+	return strings.Join(slices.Compact(z), " ")
+}
+
 // ensureAusgang stellt Netz und Proxy für Jobs mit Netz bereit.
 func ensureAusgang(imagesDir string) error {
 	if err := ensureNetz(ausgangNetz); err != nil {
@@ -133,9 +154,11 @@ func ensureAusgang(imagesDir string) error {
 	ctx := context.Background()
 	// Läuft der richtige Proxy, hängt er an bridge (Internet) und nie am Job-Netz?
 	// Dazu kommen die eigenen Netze der Jobs mit netz: true.
-	if out, err := docker(ctx, "inspect", "-f", "{{.State.Running}} {{.Config.Image}} {{range $k, $v := .NetworkSettings.Networks}}{{$k}},{{end}}", ausgang); err == nil {
+	sperre := ausgangSperre()
+	kennung := fmt.Sprintf("%x", sha256.Sum256([]byte(sperre)))[:16]
+	if out, err := docker(ctx, "inspect", "-f", `{{.State.Running}} {{.Config.Image}} {{range $k, $v := .NetworkSettings.Networks}}{{$k}},{{end}} {{index .Config.Labels "saga.sperre"}}`, ausgang); err == nil {
 		f := strings.Fields(string(out))
-		if len(f) == 3 && f[0] == "true" && f[1] == ausgangTag && strings.HasPrefix(f[2], "bridge,") && !strings.Contains(","+f[2], ","+jobNetz+",") {
+		if len(f) == 4 && f[0] == "true" && f[1] == ausgangTag && strings.HasPrefix(f[2], "bridge,") && !strings.Contains(","+f[2], ","+jobNetz+",") && f[3] == kennung {
 			return nil
 		}
 	}
@@ -145,7 +168,8 @@ func ensureAusgang(imagesDir string) error {
 		}
 	}
 	docker(ctx, "rm", "-f", ausgang)
-	if out, err := docker(ctx, "run", "-d", "--name", ausgang, "--restart", "unless-stopped", "--cap-add", "NET_ADMIN", "--network", "bridge", ausgangTag); err != nil {
+	if out, err := docker(ctx, "run", "-d", "--name", ausgang, "--restart", "unless-stopped", "--cap-add", "NET_ADMIN", "--network", "bridge",
+		"--label", "saga.sperre="+kennung, "-e", "SAGA_SPERRE="+sperre, ausgangTag); err != nil {
 		return fmt.Errorf("Proxy starten: %v %s", err, out)
 	}
 	if out, err := docker(ctx, "network", "connect", ausgangNetz, ausgang); err != nil {

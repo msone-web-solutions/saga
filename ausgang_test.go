@@ -5,6 +5,7 @@ import (
 	"net"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -109,5 +110,20 @@ func TestPersoenlichesTokenEndetMitLDAPAustritt(t *testing.T) {
 	setze(false)
 	if code, _ := anfrage(t, "GET", ts.URL+"/api/repos", tok, ""); code != 401 {
 		t.Fatalf("Token nach Austritt: %d", code)
+	}
+}
+
+func TestAusgangSperreEnthaeltZusatz(t *testing.T) {
+	alt := ausgangZusatz
+	t.Cleanup(func() { ausgangZusatz = alt })
+	ausgangZusatz = []string{"9.9.9.0/24", "1.1.1.1/32", "1.1.1.1/32"}
+	s := ausgangSperre()
+	if !strings.Contains(s, "9.9.9.0/24") || strings.Count(s, "1.1.1.1/32") != 1 {
+		t.Fatalf("Sperre: %q", s)
+	}
+	for _, f := range strings.Fields(s) {
+		if ip := net.ParseIP(f); ip != nil && !adresseErlaubtMit(ip, nil) {
+			t.Fatalf("private Adresse in der Zusatzliste (die sperrt der Proxy ohnehin): %s", f)
+		}
 	}
 }

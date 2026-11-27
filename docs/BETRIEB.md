@@ -77,6 +77,8 @@ saga runner -name dind-1 -tags docker -privilegiert                    # Image-B
 
 - Jobs laufen nur in Containern, mit Grenzen (4 GB, 4 CPUs, 2048 Prozesse), ohne Netz – außer
   `netz: true` (GitLab-Format: Standard) über einen Ausgangs-Proxy, der interne Adressen sperrt.
+  Der Proxy sperrt außerdem die eigenen öffentlichen Adressen des Runner-Rechners und, mit
+  `saga runner -ausgang-sperre 203.0.113.0/24`, weitere Netze (z. B. öffentliche Adressen der Firma).
 - **Docker-Zugang** (`-docker-socket`, `-privilegiert`) heißt: der Job beherrscht den Rechner. Solche
   Runner nehmen nur Jobs mit passenden Tags und nur aus Läufen auf `main` und Tags – nie Branches
   oder Kandidaten im Merge-Train (`-auch-branches` hebt das bewusst auf). Eigener Rechner, keine
