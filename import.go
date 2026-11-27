@@ -43,6 +43,10 @@ func (s *Server) apiImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "name oder url ungültig (https/ssh, keine Zugangsdaten in der URL)", 422)
 		return
 	}
+	if _, err := gitZiel(r.Context(), a.URL); err != nil {
+		http.Error(w, err.Error(), 422)
+		return
+	}
 	if _, err := os.Stat(s.repoDir(a.Name)); err == nil {
 		http.Error(w, "Repo "+a.Name+" gibt es schon", 409)
 		return

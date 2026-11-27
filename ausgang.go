@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -139,7 +140,7 @@ func gitZiel(ctx context.Context, roh string) ([][2]string, error) {
 		// ssh verbindet mit der geprüften Adresse; der Host-Schlüssel gilt weiter für den Namen.
 		ip := ips[0].String()
 		konf = append(konf, [2]string{"core.sshCommand", "ssh -o HostName=" + ip + " -o HostKeyAlias=" + host})
-		if strings.ContainsAny(host, " \t'\"\\;$`") {
+		if !hostName.MatchString(host) {
 			return nil, fmt.Errorf("Host %q ungültig", host)
 		}
 	}
@@ -166,6 +167,9 @@ func ohneProxyUmgebung(env []string) []string {
 		return k == "http_proxy" || k == "https_proxy" || k == "all_proxy" || k == "no_proxy" || k == "git_proxy_command" || k == "git_ssh_command" || k == "git_ssh"
 	})
 }
+
+// hostName: Erlaubnisliste für Host-Namen, die in core.sshCommand landen.
+var hostName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,252}[A-Za-z0-9])?$|^[0-9a-fA-F:.]+$`)
 
 // gitKonfigEnv: Konfiguration für git über GIT_CONFIG_* (nie in der Befehlszeile).
 func gitKonfigEnv(paare [][2]string) []string {

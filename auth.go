@@ -292,6 +292,12 @@ func hatRolle(r *http.Request, rolle string) bool {
 }
 
 // wer liefert den Namen des angemeldeten Tokens (für Ereignisse und Landungen).
+// nutzerDa: gibt es den Benutzer im Datenordner?
+func nutzerDa(data, name string) bool {
+	l, err := readNutzer(filepath.Join(data, "nutzer.json"))
+	return err == nil && slices.ContainsFunc(l, func(n nutzer) bool { return n.Name == name })
+}
+
 // unzugeordnet: Präfix für Pushes mit Schreib-Tokens ohne Besitzer und ohne -maschine.
 const unzugeordnet = "unzugeordnet:"
 
@@ -402,6 +408,12 @@ func runToken(args []string) {
 		}
 		if *besitzer != "" && !repoName.MatchString(*besitzer) {
 			fmt.Fprintln(os.Stderr, "ungültiger Besitzer")
+			os.Exit(2)
+		}
+		// Nur für bestehende Benutzer: Ein Token für einen Namen, den es (noch) nicht gibt,
+		// würde später einem anderen gehören, der so heißt.
+		if *besitzer != "" && !nutzerDa(*data, *besitzer) {
+			fmt.Fprintf(os.Stderr, "Benutzer %q gibt es nicht – erst anlegen (LDAP: einmal anmelden)\n", *besitzer)
 			os.Exit(2)
 		}
 		// Wer schreiben darf, pusht: Saga muss wissen, ob dahinter ein Benutzer steht –

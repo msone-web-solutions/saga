@@ -51,6 +51,7 @@ func (s *Server) mailen(repo, betreff, text string) {
 	select {
 	case s.mails <- a:
 	default: // Warteschlange voll: lieber eine Mail verlieren als den Server blockieren
+		log.Printf("Mail %q verworfen: Warteschlange voll", a.betreff)
 	}
 }
 

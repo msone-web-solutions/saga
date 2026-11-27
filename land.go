@@ -668,7 +668,8 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	gleicheTests := exec.Command("git", append([]string{"-C", dir}, pipelinePfade...)...).Run() == nil
 	// Push-Läufe haben changes gegen den vorigen Push ausgewertet, nicht gegen main –
 	// dann könnten Tests fehlen: nur Läufe aus dem Merge-Train übernehmen.
-	nurZug := plan.konf != nil && plan.konf.nutztChanges()
+	// Gleiches gilt für exists: Der Push-Lauf kannte die Dateien aus main nicht.
+	nurZug := plan.konf != nil && (plan.konf.nutztChanges() || plan.konf.brauchtBaum())
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

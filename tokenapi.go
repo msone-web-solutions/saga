@@ -54,6 +54,10 @@ func (s *Server) apiTokens(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "name und rollen nötig", 422)
 			return
 		}
+		if in.Besitzer != "" && (s.konten == nil || !func() bool { _, da := s.konten.nutzer.lies(in.Besitzer); return da }()) {
+			http.Error(w, "Benutzer "+in.Besitzer+" gibt es nicht", 422)
+			return
+		}
 		if slices.Contains(in.Rollen, "schreiben") && (in.Besitzer == "") == !in.Maschine {
 			http.Error(w, "Token mit Rolle schreiben: entweder besitzer (persönliches Token) oder maschine: true", 422)
 			return

@@ -265,7 +265,11 @@ func TestRepoAnlegenPerPushNurAdmin(t *testing.T) {
 
 // Tokens mit Schreibrecht sind entweder persönlich (Besitzer) oder ausdrücklich Maschine.
 func TestSchreibTokenBrauchtBesitzerOderMaschine(t *testing.T) {
-	_, ts, admin := adminServer(t)
+	s, ts, admin := adminServer(t)
+	writeNutzer(filepath.Join(s.dataDir, "nutzer.json"), []nutzer{{Name: "anna", Handle: zufall(32), Erstellt: time.Now()}})
+	if c, _ := anfrage(t, "POST", ts.URL+"/api/tokens", admin, `{"name":"x0","rollen":["schreiben"],"besitzer":"gibtsnicht"}`); c != 422 {
+		t.Errorf("Token für unbekannten Benutzer: %d", c)
+	}
 	for body, want := range map[string]int{
 		`{"name":"x1","rollen":["schreiben"]}`:                                   422,
 		`{"name":"x2","rollen":["schreiben"],"besitzer":"anna","maschine":true}`: 422,

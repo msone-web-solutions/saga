@@ -112,6 +112,8 @@ saga runner -name dind-1 -tags docker -privilegiert                    # Image-B
   `(&(sAMAccountName=%s)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))`.
 - **Maschinen** (Agenten, Skripte): Tokens mit Rollen `lesen`, `schreiben`, `runner`, `admin`,
   optional auf Repos beschränkt: `saga token neu -name deploybot -rollen lesen -repos app`.
+  `-besitzer` geht nur für bestehende Benutzer (LDAP-Benutzer: einmal anmelden); ein persönliches Token gilt nur,
+  solange es seinen Benutzer gibt.
   Tokens mit `schreiben` brauchen entweder `-besitzer <benutzer>` (persönlich: Pushes zählen als die des
   Benutzers) oder `-maschine` (Agent, Skript). Runner-Tokens für Branch-Tests: `-nur-branches`.
   Ältere Schreib-Tokens ohne beides sperren Freigaben auf jedem Branch, auf den sie pushen; beim Start nennt

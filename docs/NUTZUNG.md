@@ -34,7 +34,7 @@ Saga liest `.gitlab-ci.yml` (oder `.saga.yml`). Unterstützt:
 | GitLab | in Saga |
 |---|---|
 | `stages`, `needs`, `dependencies`, `when`, `allow_failure` | ja |
-| `rules: if/when/variables/changes/exists`, `only`/`except` (refs) | ja – `changes` vergleicht mit dem Stand vor dem Push, im Merge-Train mit `main`, mit `compare_to` mit dieser Ref; unbekannt (neuer Branch, Tag, Zeitplan, per Hand) gilt als zutreffend |
+| `rules: if/when/variables/changes/exists`, `only`/`except` (refs) | ja – `changes` vergleicht mit dem Stand vor dem Push, im Merge-Train mit dem Stand davor (`main` bzw. dem Vorgänger im Zug), mit `compare_to` mit dieser Ref; unbekannt (neuer Branch, Tag, Zeitplan, per Hand) gilt als zutreffend. `exists` sieht im Merge-Train auch die Dateien aus `main` |
 | `image`, `services` (mit `alias`), `script`, `before_script`, `after_script` | ja |
 | `variables`, `default`, `extends`, `include: local` | ja |
 | `artifacts: paths, when, expire_in` | ja |
@@ -81,6 +81,10 @@ produktion:
   script: [ansible-playbook deploy.yml -e version=$CI_COMMIT_SHORT_SHA]
   rules: [{ if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH, when: manual }]
 ```
+
+Hinweis: Regeln mit `changes`/`exists` steuert der Inhalt des Branches – ein Test, der nur bei bestimmten Dateien
+läuft, lässt sich durch Änderungen an diesen Dateien beeinflussen (wie in GitLab). Pflicht-Tests ohne solche Regeln
+anlegen.
 
 Deploy-Jobs an `main` binden (wie oben): Kandidaten im Merge-Train und Branches haben weder Secrets
 noch Docker-Zugang. Nach dem Landen übernimmt der Lauf auf `main` die grünen Tests aus dem Merge-Train
