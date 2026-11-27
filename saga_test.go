@@ -55,6 +55,8 @@ func TestMain(m *testing.M) {
 	}
 	http.DefaultClient = &http.Client{Transport: mitToken{http.DefaultTransport}}
 	scheinVergeben = func(id, schein string) { testScheine.Store(id, schein) }
+	// Die Tests sprechen Webhook-, Spiegel- und Import-Ziele auf 127.0.0.1 an.
+	interneZiele, _ = netzListe("127.0.0.0/8,::1")
 	// Nie den echten Schlüssel unter ~/.config/saga lesen oder anlegen.
 	schluesselOrdner, _ := os.MkdirTemp("", "saga-test-schluessel-")
 	defer os.RemoveAll(schluesselOrdner)

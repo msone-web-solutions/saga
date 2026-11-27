@@ -224,6 +224,7 @@ func runServer(args []string) {
 	fs.StringVar(&lk.Gruppe, "ldap-gruppe", "", "nur Mitglieder dieser Gruppe (DN) dürfen sich anmelden")
 	fs.BoolVar(&lk.StartTLS, "ldap-starttls", false, "ldap:// mit StartTLS")
 	ldapCA := fs.String("ldap-ca", "", "PEM-Datei mit der CA des LDAP-Servers (leer = System-CAs)")
+	intern := fs.String("intern-ziele", "", "interne Netze, die Webhooks, Spiegel und Import ansprechen dürfen, z. B. 10.20.0.0/16 (sonst gesperrt)")
 	fs.Parse(args)
 	if lk.URL != "" {
 		if !strings.HasPrefix(lk.URL, "ldaps://") && !lk.StartTLS {
@@ -264,6 +265,11 @@ func runServer(args []string) {
 		s.mindestIso = "vm"
 	}
 	s.repoAnlegenAlle = *repoAnlegen == "alle"
+	if n, err := netzListe(*intern); err != nil {
+		log.Fatalf("-intern-ziele: %v", err)
+	} else {
+		interneZiele = n
+	}
 	for _, h := range strings.Split(*hosts, ",") {
 		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
 			s.hosts = append(s.hosts, h)

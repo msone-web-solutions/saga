@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -59,16 +60,21 @@ func (s *Server) importieren(a importAuftrag, wer string) (map[string]any, error
 		return nil, err
 	}
 	dir := s.repoDir(a.Name)
+	konf, err := gitZiel(context.Background(), a.URL)
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
 	c := exec.Command("git", "-C", dir, "fetch", "--quiet", "--no-tags", a.URL, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
-	c.Env = append(c.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if a.Token != "" {
 		benutzer := a.Benutzer
 		if benutzer == "" {
 			benutzer = "oauth2"
 		}
 		auth := base64.StdEncoding.EncodeToString([]byte(benutzer + ":" + a.Token))
-		c.Env = append(c.Env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+auth)
+		konf = append(konf, [2]string{"http.extraHeader", "Authorization: Basic " + auth})
 	}
+	c.Env = append(append(c.Environ(), "GIT_TERMINAL_PROMPT=0"), gitKonfigEnv(konf)...)
 	if out, err := c.CombinedOutput(); err != nil {
 		os.RemoveAll(dir)
 		t := strings.TrimSpace(string(out))

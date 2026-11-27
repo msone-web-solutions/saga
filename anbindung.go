@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -116,8 +117,6 @@ func (s *Server) melden(ev Event) {
 	}
 }
 
-var webhookClient = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-
 func (s *Server) zusteller() {
 	for z := range s.zustellungen {
 		s.mu.Lock()
@@ -192,15 +191,18 @@ func (s *Server) spiegelSchieben(sp Spiegel, token string) string {
 	if sp.Alle {
 		specs = []string{"+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"}
 	}
+	konf, err := gitZiel(context.Background(), sp.URL)
+	if err != nil {
+		return "Fehler: " + err.Error()
+	}
 	args := append([]string{"-C", s.repoDir(sp.Repo), "push", "--porcelain", sp.URL}, specs...)
 	c := exec.Command("git", args...)
 	if token != "" {
 		// Zugangsdaten über die Umgebung, nie in der Befehlszeile.
 		auth := base64.StdEncoding.EncodeToString([]byte(sp.Benutzer + ":" + token))
-		c.Env = append(c.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+auth)
-	} else {
-		c.Env = append(c.Environ(), "GIT_TERMINAL_PROMPT=0")
+		konf = append(konf, [2]string{"http.extraHeader", "Authorization: Basic " + auth})
 	}
+	c.Env = append(append(c.Environ(), "GIT_TERMINAL_PROMPT=0"), gitKonfigEnv(konf)...)
 	out, err := c.CombinedOutput()
 	if err != nil {
 		t := strings.TrimSpace(string(out))
@@ -303,6 +305,10 @@ func (s *Server) apiAnbindung(w http.ResponseWriter, r *http.Request) {
 	}
 	if !zielErlaubt(in.URL, art == "spiegel") {
 		http.Error(w, "url nicht erlaubt (https, beim Spiegel auch ssh; keine Zugangsdaten in der URL)", 422)
+		return
+	}
+	if _, err := gitZiel(r.Context(), in.URL); err != nil {
+		http.Error(w, err.Error(), 422)
 		return
 	}
 	s.mu.Lock()
