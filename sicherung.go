@@ -334,8 +334,8 @@ func runSicherung(args []string) {
 		}
 	case "pruefen":
 		tmp, _ := os.MkdirTemp("", "saga-pruefen-")
-		defer os.RemoveAll(tmp)
 		m, err = sicherungAuspacken(*datei, tmp)
+		os.RemoveAll(tmp) // vor einem möglichen os.Exit: defer liefe dann nicht
 		if err == nil {
 			fmt.Printf("Sicherung vom %s ist in Ordnung: %d Repos, %d Dateien\n", m.Erstellt.Local().Format("02.01.2006 15:04"), len(m.Repos), len(m.Dateien))
 		}
