@@ -319,8 +319,10 @@ func (s *Server) deploymentFesthalten(j *Job) {
 	}
 	if j.Status == "success" {
 		s.publish("deploy", j.Repo, fmt.Sprintf("%s@%s ist auf %s (Job %s)", j.Repo, short8(j.SHA), j.Umgebung, j.ID))
+		s.mailen(j.Repo, fmt.Sprintf("Deploy auf %s fertig", j.Umgebung), fmt.Sprintf("%s@%s ist auf %s (Job %s).\n", j.Repo, short8(j.SHA), j.Umgebung, j.ID))
 	} else {
 		s.publish("deploy", j.Repo, fmt.Sprintf("Deploy von %s@%s auf %s ist rot (Job %s)", j.Repo, short8(j.SHA), j.Umgebung, j.ID))
+		s.mailen(j.Repo, fmt.Sprintf("Deploy auf %s ist rot", j.Umgebung), fmt.Sprintf("Deploy von %s@%s auf %s ist rot (Job %s).\n", j.Repo, short8(j.SHA), j.Umgebung, j.ID))
 	}
 }
 

@@ -56,6 +56,8 @@ type MergeRequest struct {
 type RepoEinstellung struct {
 	Freigaben int  `json:"freigaben"`  // so viele Freigaben anderer braucht ein MR zum Landen
 	NurMitMR  bool `json:"nur_mit_mr"` // saga land nur für Branches mit offenem MR
+	// Mails: Empfänger der Benachrichtigungen (main rot, Landung abgelehnt, Deploy).
+	Mails []string `json:"mails,omitempty"`
 }
 
 // beteiligt: wer den Merge-Request eröffnet oder auf seinen Branch gepusht hat –
@@ -370,6 +372,16 @@ func (s *Server) apiEinstellungen(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&e); err != nil || e.Freigaben < 0 || e.Freigaben > 10 {
 			http.Error(w, "freigaben (0–10) und nur_mit_mr erwartet", 422)
 			return
+		}
+		if len(e.Mails) > 20 {
+			http.Error(w, "höchstens 20 Mail-Empfänger", 422)
+			return
+		}
+		for _, m := range e.Mails {
+			if !mailAdresse(m) {
+				http.Error(w, "ungültige Mail-Adresse: "+m, 422)
+				return
+			}
 		}
 		s.einstellungen[repo] = &e
 		s.publish("repo", repo, fmt.Sprintf("%s: Landen braucht %d Freigabe(n), nur mit MR: %t", wer(r), e.Freigaben, e.NurMitMR))

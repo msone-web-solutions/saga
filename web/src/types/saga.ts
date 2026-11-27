@@ -64,7 +64,7 @@ export type MergeRequest = {
     kommentare: Kommentar[];
     freigaben: { von: string; sha: string; zeit: string }[];
 };
-export type RepoEinstellung = { freigaben: number; nur_mit_mr: boolean };
+export type RepoEinstellung = { freigaben: number; nur_mit_mr: boolean; mails?: string[] };
 export type MRAnsicht = {
     mr: MergeRequest;
     head: string;

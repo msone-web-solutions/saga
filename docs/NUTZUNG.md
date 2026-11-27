@@ -91,6 +91,8 @@ und führt nur noch die Deploy-Jobs aus.
 - **Repo**: Umgebungen mit „zurückrollen“, „Lauf starten“, Zeitpläne, Commits mit Läufen.
 - **Code**: Dateien, Historie, Blame.
 - **Merge-Requests**: Diff, Commits, Lauf, Diskussion, Freigaben, „Landen“; Regeln für `main`.
+- **Mails** (wenn der Admin SMTP eingerichtet hat): an die Empfänger aus den Regeln, wenn `main` rot wird, eine
+  Landung abgelehnt wird oder ein Deploy fertig bzw. rot ist.
 - **Job**: Log live, „Starten“ (manuelle Jobs), „Wiederholen“, Artefakte herunterladen.
 - **Läufe**, **Runner**, **Leitstand** (Kennzahlen, Merge-Queue).
 

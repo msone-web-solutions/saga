@@ -187,6 +187,7 @@ type Server struct {
 	webhooks      []*Webhook
 	spiegel       []*Spiegel
 	zustellungen  chan zustellung
+	mails         chan mailAuftrag // nil: kein SMTP eingerichtet
 	spiegelSchub  chan string
 	pusher        map[string][]string // "repo/branch" → Personen, die dorthin gepusht haben
 	einstellungen map[string]*RepoEinstellung
@@ -224,6 +225,11 @@ func runServer(args []string) {
 	fs.StringVar(&lk.Gruppe, "ldap-gruppe", "", "nur Mitglieder dieser Gruppe (DN) dürfen sich anmelden")
 	fs.BoolVar(&lk.StartTLS, "ldap-starttls", false, "ldap:// mit StartTLS")
 	ldapCA := fs.String("ldap-ca", "", "PEM-Datei mit der CA des LDAP-Servers (leer = System-CAs)")
+	var sk smtpKonfig
+	fs.StringVar(&sk.Adresse, "smtp", "", "SMTP-Server für Benachrichtigungen, z. B. mail.firma.de:587 (STARTTLS Pflicht; leer = keine Mails)")
+	fs.StringVar(&sk.Von, "smtp-von", "", "Absender der Benachrichtigungen, z. B. saga@firma.de")
+	fs.StringVar(&sk.Benutzer, "smtp-benutzer", "", "Benutzer am SMTP-Server (leer = ohne Anmeldung)")
+	smtpPW := fs.String("smtp-pw-datei", "", "Datei mit dem SMTP-Passwort")
 	intern := fs.String("intern-ziele", "", "interne Netze, die Webhooks, Spiegel und Import ansprechen dürfen, z. B. 10.20.0.0/16 (sonst gesperrt)")
 	fs.Parse(args)
 	if lk.URL != "" {
@@ -265,6 +271,17 @@ func runServer(args []string) {
 		s.mindestIso = "vm"
 	}
 	s.repoAnlegenAlle = *repoAnlegen == "alle"
+	if sk.Adresse != "" {
+		if !mailAdresse(sk.Von) {
+			log.Fatal("-smtp braucht -smtp-von mit einer gültigen Adresse")
+		}
+		if *smtpPW != "" {
+			sk.Passwort = readTokenFile(*smtpPW)
+		}
+		s.mails = make(chan mailAuftrag, 200)
+		go s.mailVersand(sk)
+		log.Printf("Benachrichtigungen per Mail über %s", sk.Adresse)
+	}
 	if n, err := netzListe(*intern); err != nil {
 		log.Fatalf("-intern-ziele: %v", err)
 	} else {
@@ -973,6 +990,16 @@ func (s *Server) updatePipeline(p *Pipeline) {
 	}
 	s.publish("pipeline", p.Repo, fmt.Sprintf("Lauf %s (%s, %s): %s nach %d ms",
 		p.ID, p.Ref, short8(p.SHA), p.Status, now.Sub(p.Created).Milliseconds()))
+	if failed && p.Ref == landTarget {
+		var rot []string
+		for _, jid := range p.JobIDs {
+			if j := s.jobs[jid]; j != nil && j.Status == "failed" && !j.AllowFailure {
+				rot = append(rot, j.Name)
+			}
+		}
+		s.mailen(p.Repo, "main ist rot", fmt.Sprintf("Lauf %s auf main (%s, %s von %s) ist rot.\nRote Jobs: %s\n",
+			p.ID, short8(p.SHA), p.Message, p.Author, strings.Join(rot, ", ")))
+	}
 }
 
 // ---------- Runner-Schnittstelle ----------

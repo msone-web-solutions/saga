@@ -24,6 +24,7 @@ export default function MRs({ down, repo, mrs, einstellung }: SagaPage<{ repo: R
     const [fehler, setFehler] = useState('');
     const [freigaben, setFreigaben] = useState(String(einstellung?.freigaben ?? 0));
     const [nurMR, setNurMR] = useState(!!einstellung?.nur_mit_mr);
+    const [mails, setMails] = useState((einstellung?.mails ?? []).join(', '));
     if (down || !repo || !mrs) {
         return (
             <>
@@ -44,8 +45,16 @@ export default function MRs({ down, repo, mrs, einstellung }: SagaPage<{ repo: R
     };
     const regelnSpeichern = async (e: FormEvent) => {
         e.preventDefault();
-        const r = await senden(`/api/repos/${encodeURIComponent(repo.name)}/einstellungen`, { freigaben: Number(freigaben), nur_mit_mr: nurMR }, 'PUT');
-        setFehler(r.ok ? 'Regeln gespeichert.' : `Speichern hat nicht geklappt (${r.status}).`);
+        const liste = mails
+            .split(/[\s,;]+/)
+            .map((m) => m.trim())
+            .filter(Boolean);
+        const r = await senden<{ fehler?: string }>(
+            `/api/repos/${encodeURIComponent(repo.name)}/einstellungen`,
+            { freigaben: Number(freigaben), nur_mit_mr: nurMR, mails: liste },
+            'PUT',
+        );
+        setFehler(r.ok ? 'Regeln gespeichert.' : r.status === 403 ? 'Regeln ändert nur ein Admin.' : r.daten?.fehler || `Speichern hat nicht geklappt (${r.status}).`);
     };
     return (
         <>
@@ -113,6 +122,10 @@ export default function MRs({ down, repo, mrs, einstellung }: SagaPage<{ repo: R
                                 <input type="checkbox" checked={nurMR} onChange={(e) => setNurMR(e.target.checked)} />
                                 Landen nur über einen Merge-Request (auch für <code>saga land</code>)
                             </label>
+                            <div className="grid gap-1.5">
+                                <Label htmlFor="regel-mails">Mail an (main rot, Landung abgelehnt, Deploy)</Label>
+                                <Input id="regel-mails" type="text" inputMode="email" value={mails} onChange={(e) => setMails(e.target.value)} placeholder="team@firma.de, anna@firma.de" />
+                            </div>
                             <Button type="submit" variant="outline" className="self-start">
                                 Regeln speichern
                             </Button>

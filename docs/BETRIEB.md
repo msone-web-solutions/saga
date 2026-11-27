@@ -42,6 +42,7 @@ Danach in `/etc/systemd/system/saga.service` anpassen und `systemctl daemon-relo
 | `-ldap-url ldaps://…` | Anmeldung über das Firmenverzeichnis (siehe unten) |
 | `-artefakte-tage 30` | Standardfrist für Artefakte ohne `expire_in` |
 | `-isolation vm` | alle Jobs nur auf Firecracker-Runnern (später) |
+| `-smtp mail.firma.de:587 -smtp-von saga@firma.de` | Mail-Benachrichtigungen (STARTTLS Pflicht; `-smtp-benutzer`, `-smtp-pw-datei`); Empfänger je Repo unter „Regeln für main“ |
 | `-intern-ziele 10.20.0.0/16` | interne Netze, die Webhooks, Spiegel und Import ansprechen dürfen (z. B. das interne GitLab); alle anderen internen Adressen sind gesperrt |
 | `-repo-anlegen admin` | wer per Push ein neues Repo und den ersten Stand von `main` anlegt (Standard admin; `alle` nur am Einzelplatz – schaltet beide Sperren ab) |
 

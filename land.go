@@ -354,6 +354,10 @@ func (s *Server) finishLanding(l *Landing, status, note string) {
 	l.Status, l.Note, l.Finished = status, note, &now
 	exec.Command("git", "-C", s.repoDir(l.Repo), "update-ref", "-d", "refs/saga/land/"+l.ID).Run()
 	s.publish("land", l.Repo, fmt.Sprintf("Landung %s (%s): %s – %s", l.ID, l.Branch, status, note))
+	if status != "gelandet" {
+		s.mailen(l.Repo, fmt.Sprintf("Landung von %s: %s", l.Branch, status),
+			fmt.Sprintf("Die Landung von %s (%s, gestartet von %s) ist %s.\n\n%s\n", l.Branch, short8(l.SHA), l.By, status, note))
+	}
 	s.markDirty()
 }
 
