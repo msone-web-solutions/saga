@@ -644,6 +644,7 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	}
 	cfgVon := basis
 	plan := s.planeLauf(l.Repo, cand, cfgVon)
+	plan.aend = s.aenderungenFuer(l.Repo, cand, basis, plan.konf)
 	// Geschützte Pfade (aus der Pipeline von main): Tests, Pipeline, Deploy-Skripte –
 	// ein Agent soll sie nicht selbst entschärfen können. Ändern darf sie nur, wer mit
 	// admin-Token landet.
@@ -658,6 +659,9 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 		pipelinePfade = append(pipelinePfade, plan.konf.Dateien...)
 	}
 	gleicheTests := exec.Command("git", append([]string{"-C", dir}, pipelinePfade...)...).Run() == nil
+	// Push-Läufe haben changes gegen den vorigen Push ausgewertet, nicht gegen main –
+	// dann könnten Tests fehlen: nur Läufe aus dem Merge-Train übernehmen.
+	nurZug := plan.konf != nil && plan.konf.nutztChanges()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -677,7 +681,7 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 		// Nur Läufe aus Push oder Merge-Train ohne eigene Variablen: Ein Lauf per Hand
 		// könnte Tests über Variablen abgewählt haben.
 		if p.Repo == l.Repo && p.SHA == cand && (p.Status == "success" || p.Status == "running") &&
-			(p.Quelle == "push" || p.Quelle == "merge_train") && len(p.Variablen) == 0 && !p.Unvertraut {
+			(p.Quelle == "merge_train" || p.Quelle == "push" && !nurZug) && len(p.Variablen) == 0 && !p.Unvertraut {
 			l.PipelineID, l.Status = p.ID, "testet"
 			s.publish("land", l.Repo, fmt.Sprintf("Landung %s: %s %s, Stand schon getestet (%s, %s)", l.ID, l.Branch, platz, p.ID, laufName(p.Status)))
 			s.markDirty()

@@ -112,6 +112,7 @@ func getJSON(t *testing.T, url string, v any) {
 
 func commitFile(t *testing.T, dir, name, content, msg string) string {
 	t.Helper()
+	os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}

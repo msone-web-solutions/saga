@@ -20,7 +20,7 @@ import (
 // Jobs nicht noch einmal laufen (Lauf auf main nach der Landung).
 func (s *Server) laufAnlegen(p *Pipeline, pl laufPlan, uebernehmen *Pipeline) {
 	now := time.Now()
-	ctx := laufKontext{Repo: p.Repo, Ref: p.Ref, SHA: p.SHA, Quelle: p.Quelle, Author: pl.author, Message: pl.msg}
+	ctx := laufKontext{Repo: p.Repo, Ref: p.Ref, SHA: p.SHA, Quelle: p.Quelle, Author: pl.author, Message: pl.msg, Aend: pl.aend}
 	geplant, hinweise := pl.konf.auswahl(ctx, pl.extra)
 	p.Hinweise = append(slices.Clone(pl.konf.Hinweise), hinweise...)
 	p.Stages = pl.konf.Stages
@@ -380,6 +380,7 @@ func (s *Server) deployJobs() map[string]bool {
 // Kandidaten grün waren, werden übernommen; Jobs nur für main (Deploy) laufen jetzt.
 func (s *Server) mainLauf(repo, sha, autor string, kandidat *Pipeline, note string) *Pipeline {
 	pl := s.planeLauf(repo, sha, sha)
+	pl.aend = s.aenderungenFuer(repo, sha, "", pl.konf)
 	if autor != "" {
 		pl.author = autor
 	}

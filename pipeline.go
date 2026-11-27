@@ -75,7 +75,9 @@ type regel struct {
 	When         string
 	AllowFailure *bool
 	Variables    map[string]string
-	Ungeprueft   string // changes/exists: nicht ausgewertet
+	Changes      []string // rules:changes (Muster); leer: keine Bedingung
+	CompareTo    string   // rules:changes:compare_to
+	Exists       []string // rules:exists
 }
 
 type konfig struct {
@@ -420,11 +422,35 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 			if af, ok := rm["allow_failure"].(bool); ok {
 				r.AllowFailure = &af
 			}
-			for _, nicht := range []string{"changes", "exists"} {
-				if rm[nicht] != nil {
-					r.Ungeprueft = nicht
-					k.Hinweise = append(k.Hinweise, fmt.Sprintf("%s: rules:%s wird nicht ausgewertet (gilt als zutreffend)", name, nicht))
+			switch c := rm["changes"].(type) {
+			case nil:
+			case map[string]any:
+				r.Changes = alsListe(c["paths"])
+				r.CompareTo, _ = c["compare_to"].(string)
+				if r.CompareTo != "" && (strings.HasPrefix(r.CompareTo, "-") || strings.Contains(r.CompareTo, "..") || !refName.MatchString(strings.TrimPrefix(r.CompareTo, "refs/heads/"))) {
+					return nil, fmt.Errorf("rules:changes:compare_to %q ungültig", r.CompareTo)
 				}
+				if len(r.Changes) == 0 {
+					return nil, fmt.Errorf("rules:changes braucht paths")
+				}
+			default:
+				r.Changes = alsListe(c)
+				if len(r.Changes) == 0 {
+					return nil, fmt.Errorf("rules:changes ist leer")
+				}
+			}
+			switch e := rm["exists"].(type) {
+			case nil:
+			case map[string]any:
+				r.Exists = alsListe(e["paths"])
+			default:
+				r.Exists = alsListe(e)
+			}
+			if rm["exists"] != nil && len(r.Exists) == 0 {
+				return nil, fmt.Errorf("rules:exists ist leer")
+			}
+			if len(r.Changes) > 50 || len(r.Exists) > 50 {
+				return nil, fmt.Errorf("rules: höchstens 50 Muster je changes/exists")
 			}
 			d.Rules = append(d.Rules, r)
 		}
@@ -584,6 +610,7 @@ func (k *konfig) pruefen() error {
 type laufKontext struct {
 	Repo, Ref, SHA, Quelle string // Quelle: push, merge_train, web, schedule
 	Author, Message        string
+	Aend                   aenderungen // für rules:changes/exists
 }
 
 func (c laufKontext) variablen() map[string]string {
@@ -660,6 +687,12 @@ func (k *konfig) auswahl(c laufKontext, extra map[string]string) (jobs []geplant
 						hinweise = append(hinweise, fmt.Sprintf("%s: rules:if %q: %v", n, r.If, err))
 						ok = false
 					}
+				}
+				if ok && len(r.Changes) > 0 {
+					ok = c.Aend.changesPasst(r)
+				}
+				if ok && len(r.Exists) > 0 {
+					ok = c.Aend.existsPasst(r)
 				}
 				if !ok {
 					continue

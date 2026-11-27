@@ -638,6 +638,11 @@ func (s *Server) nachPush(name string, before, after map[string]string, wer stri
 
 func (s *Server) onPush(repo, ref, old, sha, wer string) {
 	plan := s.planeLauf(repo, sha, sha) // git-Aufrufe vor der Sperre
+	vorher := old
+	if strings.HasPrefix(ref, "refs/tags/") {
+		vorher = "" // Tags: changes gilt immer (wie GitLab)
+	}
+	plan.aend = s.aenderungenFuer(repo, sha, vorher, plan.konf)
 	branch := strings.TrimPrefix(ref, "refs/heads/")
 	if tag, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
 		// Tag-Läufe: CI_COMMIT_TAG. Vertraut wie main sind sie nur, wenn der Commit
@@ -689,6 +694,7 @@ type laufPlan struct {
 	quelle            string            // leer: push bzw. merge_train
 	unvertraut        bool              // siehe Pipeline.Unvertraut
 	tag               bool              // Lauf für einen echten Tag (refs/tags/…)
+	aend              aenderungen       // für rules:changes/exists
 	extra             map[string]string // Variablen des Laufs (Zeitplan, Start per Hand)
 }
 

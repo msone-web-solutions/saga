@@ -209,4 +209,4 @@ Laufende Jobs gehen beim Neustart zurück in die Warteschlange; der Zustand wird
 - Ein Server, keine Hochverfügbarkeit. Ausfallplan: Sicherung auf zweitem Rechner zurückspielen
   (Minuten bis wenige Stunden). Aktiv/passiv mit laufender Replikation ist geplant.
 - Firecracker (microVM je Job) ist vorbereitet (`-executor firecracker`), aber noch nicht gebaut.
-- Aus GitLab nicht unterstützt: `include: remote/project/template`, `cache`, `rules:changes`, Kind-Pipelines.
+- Aus GitLab nicht unterstützt: `include: remote/project/template`, `cache`, Kind-Pipelines.

@@ -34,14 +34,14 @@ Saga liest `.gitlab-ci.yml` (oder `.saga.yml`). Unterstützt:
 | GitLab | in Saga |
 |---|---|
 | `stages`, `needs`, `dependencies`, `when`, `allow_failure` | ja |
-| `rules: if/when/variables`, `only`/`except` (refs) | ja (`rules:changes` gilt als zutreffend) |
+| `rules: if/when/variables/changes/exists`, `only`/`except` (refs) | ja – `changes` vergleicht mit dem Stand vor dem Push, im Merge-Train mit `main`, mit `compare_to` mit dieser Ref; unbekannt (neuer Branch, Tag, Zeitplan, per Hand) gilt als zutreffend |
 | `image`, `services` (mit `alias`), `script`, `before_script`, `after_script` | ja |
 | `variables`, `default`, `extends`, `include: local` | ja |
 | `artifacts: paths, when, expire_in` | ja |
 | `environment`, `when: manual` | ja, mit Deploy-Historie und Rollback |
 | `tags` | wählt den Runner (`docker`, `ansible` …) |
 | Zeitpläne, „Run pipeline“ | `saga zeitplan`, `saga lauf`, Knopf im Leitstand |
-| `include: remote/project`, `cache`, Kind-Pipelines | nein – Hinweis am Lauf |
+| `include: remote/project`, `cache`, Kind-Pipelines, `only/except: changes` | nein – Hinweis am Lauf |
 
 Vordefinierte Variablen wie in GitLab: `CI_COMMIT_SHA`, `CI_COMMIT_SHORT_SHA`, `CI_COMMIT_BRANCH`,
 `CI_COMMIT_TAG`, `CI_COMMIT_REF_NAME`, `CI_DEFAULT_BRANCH`, `CI_PIPELINE_SOURCE` (`push`, `merge_train`,

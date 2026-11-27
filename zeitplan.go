@@ -220,6 +220,7 @@ func (s *Server) laufStarten(repo, ref, quelle string, vars map[string]string, w
 		}
 	}
 	pl := s.planeLauf(repo, sha, sha)
+	pl.aend = s.aenderungenFuer(repo, sha, "", pl.konf)
 	pl.quelle, pl.extra = quelle, vars
 	s.mu.Lock()
 	defer s.mu.Unlock()
