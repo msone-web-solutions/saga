@@ -107,6 +107,10 @@ saga runner -name dind-1 -tags docker -privilegiert                    # Image-B
   optional auf Repos beschränkt: `saga token neu -name deploybot -rollen lesen -repos app`.
   Tokens mit `schreiben` brauchen entweder `-besitzer <benutzer>` (persönlich: Pushes zählen als die des
   Benutzers) oder `-maschine` (Agent, Skript). Runner-Tokens für Branch-Tests: `-nur-branches`.
+  Ältere Schreib-Tokens ohne beides sperren Freigaben auf jedem Branch, auf den sie pushen; beim Start nennt
+  Saga sie im Log. Zuordnen: `saga token zuordnen -name <token> -besitzer <benutzer>` bzw. `-maschine`.
+- **Neue Repos und der erste Stand von `main`** kommen nur von admin (Push mit admin-Token bzw. SSH-Schlüssel
+  eines Admins, oder `saga import`) – der erste Stand von `main` umgeht sonst Merge-Train und Freigaben.
 - **SSH**: jeder Benutzer hinterlegt seine Schlüssel auf der Konto-Seite (ed25519 empfohlen, RSA ab 3072 Bit).
 - Alle Menschen haben dieselben Rechte (lesen, schreiben); `-admin` darf zusätzlich Webhooks, Spiegel,
   Import und Tokens anlegen, Repos löschen, die Regeln für `main` ändern (Freigaben, nur mit Merge-Request) und
@@ -191,6 +195,11 @@ Spiegel schieben `main` und Tags (oder `alle_branches`) nach jeder Landung.
 - [ ] Pentest vor dem Livegang
 
 ## Updates
+
+Beim Update auf den Stand mit Token-Zuordnung (Ende 11/2026): `journalctl -u saga | grep zugeordnet` zeigt
+Schreib-Tokens ohne Zuordnung – jedes mit `saga token zuordnen` nachziehen. Alte Cache-Volumes der
+Merge-Train-Kandidaten entfernen: `docker volume ls -q | grep -- '-cache-kand-' | xargs -r docker volume rm`.
+
 
 Neues Paket entpacken, `install -m 0755 saga-linux-amd64 /usr/local/bin/saga`, `systemctl restart saga saga-runner`.
 Laufende Jobs gehen beim Neustart zurück in die Warteschlange; der Zustand wird beim Beenden gespeichert.

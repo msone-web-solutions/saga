@@ -60,6 +60,19 @@ func TestGitUeberSSH(t *testing.T) {
 	work := t.TempDir()
 	git(t, work, "init", "-q", "-b", "main")
 	commitFile(t, work, ".gitlab-ci.yml", "a: { image: alpine:3.22, script: x }\n", "erster Stand")
+	// Ohne admin legt anna weder das Repo noch den ersten Stand von main an.
+	s.repoAnlegenAlle = false
+	if out, err := gitSSH(work, privat, "push", "-q", url, "main"); err == nil {
+		t.Fatalf("erster Push über SSH ohne admin angenommen: %s", out)
+	}
+	// Repo ohne main (wie nach einem Import): auch dann nicht.
+	s.repoAnlegenAlle = true
+	git(t, work, "push", "-q", ts.URL+"/git/app.git", "main:refs/heads/master")
+	s.repoAnlegenAlle = false
+	if out, err := gitSSH(work, privat, "push", "-q", url, "main"); err == nil || !strings.Contains(out, "pusht ein Admin") {
+		t.Fatalf("erster main-Push über SSH ohne admin: %v %s", err, out)
+	}
+	writeNutzer(filepath.Join(data, "nutzer.json"), []nutzer{{Name: "anna", Admin: true, Handle: zufall(32), Erstellt: time.Now(), SSHSchluessel: []sshSchluessel{k}}})
 	if out, err := gitSSH(work, privat, "push", "-q", url, "main"); err != nil {
 		t.Fatalf("erster Push über SSH: %v %s", err, out)
 	}
