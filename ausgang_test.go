@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"net"
+	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
 )
 
 func TestInterneZieleGesperrt(t *testing.T) {
@@ -61,5 +64,50 @@ func TestImportUeberHTTPUndInternGesperrt(t *testing.T) {
 		if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/quelle/anbindung/spiegel", admin, `{"url":"`+ziel+`"}`); c != 422 {
 			t.Errorf("Spiegel auf %s: %d statt 422", ziel, c)
 		}
+	}
+}
+
+// Wer von einer Adresse aus ein fremdes Konto falsch anmeldet, sperrt es nicht für andere Adressen.
+func TestFehlversucheSperrenKeinFremdesKonto(t *testing.T) {
+	a := &anmeldeDienst{fehler: map[string]*fehlversuch{}}
+	angreifer := []string{"ip:1.1.1.1", "nameip:anna|1.1.1.1", "name:anna"}
+	for i := 0; i < 10; i++ {
+		a.fehlschlag(angreifer...)
+	}
+	if a.gesperrt(angreifer...) == 0 {
+		t.Fatal("Angreifer-Adresse nicht gesperrt")
+	}
+	if d := a.gesperrt("ip:2.2.2.2", "nameip:anna|2.2.2.2", "name:anna"); d != 0 {
+		t.Fatalf("anna von anderer Adresse gesperrt: %v", d)
+	}
+	// Verteilt: 50 Fehlversuche je Name sperren kurz, höchstens 2 Minuten.
+	for i := 0; i < 50; i++ {
+		ip := "10.0.0." + strconv.Itoa(i)
+		a.fehlschlag("ip:"+ip, "nameip:anna|"+ip, "name:anna")
+	}
+	if d := a.gesperrt("name:anna"); d == 0 || d > 2*time.Minute {
+		t.Fatalf("verteiltes Raten: Sperre %v", d)
+	}
+}
+
+// Persönliches Token eines Verzeichnis-Benutzers: gilt nicht mehr nach dem Austritt.
+func TestPersoenlichesTokenEndetMitLDAPAustritt(t *testing.T) {
+	_, ts, c, data := qaLDAPServer(t)
+	writeNutzer(filepath.Join(data, "nutzer.json"), []nutzer{{Name: "lena", Quelle: "ldap", Handle: zufall(32), Erstellt: time.Now()}})
+	tok := neuesToken()
+	l, _ := readTokens(filepath.Join(data, "tokens.json"))
+	writeTokens(filepath.Join(data, "tokens.json"), append(l, tokenEintrag{Name: "lena-token", Rollen: []string{"lesen"}, Hash: tokenHash(tok), Besitzer: "lena"}))
+	setze := func(ok bool) {
+		c.mu.Lock()
+		c.gemerkt = map[string]ldapMerker{"lena": {ok, time.Now()}}
+		c.mu.Unlock()
+	}
+	setze(true)
+	if code, _ := anfrage(t, "GET", ts.URL+"/api/repos", tok, ""); code != 200 {
+		t.Fatalf("Token im Verzeichnis: %d", code)
+	}
+	setze(false)
+	if code, _ := anfrage(t, "GET", ts.URL+"/api/repos", tok, ""); code != 401 {
+		t.Fatalf("Token nach Austritt: %d", code)
 	}
 }

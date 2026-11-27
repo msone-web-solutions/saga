@@ -92,6 +92,9 @@ saga runner -name dind-1 -tags docker -privilegiert                    # Image-B
 ## Benutzer und Anmeldung
 
 - **Lokal**: `saga nutzer neu|link|liste|loeschen`. Passwörter ab 12 Zeichen, Passkeys auf der Konto-Seite.
+  `loeschen` entzieht auch die persönlichen Tokens des Benutzers.
+- **Fehlversuche**: Sperre je Name und Adresse (5), je Adresse (20) und – gegen verteiltes Raten – je Name über
+  alle Adressen (50, höchstens 2 Minuten). Niemand kann so ein fremdes Konto länger aussperren; Passkeys gehen immer.
 - **LDAP/Active Directory**:
   ```
   -ldap-url ldaps://ldap.firma.de -ldap-basis ou=people,dc=firma,dc=de -ldap-filter "(uid=%s)"
@@ -100,7 +103,7 @@ saga runner -name dind-1 -tags docker -privilegiert                    # Image-B
   ```
   Active Directory: `-ldap-filter "(sAMAccountName=%s)"`. Nur verschlüsselt (ldaps oder `-ldap-starttls`).
   Beim ersten Anmelden entsteht der Benutzer in Saga; das Passwort prüft immer das Verzeichnis.
-  Auch Passkey-Anmeldung, SSH und laufende Sitzungen fragen das Verzeichnis (Ergebnis 5 Minuten gemerkt): Wer dort
+  Auch Passkey-Anmeldung, SSH, laufende Sitzungen und persönliche Tokens (`-besitzer`) fragen das Verzeichnis (Ergebnis 5 Minuten gemerkt): Wer dort
   gelöscht oder aus der Gruppe genommen ist, kommt nicht mehr hinein; ist das Verzeichnis nicht erreichbar, auch nicht.
   Active Directory: gesperrte Konten über den Filter ausschließen, z. B.
   `(&(sAMAccountName=%s)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))`.

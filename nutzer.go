@@ -438,13 +438,18 @@ func (a *anmeldeDienst) fehlschlag(keys ...string) {
 			a.fehler[k] = f
 		}
 		f.n++
-		schwelle := 5 // je Benutzername
-		if strings.HasPrefix(k, "ip:") {
+		schwelle, hoechstens := 5, 15*time.Minute // je Benutzername und Adresse
+		switch {
+		case strings.HasPrefix(k, "ip:"):
 			schwelle = 20 // je Adresse, über alle Namen (gegen Durchprobieren vieler Namen)
+		case strings.HasPrefix(k, "name:"):
+			// je Name über alle Adressen: hohe Schwelle, kurze Sperre – bremst verteiltes
+			// Raten, ohne dass einer allein ein Konto lange aussperren kann (Passkeys gehen immer).
+			schwelle, hoechstens = 50, 2*time.Minute
 		}
-		if f.n >= schwelle { // ab der Schwelle: 1 min, dann verdoppelt bis 15 min
+		if f.n >= schwelle { // ab der Schwelle: 1 min, dann verdoppelt bis zur Höchstdauer
 			d := time.Minute << min(f.n-schwelle, 4)
-			f.bis = time.Now().Add(min(d, 15*time.Minute))
+			f.bis = time.Now().Add(min(d, hoechstens))
 		}
 	}
 	if len(a.fehler) > 10000 { // Speicher begrenzen
@@ -589,7 +594,10 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 			return
 		}
 		ip := clientIP(r)
-		keys := []string{"ip:" + ip, "name:" + strings.ToLower(in.Name)}
+		// Sperre je Name nur zusammen mit der Adresse: Sonst könnte jeder ein fremdes Konto
+		// aussperren. Gegen verteiltes Raten zählt der Name allein mit hoher Schwelle.
+		name := strings.ToLower(in.Name)
+		keys := []string{"ip:" + ip, "nameip:" + name + "|" + ip, "name:" + name}
 		if rest := a.gesperrt(keys...); rest > 0 {
 			fehlerJSON(w, http.StatusTooManyRequests, fmt.Sprintf("Zu viele Fehlversuche. Bitte in %d s erneut versuchen.", int(rest.Seconds())+1))
 			return
@@ -1063,6 +1071,18 @@ func runNutzer(args []string) {
 		if err := writeNutzer(pfad, liste); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
+		}
+		// Persönliche Tokens des Benutzers gehen mit.
+		tokPfad := filepath.Join(*data, "tokens.json")
+		if toks, err := readTokens(tokPfad); err == nil {
+			rest := slices.DeleteFunc(slices.Clone(toks), func(e tokenEintrag) bool { return e.Besitzer == *name })
+			if len(rest) != len(toks) {
+				if err := writeTokens(tokPfad, rest); err != nil {
+					fmt.Fprintln(os.Stderr, "Tokens:", err)
+					os.Exit(1)
+				}
+				fmt.Printf("%d persönliche Token(s) entzogen\n", len(toks)-len(rest))
+			}
 		}
 		fmt.Printf("Benutzer %q gelöscht – seine Sitzungen enden sofort\n", *name)
 	default:

@@ -191,6 +191,12 @@ func (s *Server) anmeldung(next http.Handler) http.Handler {
 			}
 		}
 		e, ok := s.tokens.lookup(tok)
+		if ok && e.Besitzer != "" && s.konten != nil {
+			// Persönliches Token eines Verzeichnis-Benutzers: gilt nur, solange er dort steht.
+			if n, da := s.konten.nutzer.lies(e.Besitzer); da && !s.konten.nochBerechtigt(n) {
+				ok = false
+			}
+		}
 		if !ok {
 			if strings.HasPrefix(r.URL.Path, "/git/") {
 				// Basic-Aufforderung: git fragt dann nach Zugangsdaten.
