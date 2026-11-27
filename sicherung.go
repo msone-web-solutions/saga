@@ -227,12 +227,19 @@ func sicherungAuspacken(datei, ordner string) (*sicherungManifest, error) {
 		}
 	}
 	// git bundle verify braucht ein Repo – unabhängig vom Arbeitsordner (der Dienst läuft in /).
-	pruefRepo := filepath.Join(ordner, ".pruef.git")
+	// Außerhalb des Entpackordners: Das Archiv darf keine Konfiguration (config,
+	// objects/info/alternates) in das Prüf-Repo schmuggeln.
+	pruefRepo := ""
 	if len(m.Repos) > 0 {
+		d, err := os.MkdirTemp("", "saga-pruef-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(d)
+		pruefRepo = filepath.Join(d, "pruef.git")
 		if out, err := exec.Command("git", "init", "-q", "--bare", pruefRepo).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("Prüf-Repo: %v %s", err, out)
 		}
-		defer os.RemoveAll(pruefRepo)
 	}
 	for repo, soll := range m.Repos {
 		if !repoName.MatchString(repo) {
