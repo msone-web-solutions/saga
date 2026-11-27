@@ -23,7 +23,7 @@ func adminServer(t *testing.T) (*Server, *httptest.Server, string) {
 	s, _ := newTestServer(t, data)
 	admin := neuesToken()
 	l, _ := readTokens(data + "/tokens.json")
-	writeTokens(data+"/tokens.json", append(l, tokenEintrag{Name: "admin", Rollen: []string{"schreiben", "admin"}, Hash: tokenHash(admin)}))
+	writeTokens(data+"/tokens.json", append(l, tokenEintrag{Name: "admin", Rollen: []string{"schreiben", "admin"}, Hash: tokenHash(admin), Maschine: true}))
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
 	return s, ts, admin

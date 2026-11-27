@@ -35,8 +35,8 @@ func TestMergeRequestFreigabeUndLanden(t *testing.T) {
 	l, _ := readTokens(data + "/tokens.json")
 	admin, bot := neuesToken(), neuesToken()
 	writeTokens(data+"/tokens.json", append(l, tokenEintrag{Name: "anna-token", Rollen: []string{"schreiben"}, Hash: tokenHash(anna), Besitzer: "anna"},
-		tokenEintrag{Name: "admin", Rollen: []string{"schreiben", "admin"}, Hash: tokenHash(admin)},
-		tokenEintrag{Name: "bot", Rollen: []string{"schreiben"}, Hash: tokenHash(bot)}))
+		tokenEintrag{Name: "admin", Rollen: []string{"schreiben", "admin"}, Hash: tokenHash(admin), Maschine: true},
+		tokenEintrag{Name: "bot", Rollen: []string{"schreiben"}, Hash: tokenHash(bot), Maschine: true}))
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
 	neuerRegieRunner(t, ts.URL, "r1", "", nil)

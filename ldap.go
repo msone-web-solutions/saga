@@ -30,6 +30,7 @@ type ldapKonfig struct {
 
 	mu      sync.Mutex
 	gemerkt map[string]ldapMerker
+	ausfall time.Time // letzter Verbindungsfehler
 }
 
 func (c *ldapKonfig) verbinden() (*ldap.Conn, error) {
@@ -98,7 +99,10 @@ func (c *ldapKonfig) eintrag(conn *ldap.Conn, name string) (*ldap.Entry, error) 
 			// Ohne memberOf-Overlay: in der Gruppe nach dem Mitglied suchen.
 			gr, err := conn.Search(ldap.NewSearchRequest(c.Gruppe, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 1, 10, false,
 				fmt.Sprintf("(|(member=%s)(uniqueMember=%s)(memberUid=%s))", ldap.EscapeFilter(e.DN), ldap.EscapeFilter(e.DN), ldap.EscapeFilter(name)), []string{"dn"}, nil))
-			drin = err == nil && len(gr.Entries) == 1
+			if err != nil {
+				return nil, err // Fehler ist kein Austritt
+			}
+			drin = len(gr.Entries) == 1
 		}
 		if !drin {
 			return nil, nil
@@ -120,10 +124,19 @@ func (c *ldapKonfig) berechtigt(name string) bool {
 		return m.ok
 	}
 	c.mu.Unlock()
+	c.mu.Lock()
+	if time.Since(c.ausfall) < 30*time.Second {
+		c.mu.Unlock()
+		return false // gerade ausgefallen: nicht jede Anfrage bis zum Timeout warten lassen
+	}
+	c.mu.Unlock()
 	ok, err := c.nachschlagen(name)
 	if err != nil {
-		// Verzeichnis nicht erreichbar: jetzt nein, aber nicht merken – sobald es
-		// wieder antwortet, geht es weiter (Sitzungen bleiben bestehen).
+		// Verzeichnis nicht erreichbar: jetzt nein, aber nicht als Austritt merken –
+		// sobald es wieder antwortet, geht es weiter (Sitzungen bleiben bestehen).
+		c.mu.Lock()
+		c.ausfall = time.Now()
+		c.mu.Unlock()
 		return false
 	}
 	c.mu.Lock()

@@ -219,6 +219,10 @@ func (s *Server) anmeldung(next http.Handler) http.Handler {
 		person, nurBranches := e.Name, ""
 		if e.Besitzer != "" {
 			person = "nutzer:" + e.Besitzer
+		} else if !e.Maschine && slices.Contains(e.Rollen, "schreiben") {
+			// Altbestand ohne Zuordnung: Dahinter kann jeder stecken – Pushes damit sperren
+			// Freigaben (fail closed), bis das Token zugeordnet ist.
+			person = unzugeordnet + e.Name
 		}
 		if e.NurBranches {
 			nurBranches = "1"
@@ -281,6 +285,9 @@ func hatRolle(r *http.Request, rolle string) bool {
 }
 
 // wer liefert den Namen des angemeldeten Tokens (für Ereignisse und Landungen).
+// unzugeordnet: Präfix für Pushes mit Schreib-Tokens ohne Besitzer und ohne -maschine.
+const unzugeordnet = "unzugeordnet:"
+
 func wer(r *http.Request) string {
 	return r.Header.Get("X-Saga-Token")
 }
@@ -319,7 +326,7 @@ func writeTokens(path string, list []tokenEintrag) error {
 
 func runToken(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Aufruf: saga token neu|liste|entziehen [-data ordner] …")
+		fmt.Fprintln(os.Stderr, "Aufruf: saga token neu|liste|zuordnen|entziehen [-data ordner] …")
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet("token "+args[0], flag.ExitOnError)
@@ -339,6 +346,26 @@ func runToken(args []string) {
 		os.Exit(1)
 	}
 	switch args[0] {
+	case "zuordnen":
+		if *name == "" || (*besitzer == "") == !*maschine || (*besitzer != "" && !repoName.MatchString(*besitzer)) {
+			fmt.Fprintln(os.Stderr, "Aufruf: saga token zuordnen -name N (-besitzer <benutzer> | -maschine)")
+			os.Exit(2)
+		}
+		gefunden := false
+		for i := range list {
+			if list[i].Name == *name {
+				list[i].Besitzer, list[i].Maschine, gefunden = *besitzer, *maschine, true
+			}
+		}
+		if !gefunden {
+			fmt.Fprintf(os.Stderr, "Token %s gibt es nicht\n", *name)
+			os.Exit(1)
+		}
+		if err := writeTokens(path, list); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Printf("Token %s zugeordnet\n", *name)
 	case "neu":
 		if !repoName.MatchString(*name) {
 			fmt.Fprintln(os.Stderr, "-name fehlt oder ist ungültig")

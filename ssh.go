@@ -191,7 +191,7 @@ func (s *Server) sshGit(nutzer, befehl string, env []string, ch ssh.Channel) int
 		return 1
 	}
 	c := exec.Command(dienst, dir)
-	c.Env = append(append(os.Environ(), env...), "SAGA_NUTZER="+nutzer)
+	c.Env = append(append(os.Environ(), env...), "SAGA_NUTZER="+nutzer, "SAGA_ADMIN="+s.adminFuerHook(n.Admin))
 	c.Stdin, c.Stdout, c.Stderr = ch, ch, ch.Stderr()
 	err := c.Run()
 	if dienst == "git-receive-pack" {

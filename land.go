@@ -169,7 +169,14 @@ while read old new ref; do
 	# Auf dem Mac ist refs/heads/Main dieselbe Datei wie refs/heads/main: Schreibweise egal.
 	case "$(printf %s "$ref" | tr '[:upper:]' '[:lower:]')" in
 	refs/heads/main)
-		if [ "$old" = "$null" ] && [ "$(git config --bool saga.direkt 2>/dev/null)" != "true" ] && ! git rev-parse -q --verify refs/heads/main >/dev/null; then
+		# Erster Push in ein Repo ohne main: nur admin (SAGA_ADMIN setzt der Server) –
+		# sonst landete ungeprüfter Code direkt auf main und liefe als vertraut.
+		if [ "$old" = "$null" ] && ! git rev-parse -q --verify refs/heads/main >/dev/null; then
+			if [ "${SAGA_ADMIN:-}" = "1" ]; then
+				continue
+			fi
+			echo "Saga: main gibt es hier noch nicht – den ersten Stand von main pusht ein Admin" >&2
+			rc=1
 			continue
 		fi
 		if [ "$(git config --bool saga.direkt 2>/dev/null)" = "true" ]; then

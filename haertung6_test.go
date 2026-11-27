@@ -278,14 +278,14 @@ func TestSchreibTokenBrauchtBesitzerOderMaschine(t *testing.T) {
 	}
 }
 
-// Kandidaten bekommen je Branch einen eigenen Cache, nie den von main.
+// Kandidaten bekommen wie Branches einen Wegwerf-Cache, nie den von main.
 func TestCacheJeKandidat(t *testing.T) {
 	p := &pool{prefix: "saga-r-"}
 	main := p.cacheVolume("app", cacheArt(&Job{Ref: "main"}))
 	a := p.cacheVolume("app", cacheArt(&Job{Ref: "land/agent/a"}))
 	b := p.cacheVolume("app", cacheArt(&Job{Ref: "land/agent/b"}))
 	zweig := p.cacheVolume("app", cacheArt(&Job{Ref: "agent/a"}))
-	if main == "" || a == "" || a == b || a == main || b == main || zweig != "" {
+	if main == "" || a != "" || b != "" || zweig != "" {
 		t.Fatalf("Caches: main=%q a=%q b=%q branch=%q", main, a, b, zweig)
 	}
 }
@@ -330,5 +330,41 @@ func TestLDAPAusfallIstKeinAustritt(t *testing.T) {
 	c.gemerkt = map[string]ldapMerker{"bob": {false, time.Now()}}
 	if !c.sicherWeg("bob") {
 		t.Fatal("gemerkter Austritt nicht erkannt")
+	}
+}
+
+// Den ersten Stand von main pusht nur admin – auch in ein bestehendes Repo ohne main.
+func TestErsterMainPushNurAdmin(t *testing.T) {
+	s, ts, admin := adminServer(t)
+	s.repoAnlegenAlle = false
+	work := t.TempDir()
+	git(t, work, "init", "-q", "-b", "master")
+	commitFile(t, work, ".gitlab-ci.yml", "x: { image: alpine:3.22, script: echo x }\n", "Pipeline")
+	push := func(tok, ziel string) error {
+		c := exec.Command("git", "-C", work, "push", "-q", ts.URL+"/git/imp.git", ziel)
+		c.Env = append(os.Environ(), gitAuthEnv(tok)...)
+		_, err := c.CombinedOutput()
+		return err
+	}
+	if err := push(admin, "master"); err != nil { // Repo wie nach einem Import: ohne main
+		t.Fatalf("admin legt Repo an: %v", err)
+	}
+	if push(testToken, "master:main") == nil {
+		t.Fatal("erster main-Push ohne admin angenommen")
+	}
+	if err := push(admin, "master:main"); err != nil {
+		t.Fatalf("erster main-Push mit admin: %v", err)
+	}
+}
+
+// Ein Schreib-Token ohne Zuordnung sperrt Freigaben für Branches, auf die es gepusht hat.
+func TestUnzugeordnetesTokenSperrtFreigaben(t *testing.T) {
+	s, _ := newTestServer(t, t.TempDir())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pusher = map[string][]string{"app/agent/a": {unzugeordnet + "altes-token"}}
+	m := &MergeRequest{Repo: "app", Branch: "agent/a", Autor: "x"}
+	if !s.beteiligt(m, "nutzer:anna") {
+		t.Fatal("Push mit unzugeordnetem Token sperrt Freigaben nicht")
 	}
 }

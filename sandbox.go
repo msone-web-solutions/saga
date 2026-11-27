@@ -165,27 +165,21 @@ var grenzen = []string{
 // einen Cache je Repo und Runner. Branch-Jobs und die Vorbereitung bekommen einen
 // Wegwerf-Cache – sonst könnte ein Branch Werkzeuge oder Composer-/npm-Einstellungen
 // für fremde Läufe oder das eingefrorene Vorbereitungs-Image unterschieben.
-// Kandidaten im Merge-Train führen Code aus dem Branch aus: Sie bekommen je Branch
-// einen eigenen Cache, getrennt von main – sonst könnte ein Kandidat Dateien ablegen, die ein
+// Kandidaten im Merge-Train führen Code aus dem Branch aus: Sie bekommen einen
+// Wegwerf-Cache wie Branch-Jobs, nie den von main – sonst könnte ein Kandidat Dateien ablegen, die ein
 // main-Lauf mit Secrets und Docker-Zugang später benutzt.
 func (p *pool) cacheVolume(repo, art string) string {
 	switch art {
 	case "main":
 		return p.prefix + "cache-" + repo
 	}
-	if b, ok := strings.CutPrefix(art, "kandidat:"); ok {
-		// je Branch ein eigener Cache: Ein abgelehnter Kandidat vergiftet keinen fremden.
-		return p.prefix + "cache-kand-" + repo + "-" + refSlug(b)
-	}
-	return ""
+	return "" // Kandidaten und Branches: Wegwerf-Cache je Job
 }
 
 func cacheArt(j *Job) string {
 	switch {
 	case j.Ref == landTarget:
 		return "main"
-	case strings.HasPrefix(j.Ref, "land/"):
-		return "kandidat:" + strings.TrimPrefix(j.Ref, "land/")
 	}
 	return ""
 }

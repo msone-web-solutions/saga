@@ -62,7 +62,8 @@ type RepoEinstellung struct {
 // diese Personen können ihn nicht freigeben (unter s.mu).
 func (s *Server) beteiligt(m *MergeRequest, person string) bool {
 	p := s.pusher[m.Repo+"/"+m.Branch]
-	return person == m.Autor || person == m.AutorPerson || slices.Contains(p, person) || len(p) >= maxPusher
+	return person == m.Autor || person == m.AutorPerson || slices.Contains(p, person) || len(p) >= maxPusher ||
+		slices.ContainsFunc(p, func(x string) bool { return strings.HasPrefix(x, unzugeordnet) })
 }
 
 func (s *Server) gueltigeFreigaben(m *MergeRequest, head string) int {

@@ -269,8 +269,14 @@ func runServer(args []string) {
 			s.hosts = append(s.hosts, h)
 		}
 	}
-	if list, _ := readTokens(s.tokens.path); len(list) == 0 {
+	tokListe, _ := readTokens(s.tokens.path)
+	if len(tokListe) == 0 {
 		log.Printf("WARNUNG: noch kein Token – niemand kommt rein. Anlegen: saga token neu -data %s -name <name>", abs)
+	}
+	for _, e := range tokListe {
+		if slices.Contains(e.Rollen, "schreiben") && e.Besitzer == "" && !e.Maschine {
+			log.Printf("WARNUNG: Token %s (schreiben) ist niemandem zugeordnet – Pushes damit sperren Freigaben. Zuordnen: saga token zuordnen -data %s -name %s -besitzer <benutzer> | -maschine", e.Name, abs, e.Name)
+		}
 	}
 	log.Printf("Saga lauscht auf http://%s  (Daten: %s)", *addr, abs)
 	srv := &http.Server{Addr: *addr, Handler: s.handler()}
@@ -571,7 +577,7 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 		Path: s.backend,
 		Root: "/git",
 		Dir:  filepath.Join(s.dataDir, "repos"),
-		Env:  []string{"GIT_PROJECT_ROOT=" + filepath.Join(s.dataDir, "repos"), "GIT_HTTP_EXPORT_ALL=1"},
+		Env:  []string{"GIT_PROJECT_ROOT=" + filepath.Join(s.dataDir, "repos"), "GIT_HTTP_EXPORT_ALL=1", "SAGA_ADMIN=" + s.adminFuerHook(hatRolle(r, "admin"))},
 	}
 	h.ServeHTTP(w, r)
 	if !isPush {
@@ -756,6 +762,14 @@ func (s *Server) startRun(repo, branch, sha string, pl laufPlan) *Pipeline {
 // maxPusher: so viele Personen merkt sich Saga je Branch; ist die Liste voll, gilt
 // jeder als beteiligt (niemand kann freigeben, bis der Branch neu entsteht).
 const maxPusher = 200
+
+// adminFuerHook: Wert von SAGA_ADMIN für den pre-receive-Hook (erster Stand von main).
+func (s *Server) adminFuerHook(admin bool) string {
+	if admin || s.repoAnlegenAlle {
+		return "1"
+	}
+	return "0"
+}
 
 // reservierterBranch: Ein Lauf mit Ref tags/… gilt nur als Tag-Lauf, wenn er aus
 // einem Tag-Push stammt (Quelle push, dort geprüft). Alles andere ist nie vertraut.
