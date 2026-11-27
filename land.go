@@ -230,7 +230,10 @@ func (s *Server) apiLand(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ungültiger Commit", 400)
 		return
 	}
+	lk := s.repoLock(repo)
+	lk.Lock()
 	l, code, text := s.landungAnlegen(repo, body.Branch, body.SHA, wer(r), hatRolle(r, "admin"))
+	lk.Unlock()
 	if l == nil {
 		http.Error(w, text, code)
 		return

@@ -175,6 +175,8 @@ func (s *Server) gitlabVariablen(a importAuftrag) (int, []string, error) {
 
 // setzen legt einen (schon verschlüsselten) Eintrag ab oder ersetzt ihn.
 func (g *geheimStore) setzen(e geheimEintrag) error {
+	g.schreibMu.Lock()
+	defer g.schreibMu.Unlock()
 	liste := slices.Clone(g.lies())
 	liste = slices.DeleteFunc(liste, func(x geheimEintrag) bool {
 		return x.Repo == e.Repo && x.Name == e.Name && x.Umgebung == e.Umgebung
@@ -190,6 +192,8 @@ func (g *geheimStore) setzen(e geheimEintrag) error {
 
 // loescheRepo entfernt alle Secrets eines Repos.
 func (g *geheimStore) loescheRepo(repo string) (int, error) {
+	g.schreibMu.Lock()
+	defer g.schreibMu.Unlock()
 	alt := g.lies()
 	liste := slices.DeleteFunc(slices.Clone(alt), func(x geheimEintrag) bool { return x.Repo == repo })
 	if len(liste) == len(alt) {

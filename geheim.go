@@ -43,6 +43,7 @@ type geheimEintrag struct {
 type geheimStore struct {
 	pfad, schluesselPfad string
 	mu                   sync.Mutex
+	schreibMu            sync.Mutex // ein Schreiber zur Zeit (lesen, ändern, ersetzen)
 	mtime                time.Time
 	liste                []geheimEintrag
 }

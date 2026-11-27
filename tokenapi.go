@@ -47,9 +47,14 @@ func (s *Server) apiTokens(w http.ResponseWriter, r *http.Request) {
 			Repos       []string `json:"repos"`
 			Besitzer    string   `json:"besitzer"`
 			NurBranches bool     `json:"nur_branches"`
+			Maschine    bool     `json:"maschine"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil || !repoName.MatchString(in.Name) || len(in.Rollen) == 0 || (in.Besitzer != "" && !repoName.MatchString(in.Besitzer)) {
 			http.Error(w, "name und rollen nötig", 422)
+			return
+		}
+		if slices.Contains(in.Rollen, "schreiben") && (in.Besitzer == "") == !in.Maschine {
+			http.Error(w, "Token mit Rolle schreiben: entweder besitzer (persönliches Token) oder maschine: true", 422)
 			return
 		}
 		for _, ro := range in.Rollen {
@@ -70,7 +75,7 @@ func (s *Server) apiTokens(w http.ResponseWriter, r *http.Request) {
 		}
 		tok := neuesToken()
 		list = append(list, tokenEintrag{Name: in.Name, Rollen: in.Rollen, Repos: in.Repos, Hash: tokenHash(tok), Erstellt: time.Now().UTC(),
-			Besitzer: in.Besitzer, NurBranches: in.NurBranches})
+			Besitzer: in.Besitzer, NurBranches: in.NurBranches, Maschine: in.Maschine})
 		if err := writeTokens(s.tokens.path, list); err != nil {
 			http.Error(w, err.Error(), 500)
 			return

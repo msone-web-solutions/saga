@@ -67,9 +67,9 @@ installieren)
 	mkdir -p "$KONFIG" && chmod 700 "$KONFIG"
 	# Runner-Token (Rolle runner) und persönliches Token (schreiben) – nur wenn noch keins da ist.
 	[ -s "$KONFIG/runner.token" ] || "$ORDNER/saga" token neu -data "$ORDNER/data" -name runner-mac -rollen runner -datei "$KONFIG/runner.token"
-	[ -s "$KONFIG/token" ] || "$ORDNER/saga" token neu -data "$ORDNER/data" -name marcel -rollen schreiben -datei "$KONFIG/token"
+	[ -s "$KONFIG/token" ] || "$ORDNER/saga" token neu -data "$ORDNER/data" -name marcel -rollen schreiben -maschine -datei "$KONFIG/token"
 	# Nur lokal (127.0.0.1), jeder Zugriff braucht ein Token.
-	plist cloud.msone.saga.server server -addr 127.0.0.1:7420 -data "$ORDNER/data" -hosts saga.test
+	plist cloud.msone.saga.server server -addr 127.0.0.1:7420 -data "$ORDNER/data" -hosts saga.test -repo-anlegen alle
 	plist cloud.msone.saga.runner runner -server http://127.0.0.1:7420 -name mac -slots 6 -warm 4 -work "$ORDNER/data/runner" -token-datei "$KONFIG/runner.token"
 	laden cloud.msone.saga.server
 	laden cloud.msone.saga.runner

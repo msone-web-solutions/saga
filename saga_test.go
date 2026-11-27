@@ -70,7 +70,8 @@ func newTestServer(t *testing.T, data string) (*Server, error) {
 	}
 	s, err := newServer(data)
 	if err == nil {
-		t.Cleanup(s.Close) // letzten Speichervorgang abwarten, bevor das Temp-Verzeichnis weg ist
+		s.repoAnlegenAlle = true // die Tests legen Repos per Push mit dem Schreib-Token an
+		t.Cleanup(s.Close)       // letzten Speichervorgang abwarten, bevor das Temp-Verzeichnis weg ist
 	}
 	return s, err
 }

@@ -177,7 +177,7 @@ func (s *Server) zeitplaeneAusfuehren(minute time.Time) {
 
 // gesperrteVariable: Namen, über die sich in einem Job fremde Befehle einschleusen
 // ließen (Werkzeuge lesen sie beim Start), und die vordefinierten CI_/SAGA_-Namen.
-var gesperrteVariable = regexp.MustCompile(`(?i)^(CI|CI_.*|SAGA|SAGA_.*|PATH|HOME|SHELL|IFS|ENV|BASH_.*|PROMPT_COMMAND|PS[0-9]|LD_.*|DYLD_.*|GIT_.*|SSH_.*|.*_SSH_.*|NODE_.*|NPM_CONFIG_.*|YARN_.*|PYTHON.*|PIP_.*|PERL.*|RUBY.*|GEM_.*|BUNDLE_.*|JAVA_.*|_JAVA_.*|MAVEN_.*|GRADLE_.*|GO(FLAGS|PROXY|PATH|ROOT|ENV|PRIVATE|NOSUMDB|NOSUMCHECK|INSECURE|TOOLCHAIN|WORK)|CARGO_.*|RUSTC.*|COMPOSER.*|PHPRC|PHP_.*|ANSIBLE_.*|DOCKER_.*|BUILDKIT.*|KUBE.*|HELM_.*|AWS_.*|.*_PROXY|EDITOR|VISUAL|PAGER|TMPDIR|XDG_.*)$`)
+var gesperrteVariable = regexp.MustCompile(`(?i)^(CI|CI_.*|SAGA|SAGA_.*|PATH|HOME|SHELL|IFS|ENV|BASH_.*|PROMPT_COMMAND|PS[0-9]|LD_.*|DYLD_.*|GIT_.*|SSH_.*|.*_SSH_.*|NODE_.*|NPM_CONFIG_.*|YARN_.*|PYTHON.*|PIP_.*|PERL.*|RUBY.*|GEM_.*|BUNDLE_.*|JAVA_.*|_JAVA_.*|MAVEN_.*|GRADLE_.*|GO(FLAGS|PROXY|PATH|ROOT|ENV|PRIVATE|NOSUMDB|NOSUMCHECK|INSECURE|TOOLCHAIN|WORK)|CARGO_.*|RUSTC.*|COMPOSER.*|PHPRC|PHP_.*|ANSIBLE_.*|DOCKER_.*|BUILDKIT.*|KUBE.*|HELM_.*|AWS_.*|.*_PROXY|EDITOR|VISUAL|PAGER|TMPDIR|XDG_.*|MAKEFLAGS|MAKEFILES|MFLAGS|RUSTFLAGS|RUSTDOCFLAGS|JDK_.*|OPENSSL_.*|SSL_CERT_.*|CURL_.*|WGETRC|GCONV_PATH|LOCPATH|SHELLOPTS|BASHOPTS|CDPATH|GLOBIGNORE|HOSTALIASES|RES_OPTIONS|TERMINFO.*|CC|CXX|LDFLAGS|CFLAGS|CXXFLAGS|CGO_.*)$`)
 
 // laufVariablenPruefen: Variablen für Läufe per Hand und Zeitpläne. Auf main (vertraut,
 // mit Secrets) darf sie nur admin setzen; gefährliche Namen niemand.

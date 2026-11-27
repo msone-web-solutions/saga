@@ -45,9 +45,11 @@ type tokenEintrag struct {
 	Besitzer string `json:"besitzer,omitempty"`
 	// NurBranches (Runner-Tokens): Runner mit diesem Token bekommen nie vertraute Jobs
 	// (main, Tags) und damit weder Secrets noch Docker-Zugang.
-	NurBranches bool      `json:"nur_branches,omitempty"`
-	Hash        string    `json:"hash"`
-	Erstellt    time.Time `json:"erstellt"`
+	NurBranches bool `json:"nur_branches,omitempty"`
+	// Maschine: Token eines Agenten oder Skripts – ausdrücklich keiner Person zugeordnet.
+	Maschine bool      `json:"maschine,omitempty"`
+	Hash     string    `json:"hash"`
+	Erstellt time.Time `json:"erstellt"`
 }
 
 type tokenStore struct {
@@ -292,11 +294,6 @@ func person(r *http.Request) string {
 	return wer(r)
 }
 
-// alsMenschAngemeldet: Browser-Sitzung (kein Token).
-func alsMenschAngemeldet(r *http.Request) bool {
-	return strings.HasPrefix(wer(r), "nutzer:") && r.Header.Get("X-Saga-Person") == wer(r)
-}
-
 // ---------- Befehl: saga token ----------
 
 func neuesToken() string {
@@ -332,6 +329,7 @@ func runToken(args []string) {
 	repoArg := fs.String("repos", "", "nur diese Repos, kommagetrennt (leer = alle)")
 	datei := fs.String("datei", "", "Token in diese Datei schreiben (0600) statt auszugeben")
 	besitzer := fs.String("besitzer", "", "Benutzer, dem das Token gehört (seine Pushes zählen bei Freigaben als eigene)")
+	maschine := fs.Bool("maschine", false, "Token eines Agenten oder Skripts (keiner Person zugeordnet)")
 	nurBranches := fs.Bool("nur-branches", false, "Runner-Token: nie vertraute Jobs (main, Tags), also keine Secrets, kein Docker-Zugang")
 	fs.Parse(args[1:])
 	path := filepath.Join(*data, "tokens.json")
@@ -372,8 +370,14 @@ func runToken(args []string) {
 			fmt.Fprintln(os.Stderr, "ungültiger Besitzer")
 			os.Exit(2)
 		}
+		// Wer schreiben darf, pusht: Saga muss wissen, ob dahinter ein Benutzer steht –
+		// sonst könnte er eigene Commits im Browser selbst freigeben.
+		if slices.Contains(rs, "schreiben") && (*besitzer == "") == !*maschine {
+			fmt.Fprintln(os.Stderr, "Token mit Rolle schreiben: entweder -besitzer <benutzer> (persönliches Token) oder -maschine (Agent, Skript)")
+			os.Exit(2)
+		}
 		list = append(list, tokenEintrag{Name: *name, Rollen: rs, Repos: repos, Hash: tokenHash(tok), Erstellt: time.Now().UTC(),
-			Besitzer: *besitzer, NurBranches: *nurBranches})
+			Besitzer: *besitzer, NurBranches: *nurBranches, Maschine: *maschine})
 		if err := writeTokens(path, list); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

@@ -61,7 +61,8 @@ type RepoEinstellung struct {
 // beteiligt: wer den Merge-Request eröffnet oder auf seinen Branch gepusht hat –
 // diese Personen können ihn nicht freigeben (unter s.mu).
 func (s *Server) beteiligt(m *MergeRequest, person string) bool {
-	return person == m.Autor || person == m.AutorPerson || slices.Contains(s.pusher[m.Repo+"/"+m.Branch], person)
+	p := s.pusher[m.Repo+"/"+m.Branch]
+	return person == m.Autor || person == m.AutorPerson || slices.Contains(p, person) || len(p) >= maxPusher
 }
 
 func (s *Server) gueltigeFreigaben(m *MergeRequest, head string) int {
@@ -258,6 +259,11 @@ func (s *Server) apiMRAktion(w http.ResponseWriter, r *http.Request) {
 		Titel string `json:"titel"`
 	}
 	json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&in)
+	// Repo-Sperre wie beim Push: Freigeben und Landen sehen nie einen Stand, dessen
+	// Pusher noch nicht eingetragen ist.
+	lk := s.repoLock(repo)
+	lk.Lock()
+	defer lk.Unlock()
 	head := ""
 	s.mu.Lock()
 	m := s.mrFinden(repo, r.PathValue("nr"))

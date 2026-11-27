@@ -190,14 +190,17 @@ type Server struct {
 	spiegelSchub  chan string
 	pusher        map[string][]string // "repo/branch" → Personen, die dorthin gepusht haben
 	einstellungen map[string]*RepoEinstellung
-	mindestIso    string   // "vm": jeder Job nur auf Firecracker-Runnern
-	artefakteTage int      // Standardfrist für Artefakte ohne expire_in
-	hosts         []string // zusätzliche erlaubte Host-Namen (außer 127.0.0.1, localhost, ::1)
-	landings      map[string]*Landing
-	landOrder     []string
-	landWorkers   map[string]bool
-	quit          chan struct{}
-	saverDone     chan struct{}
+	mindestIso    string // "vm": jeder Job nur auf Firecracker-Runnern
+	// repoAnlegenAlle: Jeder mit Schreibrecht legt per Push ein Repo an (Einzelplatz, Tests).
+	// Standard: nur admin – der erste Push setzt main direkt und läuft vertraut.
+	repoAnlegenAlle bool
+	artefakteTage   int      // Standardfrist für Artefakte ohne expire_in
+	hosts           []string // zusätzliche erlaubte Host-Namen (außer 127.0.0.1, localhost, ::1)
+	landings        map[string]*Landing
+	landOrder       []string
+	landWorkers     map[string]bool
+	quit            chan struct{}
+	saverDone       chan struct{}
 }
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -207,6 +210,7 @@ func runServer(args []string) {
 	addr := fs.String("addr", "127.0.0.1:7420", "Adresse (POC: nur lokal)")
 	data := fs.String("data", "data", "Datenordner")
 	hosts := fs.String("hosts", "", "weitere erlaubte Host-Namen, kommagetrennt (Schutz gegen DNS-Rebinding)")
+	repoAnlegen := fs.String("repo-anlegen", "admin", "wer per Push ein neues Repo anlegt: admin oder alle (alle nur am Einzelplatz)")
 	iso := fs.String("isolation", "container", "Mindest-Isolation für alle Jobs: container oder vm (nur Firecracker-Runner)")
 	artTage := fs.Int("artefakte-tage", 30, "Artefakte ohne expire_in verfallen nach so vielen Tagen")
 	sshAddr := fs.String("ssh", "", "Adresse für Git über SSH, z. B. :2222 (leer = aus)")
@@ -259,6 +263,7 @@ func runServer(args []string) {
 	if *iso == "vm" {
 		s.mindestIso = "vm"
 	}
+	s.repoAnlegenAlle = *repoAnlegen == "alle"
 	for _, h := range strings.Split(*hosts, ",") {
 		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
 			s.hosts = append(s.hosts, h)
@@ -520,6 +525,9 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+	} else if _, err := os.Stat(s.repoDir(name)); err != nil && !s.repoAnlegenAlle && !hatRolle(r, "admin") {
+		http.Error(w, "Saga: Repo "+name+" gibt es nicht – neue Repos legt admin an (erster Push mit admin-Token oder saga import)", http.StatusForbidden)
+		return
 	} else if err := s.ensureRepo(name); err != nil {
 		http.Error(w, err.Error(), 500)
 		return
@@ -581,6 +589,23 @@ func (s *Server) nachPush(name string, before, after map[string]string, wer stri
 		}
 	}
 	sort.Strings(changed)
+	// Pusher zuerst eintragen (der Aufrufer hält die Repo-Sperre; Freigeben und Landen
+	// nehmen sie auch): Sonst könnte man im Fenster bis zum Eintrag eigene Commits freigeben.
+	if wer != "" {
+		s.mu.Lock()
+		if s.pusher == nil {
+			s.pusher = map[string][]string{}
+		}
+		for _, ref := range changed {
+			if b, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+				if k := name + "/" + b; !slices.Contains(s.pusher[k], wer) && len(s.pusher[k]) < maxPusher {
+					s.pusher[k] = append(s.pusher[k], wer)
+				}
+			}
+		}
+		s.markDirty()
+		s.mu.Unlock()
+	}
 	for _, ref := range changed {
 		sha := after[ref]
 		if strings.HasPrefix(ref, "refs/tags/") {
@@ -591,11 +616,15 @@ func (s *Server) nachPush(name string, before, after map[string]string, wer stri
 		}
 		s.onPush(name, ref, before[ref], sha, wer)
 	}
-	// Gelöschte Branches: ihr Pusher-Verzeichnis verfällt.
+	// Gelöschte Branches: ihr Pusher-Verzeichnis verfällt – außer es gibt noch einen
+	// offenen Merge-Request (sonst: löschen, neu pushen lassen, selbst freigeben).
 	s.mu.Lock()
 	for ref := range before {
 		if b, ok := strings.CutPrefix(ref, "refs/heads/"); ok && after[ref] == "" {
-			delete(s.pusher, name+"/"+b)
+			offen := slices.ContainsFunc(s.mrs, func(m *MergeRequest) bool { return m.Repo == name && m.Branch == b && m.Status == "offen" })
+			if !offen {
+				delete(s.pusher, name+"/"+b)
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -623,15 +652,6 @@ func (s *Server) onPush(repo, ref, old, sha, wer string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.publish("push", repo, fmt.Sprintf("%s → %s (%s → %s) %s", plan.author, branch, old, sha[:8], plan.msg))
-	if wer != "" && !plan.tag {
-		if s.pusher == nil {
-			s.pusher = map[string][]string{}
-		}
-		if k := repo + "/" + branch; !slices.Contains(s.pusher[k], wer) && len(s.pusher[k]) < 50 {
-			s.pusher[k] = append(s.pusher[k], wer)
-			s.markDirty()
-		}
-	}
 
 	// Überholte Läufe auf demselben Branch abbrechen.
 	for _, pid := range s.order {
@@ -732,6 +752,10 @@ func (s *Server) startRun(repo, branch, sha string, pl laufPlan) *Pipeline {
 	s.markDirty()
 	return p
 }
+
+// maxPusher: so viele Personen merkt sich Saga je Branch; ist die Liste voll, gilt
+// jeder als beteiligt (niemand kann freigeben, bis der Branch neu entsteht).
+const maxPusher = 200
 
 // reservierterBranch: Ein Lauf mit Ref tags/… gilt nur als Tag-Lauf, wenn er aus
 // einem Tag-Push stammt (Quelle push, dort geprüft). Alles andere ist nie vertraut.
@@ -1017,7 +1041,7 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 // runnerLebt: Antwort des Runners auf einen Ping.
 func (s *Server) runnerLebt(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	if ri := s.runners[r.URL.Query().Get("name")]; ri != nil {
+	if ri := s.runners[r.URL.Query().Get("name")]; ri != nil && ri.token == r.Header.Get("X-Saga-Token") {
 		ri.LastSeen = time.Now()
 	}
 	s.mu.Unlock()
@@ -1469,6 +1493,13 @@ func (s *Server) load() {
 	}
 	if st.Pusher != nil {
 		s.pusher = st.Pusher
+	}
+	// Altbestand: Tag-Läufe von vor der Prüfung „liegt in main“ – beim Wiederholen
+	// sollen sie nicht mehr als vertraut gelten, wenn ihr Commit nicht in main ist.
+	for _, p := range s.pipelines {
+		if strings.HasPrefix(p.Ref, "tags/") && !p.Unvertraut && !s.inMain(p.Repo, p.SHA) {
+			p.Unvertraut = true
+		}
 	}
 	// Läufe, die beim Beenden liefen, kommen zurück in die Warteschlange.
 	for _, j := range s.jobs {

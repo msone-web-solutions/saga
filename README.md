@@ -22,8 +22,8 @@ Images für Container-Jobs liegen unter `images/` (z. B. `saga-php-node:8.5` fü
 
 Tokens mit Rollen `lesen`, `schreiben`, `runner`, `admin` (Repos löschen); abgelegt wird nur der SHA-256 (`data/tokens.json`).
 
-    ./saga token neu -name brokkr -rollen schreiben     # Token wird genau einmal ausgegeben
-    ./saga token neu -name x -datei ~/.config/saga/token # oder direkt in eine Datei (0600)
+    ./saga token neu -name brokkr -rollen schreiben -maschine   # Token wird genau einmal ausgegeben
+    ./saga token neu -name x -maschine -datei ~/.config/saga/token # oder direkt in eine Datei (0600)
     ./saga token liste
     ./saga token entziehen -name brokkr                 # gilt sofort
 

@@ -42,6 +42,7 @@ Danach in `/etc/systemd/system/saga.service` anpassen und `systemctl daemon-relo
 | `-ldap-url ldaps://…` | Anmeldung über das Firmenverzeichnis (siehe unten) |
 | `-artefakte-tage 30` | Standardfrist für Artefakte ohne `expire_in` |
 | `-isolation vm` | alle Jobs nur auf Firecracker-Runnern (später) |
+| `-repo-anlegen admin` | wer per Push ein neues Repo anlegt (Standard admin; `alle` nur am Einzelplatz) |
 
 Ersten Admin anlegen – der Link gilt 24 Stunden, das Passwort setzt der Admin selbst:
 
@@ -104,7 +105,8 @@ saga runner -name dind-1 -tags docker -privilegiert                    # Image-B
   `(&(sAMAccountName=%s)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))`.
 - **Maschinen** (Agenten, Skripte): Tokens mit Rollen `lesen`, `schreiben`, `runner`, `admin`,
   optional auf Repos beschränkt: `saga token neu -name deploybot -rollen lesen -repos app`.
-  Persönliche Tokens bekommen `-besitzer <benutzer>`: Pushes damit zählen als die des Benutzers.
+  Tokens mit `schreiben` brauchen entweder `-besitzer <benutzer>` (persönlich: Pushes zählen als die des
+  Benutzers) oder `-maschine` (Agent, Skript). Runner-Tokens für Branch-Tests: `-nur-branches`.
 - **SSH**: jeder Benutzer hinterlegt seine Schlüssel auf der Konto-Seite (ed25519 empfohlen, RSA ab 3072 Bit).
 - Alle Menschen haben dieselben Rechte (lesen, schreiben); `-admin` darf zusätzlich Webhooks, Spiegel,
   Import und Tokens anlegen, Repos löschen, die Regeln für `main` ändern (Freigaben, nur mit Merge-Request) und

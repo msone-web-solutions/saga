@@ -120,13 +120,11 @@ func (c *ldapKonfig) berechtigt(name string) bool {
 		return m.ok
 	}
 	c.mu.Unlock()
-	ok := false
-	if conn, err := c.verbinden(); err == nil {
-		if c.BindDN == "" || conn.Bind(c.BindDN, c.BindPW) == nil {
-			e, err := c.eintrag(conn, name)
-			ok = err == nil && e != nil
-		}
-		conn.Close()
+	ok, err := c.nachschlagen(name)
+	if err != nil {
+		// Verzeichnis nicht erreichbar: jetzt nein, aber nicht merken – sobald es
+		// wieder antwortet, geht es weiter (Sitzungen bleiben bestehen).
+		return false
 	}
 	c.mu.Lock()
 	if c.gemerkt == nil {
@@ -135,6 +133,30 @@ func (c *ldapKonfig) berechtigt(name string) bool {
 	c.gemerkt[name] = ldapMerker{ok, time.Now()}
 	c.mu.Unlock()
 	return ok
+}
+
+// sicherWeg: Das Verzeichnis hat (innerhalb der letzten 5 Minuten) geantwortet, dass
+// es den Benutzer nicht mehr gibt – im Unterschied zu „gerade nicht erreichbar“.
+func (c *ldapKonfig) sicherWeg(name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m, ok := c.gemerkt[name]
+	return ok && !m.ok && time.Since(m.wann) < 5*time.Minute
+}
+
+func (c *ldapKonfig) nachschlagen(name string) (bool, error) {
+	conn, err := c.verbinden()
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	if c.BindDN != "" {
+		if err := conn.Bind(c.BindDN, c.BindPW); err != nil {
+			return false, err
+		}
+	}
+	e, err := c.eintrag(conn, name)
+	return e != nil, err
 }
 
 type ldapMerker struct {

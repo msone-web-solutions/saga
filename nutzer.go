@@ -360,8 +360,16 @@ func (a *anmeldeDienst) sitzungVon(r *http.Request) (*sitzung, nutzer) {
 		return nil, nutzer{}
 	}
 	n, ok := a.nutzer.lies(kopie.Name)
-	if !ok || n.PwStand != kopie.PwStand || !a.nochBerechtigt(n) {
+	if !ok || n.PwStand != kopie.PwStand {
 		a.abmelden(c.Value)
+		return nil, nutzer{}
+	}
+	if !a.nochBerechtigt(n) {
+		// Abgemeldet wird nur, wenn das Verzeichnis den Benutzer nicht mehr kennt –
+		// nicht, wenn es gerade nicht erreichbar ist (dann nur: jetzt kein Zugang).
+		if a.ldap.sicherWeg(n.Name) {
+			a.abmelden(c.Value)
+		}
 		return nil, nutzer{}
 	}
 	return kopie, n

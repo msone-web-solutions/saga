@@ -239,3 +239,96 @@ func tarMitManifest(t *testing.T, pfad, manifest string) {
 	gz.Close()
 	f.Close()
 }
+
+// Neue Repos per Push legt nur admin an – der erste Push setzt main direkt und läuft vertraut.
+func TestRepoAnlegenPerPushNurAdmin(t *testing.T) {
+	s, ts, admin := adminServer(t)
+	s.repoAnlegenAlle = false
+	work := t.TempDir()
+	git(t, work, "init", "-q", "-b", "main")
+	commitFile(t, work, ".gitlab-ci.yml", "x: { image: alpine:3.22, script: echo x }\n", "Pipeline")
+	c := exec.Command("git", "-C", work, "push", "-q", ts.URL+"/git/neu.git", "main")
+	c.Env = append(os.Environ(), gitAuthEnv(testToken)...)
+	if out, err := c.CombinedOutput(); err == nil {
+		t.Fatalf("Repo ohne admin per Push angelegt: %s", out)
+	}
+	if _, err := os.Stat(s.repoDir("neu")); err == nil {
+		t.Fatal("Repo-Ordner trotz Ablehnung angelegt")
+	}
+	c = exec.Command("git", "-C", work, "push", "-q", ts.URL+"/git/neu.git", "main")
+	c.Env = append(os.Environ(), gitAuthEnv(admin)...)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("admin legt Repo nicht an: %v %s", err, out)
+	}
+}
+
+// Tokens mit Schreibrecht sind entweder persönlich (Besitzer) oder ausdrücklich Maschine.
+func TestSchreibTokenBrauchtBesitzerOderMaschine(t *testing.T) {
+	_, ts, admin := adminServer(t)
+	for body, want := range map[string]int{
+		`{"name":"x1","rollen":["schreiben"]}`:                                   422,
+		`{"name":"x2","rollen":["schreiben"],"besitzer":"anna","maschine":true}`: 422,
+		`{"name":"x3","rollen":["schreiben"],"besitzer":"anna"}`:                 200,
+		`{"name":"x4","rollen":["schreiben"],"maschine":true}`:                   200,
+		`{"name":"x5","rollen":["runner"],"nur_branches":true}`:                  200,
+	} {
+		if c, b := anfrage(t, "POST", ts.URL+"/api/tokens", admin, body); c != want {
+			t.Errorf("%s: %d statt %d (%s)", body, c, want, b)
+		}
+	}
+}
+
+// Kandidaten bekommen je Branch einen eigenen Cache, nie den von main.
+func TestCacheJeKandidat(t *testing.T) {
+	p := &pool{prefix: "saga-r-"}
+	main := p.cacheVolume("app", cacheArt(&Job{Ref: "main"}))
+	a := p.cacheVolume("app", cacheArt(&Job{Ref: "land/agent/a"}))
+	b := p.cacheVolume("app", cacheArt(&Job{Ref: "land/agent/b"}))
+	zweig := p.cacheVolume("app", cacheArt(&Job{Ref: "agent/a"}))
+	if main == "" || a == "" || a == b || a == main || b == main || zweig != "" {
+		t.Fatalf("Caches: main=%q a=%q b=%q branch=%q", main, a, b, zweig)
+	}
+}
+
+// Secrets gehen nie an Begleit-Container – auch nicht mit Präfix CI_ oder gleichnamig zu einer Job-Variable.
+func TestSecretsNichtAnDienste(t *testing.T) {
+	env := []string{"CI_COMMIT_SHA=abc", "DB_HOST=mysql", "CI_REGISTRY_PASSWORD=geheim", "DB_PASS=geheim2", "SAGA_REF=main"}
+	jobEnv := map[string]string{"CI_COMMIT_SHA": "abc", "DB_HOST": "mysql", "DB_PASS": "x"}
+	geheim := map[string]string{"CI_REGISTRY_PASSWORD": "geheim", "DB_PASS": "geheim2"}
+	got := strings.Join(dienstUmgebung(env, jobEnv, geheim), " ")
+	if strings.Contains(got, "geheim") || !strings.Contains(got, "DB_HOST=mysql") || !strings.Contains(got, "CI_COMMIT_SHA=abc") {
+		t.Fatalf("Dienst-Umgebung: %s", got)
+	}
+}
+
+// Ein gelöschter Branch mit offenem Merge-Request behält seine Pusher: sonst könnte man
+// löschen, jemand anderen neu pushen lassen und dann selbst freigeben.
+func TestPusherBleibtBeiOffenemMR(t *testing.T) {
+	s, _ := newTestServer(t, t.TempDir())
+	s.mu.Lock()
+	s.pusher = map[string][]string{"app/agent/a": {"nutzer:anna"}, "app/agent/b": {"nutzer:anna"}}
+	s.mrs = append(s.mrs, &MergeRequest{Repo: "app", Branch: "agent/a", Status: "offen"})
+	s.mu.Unlock()
+	s.nachPush("app", map[string]string{"refs/heads/agent/a": "1", "refs/heads/agent/b": "2"}, map[string]string{}, "")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.pusher["app/agent/a"]) != 1 || s.pusher["app/agent/b"] != nil {
+		t.Fatalf("Pusher nach Löschen: %v", s.pusher)
+	}
+	m := s.mrs[len(s.mrs)-1]
+	if !s.beteiligt(m, "nutzer:anna") {
+		t.Fatal("anna gilt nicht mehr als beteiligt")
+	}
+}
+
+// LDAP: Nur eine Antwort „gibt es nicht“ zählt als weg – nicht ein Ausfall.
+func TestLDAPAusfallIstKeinAustritt(t *testing.T) {
+	c := &ldapKonfig{URL: "ldaps://127.0.0.1:1"} // nicht erreichbar
+	if c.berechtigt("anna") || c.sicherWeg("anna") {
+		t.Fatal("Ausfall als Austritt gemerkt")
+	}
+	c.gemerkt = map[string]ldapMerker{"bob": {false, time.Now()}}
+	if !c.sicherWeg("bob") {
+		t.Fatal("gemerkter Austritt nicht erkannt")
+	}
+}

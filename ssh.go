@@ -162,7 +162,8 @@ func (s *Server) sshGit(nutzer, befehl string, env []string, ch ssh.Channel) int
 		return 1
 	}
 	dienst, name := m[1], strings.TrimSuffix(m[2], ".git")
-	if n, ok := s.konten.nutzer.lies(nutzer); !ok || n.Name == "" || !s.konten.nochBerechtigt(n) {
+	n, ok := s.konten.nutzer.lies(nutzer)
+	if !ok || n.Name == "" || !s.konten.nochBerechtigt(n) {
 		fmt.Fprintf(ch.Stderr(), "Saga: Benutzer gibt es nicht mehr\n")
 		return 1
 	}
@@ -171,6 +172,10 @@ func (s *Server) sshGit(nutzer, befehl string, env []string, ch ssh.Channel) int
 	if dienst == "git-receive-pack" {
 		if frei := plattenFrei(s.dataDir); frei > 0 && frei < 512<<20 {
 			fmt.Fprintf(ch.Stderr(), "Saga: Platte fast voll – Push abgelehnt\n")
+			return 1
+		}
+		if _, err := os.Stat(dir); err != nil && !s.repoAnlegenAlle && !n.Admin {
+			fmt.Fprintf(ch.Stderr(), "Saga: Repo %s gibt es nicht – neue Repos legt ein Admin an\n", name)
 			return 1
 		}
 		if err := s.ensureRepo(name); err != nil {

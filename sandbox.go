@@ -165,15 +165,17 @@ var grenzen = []string{
 // einen Cache je Repo und Runner. Branch-Jobs und die Vorbereitung bekommen einen
 // Wegwerf-Cache – sonst könnte ein Branch Werkzeuge oder Composer-/npm-Einstellungen
 // für fremde Läufe oder das eingefrorene Vorbereitungs-Image unterschieben.
-// Kandidaten im Merge-Train führen Code aus dem Branch aus: Sie teilen einen eigenen
-// Cache, getrennt von main – sonst könnte ein Kandidat Dateien ablegen, die ein
+// Kandidaten im Merge-Train führen Code aus dem Branch aus: Sie bekommen je Branch
+// einen eigenen Cache, getrennt von main – sonst könnte ein Kandidat Dateien ablegen, die ein
 // main-Lauf mit Secrets und Docker-Zugang später benutzt.
 func (p *pool) cacheVolume(repo, art string) string {
 	switch art {
 	case "main":
 		return p.prefix + "cache-" + repo
-	case "kandidat":
-		return p.prefix + "cache-kand-" + repo
+	}
+	if b, ok := strings.CutPrefix(art, "kandidat:"); ok {
+		// je Branch ein eigener Cache: Ein abgelehnter Kandidat vergiftet keinen fremden.
+		return p.prefix + "cache-kand-" + repo + "-" + refSlug(b)
 	}
 	return ""
 }
@@ -183,7 +185,7 @@ func cacheArt(j *Job) string {
 	case j.Ref == landTarget:
 		return "main"
 	case strings.HasPrefix(j.Ref, "land/"):
-		return "kandidat"
+		return "kandidat:" + strings.TrimPrefix(j.Ref, "land/")
 	}
 	return ""
 }
@@ -705,6 +707,21 @@ func (z *zaehlLeser) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// dienstUmgebung: Variablen des Jobs für Begleit-Container. Secrets gehen nie an
+// Dienste – auch nicht, wenn sie CI_… heißen (CI_REGISTRY_PASSWORD) oder so wie eine
+// Variable des Jobs.
+func dienstUmgebung(env []string, jobEnv, geheim map[string]string) []string {
+	var out []string
+	for _, e := range env {
+		k, _, _ := strings.Cut(e, "=")
+		_, ausJob := jobEnv[k]
+		if _, istGeheim := geheim[k]; !istGeheim && (ausJob || strings.HasPrefix(k, "CI") || strings.HasPrefix(k, "SAGA")) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // diensteStarten startet die Begleit-Container eines Jobs in einem eigenen internen
 // Netz und hängt den Job-Container dazu. Erreichbar sind sie unter ihren Aliasen
 // (mysql, redis, docker …). Rückgabe: Aufräumen (immer aufrufen).
@@ -723,16 +740,7 @@ func (r *runner) diensteStarten(ctx context.Context, j *Job, jobContainer, dir s
 		return aufraeumen, err
 	}
 	// Variablen des Jobs (ohne Secrets) gehen wie in GitLab auch an die Dienste.
-	var dienstEnv []string
-	for _, e := range env {
-		k, _, _ := strings.Cut(e, "=")
-		// Secrets gehen nie an Dienste – auch nicht, wenn sie CI_… heißen (CI_REGISTRY_PASSWORD)
-		// oder so wie eine Variable des Jobs.
-		_, ausJob := j.Env[k]
-		if _, istGeheim := geheim[k]; !istGeheim && (ausJob || strings.HasPrefix(k, "CI") || strings.HasPrefix(k, "SAGA")) {
-			dienstEnv = append(dienstEnv, e)
-		}
-	}
+	dienstEnv := dienstUmgebung(env, j.Env, geheim)
 	for i, dn := range j.Dienste {
 		name := fmt.Sprintf("%s-svc-%d", jobContainer, i)
 		namen = append(namen, name)
