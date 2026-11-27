@@ -95,9 +95,7 @@ func TestCron(t *testing.T) {
 }
 
 func TestZeitplanUndLaufPerHand(t *testing.T) {
-	s, _ := newTestServer(t, t.TempDir())
-	ts := httptest.NewServer(s.handler())
-	t.Cleanup(ts.Close)
+	s, ts, admin := adminServer(t)
 	r := neuerRegieRunner(t, ts.URL, "r1", "", nil)
 	pushKonfig(t, ts.URL, "app", "main", ".gitlab-ci.yml", `
 default: { image: alpine:3.22 }
@@ -110,14 +108,28 @@ nachts:
 	if slices.Contains(r.namen(), "nachts") {
 		t.Fatal("Zeitplan-Job lief beim Push")
 	}
-	resp, _ := http.Post(ts.URL+"/api/repos/app/zeitplaene", "application/json", strings.NewReader(`{"ref":"main","cron":"0 3 * * *","variablen":{"MODUS":"voll"}}`))
-	var z Zeitplan
-	json.NewDecoder(resp.Body).Decode(&z)
-	resp.Body.Close()
-	if resp.StatusCode != 200 || z.ID == "" {
-		t.Fatalf("Zeitplan anlegen: %d", resp.StatusCode)
+	// Variablen für Läufe auf main (vertraut, mit Secrets) setzt nur admin; vordefinierte
+	// und von Werkzeugen ausgewertete Namen niemand.
+	for _, body := range []string{`{"ref":"main","cron":"0 3 * * *","variablen":{"MODUS":"voll"}}`} {
+		if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/zeitplaene", testToken, body); c != 403 {
+			t.Fatalf("Zeitplan mit Variablen auf main ohne admin: %d", c)
+		}
+		if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/laeufe", testToken, body); c != 403 {
+			t.Fatalf("Lauf per Hand mit Variablen auf main ohne admin: %d", c)
+		}
 	}
-	resp, _ = http.Post(ts.URL+"/api/repos/app/zeitplaene", "application/json", strings.NewReader(`{"ref":"main","cron":"99 * * * *"}`))
+	for _, name := range []string{"CI_PIPELINE_SOURCE", "NODE_OPTIONS", "GIT_SSH_COMMAND", "ANSIBLE_SSH_ARGS", "BASH_ENV", "LD_PRELOAD", "PATH"} {
+		if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/laeufe", admin, `{"ref":"main","variablen":{"`+name+`":"x"}}`); c != 403 {
+			t.Fatalf("gesperrte Variable %s angenommen: %d", name, c)
+		}
+	}
+	c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/zeitplaene", admin, `{"ref":"main","cron":"0 3 * * *","variablen":{"MODUS":"voll"}}`)
+	var z Zeitplan
+	json.Unmarshal([]byte(b), &z)
+	if c != 200 || z.ID == "" {
+		t.Fatalf("Zeitplan anlegen: %d %s", c, b)
+	}
+	resp, _ := http.Post(ts.URL+"/api/repos/app/zeitplaene", "application/json", strings.NewReader(`{"ref":"main","cron":"99 * * * *"}`))
 	resp.Body.Close()
 	if resp.StatusCode != 422 {
 		t.Fatalf("falscher cron angenommen: %d", resp.StatusCode)
@@ -132,10 +144,8 @@ nachts:
 	if n := r.namen(); strings.Count(strings.Join(n, ","), "nachts") != 1 || r.msg("nachts").Job.Env["MODUS"] != "voll" {
 		t.Fatalf("Zeitplan-Lauf falsch: %v", n)
 	}
-	resp, _ = http.Post(ts.URL+"/api/repos/app/laeufe", "application/json", strings.NewReader(`{"ref":"main","variablen":{"X":"1"}}`))
-	resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("Lauf per Hand: %d", resp.StatusCode)
+	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/laeufe", admin, `{"ref":"main","variablen":{"X":"1"}}`); c != 200 {
+		t.Fatalf("Lauf per Hand: %d %s", c, b)
 	}
 	warteBis(t, "Lauf per Hand", func() bool { p, _ := letzterLauf(s, "app", "main"); return p.Quelle == "web" && p.Status == "success" })
 	resp, _ = http.Post(ts.URL+"/api/repos/app/laeufe", "application/json", strings.NewReader(`{"ref":"gibtsnicht"}`))

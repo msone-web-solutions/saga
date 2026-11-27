@@ -28,23 +28,27 @@ func (s *Server) apiTokens(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		type sicht struct {
-			Name     string    `json:"name"`
-			Rollen   []string  `json:"rollen"`
-			Repos    []string  `json:"repos,omitempty"`
-			Erstellt time.Time `json:"erstellt"`
+			Name        string    `json:"name"`
+			Rollen      []string  `json:"rollen"`
+			Repos       []string  `json:"repos,omitempty"`
+			Erstellt    time.Time `json:"erstellt"`
+			Besitzer    string    `json:"besitzer,omitempty"`
+			NurBranches bool      `json:"nur_branches,omitempty"`
 		}
 		out := []sicht{}
 		for _, e := range list {
-			out = append(out, sicht{e.Name, e.Rollen, e.Repos, e.Erstellt})
+			out = append(out, sicht{e.Name, e.Rollen, e.Repos, e.Erstellt, e.Besitzer, e.NurBranches})
 		}
 		writeJSON(w, out)
 	case http.MethodPost:
 		var in struct {
-			Name   string   `json:"name"`
-			Rollen []string `json:"rollen"`
-			Repos  []string `json:"repos"`
+			Name        string   `json:"name"`
+			Rollen      []string `json:"rollen"`
+			Repos       []string `json:"repos"`
+			Besitzer    string   `json:"besitzer"`
+			NurBranches bool     `json:"nur_branches"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil || !repoName.MatchString(in.Name) || len(in.Rollen) == 0 {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil || !repoName.MatchString(in.Name) || len(in.Rollen) == 0 || (in.Besitzer != "" && !repoName.MatchString(in.Besitzer)) {
 			http.Error(w, "name und rollen nötig", 422)
 			return
 		}
@@ -65,7 +69,8 @@ func (s *Server) apiTokens(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		tok := neuesToken()
-		list = append(list, tokenEintrag{Name: in.Name, Rollen: in.Rollen, Repos: in.Repos, Hash: tokenHash(tok), Erstellt: time.Now().UTC()})
+		list = append(list, tokenEintrag{Name: in.Name, Rollen: in.Rollen, Repos: in.Repos, Hash: tokenHash(tok), Erstellt: time.Now().UTC(),
+			Besitzer: in.Besitzer, NurBranches: in.NurBranches})
 		if err := writeTokens(s.tokens.path, list); err != nil {
 			http.Error(w, err.Error(), 500)
 			return

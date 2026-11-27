@@ -37,11 +37,17 @@ import (
 var rollen = []string{"lesen", "schreiben", "runner", "admin"}
 
 type tokenEintrag struct {
-	Name     string    `json:"name"`
-	Rollen   []string  `json:"rollen"`
-	Repos    []string  `json:"repos,omitempty"` // leer = alle Repos
-	Hash     string    `json:"hash"`
-	Erstellt time.Time `json:"erstellt"`
+	Name   string   `json:"name"`
+	Rollen []string `json:"rollen"`
+	Repos  []string `json:"repos,omitempty"` // leer = alle Repos
+	// Besitzer: Benutzer, dem das Token gehört. Pushes damit zählen als seine –
+	// er kann einen Merge-Request mit seinen Commits nicht selbst freigeben.
+	Besitzer string `json:"besitzer,omitempty"`
+	// NurBranches (Runner-Tokens): Runner mit diesem Token bekommen nie vertraute Jobs
+	// (main, Tags) und damit weder Secrets noch Docker-Zugang.
+	NurBranches bool      `json:"nur_branches,omitempty"`
+	Hash        string    `json:"hash"`
+	Erstellt    time.Time `json:"erstellt"`
 }
 
 type tokenStore struct {
@@ -134,7 +140,9 @@ func tokenAus(r *http.Request) string {
 	if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer ") {
 		return strings.TrimSpace(strings.TrimPrefix(a, "Bearer "))
 	}
-	if _, pw, ok := r.BasicAuth(); ok {
+	// Basic nur für git: Ein Browser, der Zugangsdaten für /git/ gespeichert hat, würde
+	// sie sonst auch bei fremden Formular-POSTs an /api mitschicken.
+	if _, pw, ok := r.BasicAuth(); ok && strings.HasPrefix(r.URL.Path, "/git/") {
 		return pw
 	}
 	return ""
@@ -206,6 +214,15 @@ func (s *Server) anmeldung(next http.Handler) http.Handler {
 		r.Header.Del("Authorization") // nicht an git-http-backend weiterreichen
 		r.Header.Set("X-Saga-Token", e.Name)
 		r.Header.Set("X-Saga-Rollen", strings.Join(e.Rollen, ","))
+		person, nurBranches := e.Name, ""
+		if e.Besitzer != "" {
+			person = "nutzer:" + e.Besitzer
+		}
+		if e.NurBranches {
+			nurBranches = "1"
+		}
+		r.Header.Set("X-Saga-Person", person)
+		r.Header.Set("X-Saga-Nur-Branches", nurBranches)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -235,6 +252,8 @@ func (s *Server) alsMensch(w http.ResponseWriter, r *http.Request, si *sitzung, 
 	r.Header.Del("Authorization")
 	r.Header.Set("X-Saga-Token", "nutzer:"+n.Name)
 	r.Header.Set("X-Saga-Rollen", strings.Join(rs, ","))
+	r.Header.Set("X-Saga-Person", "nutzer:"+n.Name)
+	r.Header.Del("X-Saga-Nur-Branches")
 	next.ServeHTTP(w, r)
 }
 
@@ -262,6 +281,20 @@ func hatRolle(r *http.Request, rolle string) bool {
 // wer liefert den Namen des angemeldeten Tokens (für Ereignisse und Landungen).
 func wer(r *http.Request) string {
 	return r.Header.Get("X-Saga-Token")
+}
+
+// person: der Mensch hinter der Anfrage – der Benutzer der Sitzung oder der Besitzer
+// des Tokens; bei Tokens ohne Besitzer der Token-Name.
+func person(r *http.Request) string {
+	if p := r.Header.Get("X-Saga-Person"); p != "" {
+		return p
+	}
+	return wer(r)
+}
+
+// alsMenschAngemeldet: Browser-Sitzung (kein Token).
+func alsMenschAngemeldet(r *http.Request) bool {
+	return strings.HasPrefix(wer(r), "nutzer:") && r.Header.Get("X-Saga-Person") == wer(r)
 }
 
 // ---------- Befehl: saga token ----------
@@ -298,6 +331,8 @@ func runToken(args []string) {
 	rolleArg := fs.String("rollen", "schreiben", "Rollen, kommagetrennt: lesen, schreiben, runner, admin")
 	repoArg := fs.String("repos", "", "nur diese Repos, kommagetrennt (leer = alle)")
 	datei := fs.String("datei", "", "Token in diese Datei schreiben (0600) statt auszugeben")
+	besitzer := fs.String("besitzer", "", "Benutzer, dem das Token gehört (seine Pushes zählen bei Freigaben als eigene)")
+	nurBranches := fs.Bool("nur-branches", false, "Runner-Token: nie vertraute Jobs (main, Tags), also keine Secrets, kein Docker-Zugang")
 	fs.Parse(args[1:])
 	path := filepath.Join(*data, "tokens.json")
 	list, err := readTokens(path)
@@ -333,7 +368,12 @@ func runToken(args []string) {
 				repos = append(repos, r)
 			}
 		}
-		list = append(list, tokenEintrag{Name: *name, Rollen: rs, Repos: repos, Hash: tokenHash(tok), Erstellt: time.Now().UTC()})
+		if *besitzer != "" && !repoName.MatchString(*besitzer) {
+			fmt.Fprintln(os.Stderr, "ungültiger Besitzer")
+			os.Exit(2)
+		}
+		list = append(list, tokenEintrag{Name: *name, Rollen: rs, Repos: repos, Hash: tokenHash(tok), Erstellt: time.Now().UTC(),
+			Besitzer: *besitzer, NurBranches: *nurBranches})
 		if err := writeTokens(path, list); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

@@ -38,7 +38,7 @@ func (s *Server) apiImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "JSON erwartet", 400)
 		return
 	}
-	if !repoName.MatchString(a.Name) || !zielErlaubt(a.URL, true) {
+	if !repoName.MatchString(a.Name) || !zielErlaubt(a.URL, true) || klartextMitToken(a.URL, a.Token) || klartextMitToken(a.GitlabAPI, a.Token) {
 		http.Error(w, "name oder url ungültig (https/ssh, keine Zugangsdaten in der URL)", 422)
 		return
 	}
@@ -186,6 +186,21 @@ func (g *geheimStore) setzen(e geheimEintrag) error {
 		return err
 	}
 	return os.Rename(tmp, g.pfad)
+}
+
+// loescheRepo entfernt alle Secrets eines Repos.
+func (g *geheimStore) loescheRepo(repo string) (int, error) {
+	alt := g.lies()
+	liste := slices.DeleteFunc(slices.Clone(alt), func(x geheimEintrag) bool { return x.Repo == repo })
+	if len(liste) == len(alt) {
+		return 0, nil
+	}
+	b, _ := json.MarshalIndent(liste, "", "  ")
+	tmp := g.pfad + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return 0, err
+	}
+	return len(alt) - len(liste), os.Rename(tmp, g.pfad)
 }
 
 // ---------- Befehl: saga import ----------

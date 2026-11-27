@@ -162,7 +162,7 @@ func (s *Server) sshGit(nutzer, befehl string, env []string, ch ssh.Channel) int
 		return 1
 	}
 	dienst, name := m[1], strings.TrimSuffix(m[2], ".git")
-	if n, ok := s.konten.nutzer.lies(nutzer); !ok || n.Name == "" {
+	if n, ok := s.konten.nutzer.lies(nutzer); !ok || n.Name == "" || !s.konten.nochBerechtigt(n) {
 		fmt.Fprintf(ch.Stderr(), "Saga: Benutzer gibt es nicht mehr\n")
 		return 1
 	}
@@ -190,7 +190,7 @@ func (s *Server) sshGit(nutzer, befehl string, env []string, ch ssh.Channel) int
 	c.Stdin, c.Stdout, c.Stderr = ch, ch, ch.Stderr()
 	err := c.Run()
 	if dienst == "git-receive-pack" {
-		s.nachPush(name, before, refs(dir))
+		s.nachPush(name, before, refs(dir), "nutzer:"+nutzer)
 	}
 	if err != nil {
 		var ee *exec.ExitError

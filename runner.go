@@ -196,8 +196,9 @@ func (r *runner) connect() error {
 		}
 		switch m.Type {
 		case "ping": // Herzschlag: der Server erkennt daran einen eingefrorenen Runner
-			go r.postOK("/runner/lebt?name="+url.QueryEscape(r.name), nil)
+			go r.postOK(nil, "/runner/lebt?name="+url.QueryEscape(r.name), nil)
 		case "job":
+			m.Job.schein = m.Schein
 			ctx, cancel := r.anmelden(m.Job) // synchron: ein sofortiges cancel findet den Job
 			go r.run(m.Job, m.Geheim, ctx, cancel)
 		case "cancel":
@@ -292,10 +293,13 @@ func (l *logBuf) nehmen(ende bool) []byte {
 
 // postOK schickt eine Meldung und sagt, ob der Server sie angenommen hat
 // (404 zählt auch: den Job gibt es nicht mehr, Wiederholen hilft nicht).
-func (r *runner) postOK(path string, body []byte) bool {
+func (r *runner) postOK(j *Job, path string, body []byte) bool {
 	req, err := http.NewRequest(http.MethodPost, r.server+path, bytes.NewReader(body))
 	if err != nil {
 		return true
+	}
+	if j != nil {
+		req.Header.Set("X-Saga-Job", j.schein)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+r.token)
@@ -307,11 +311,12 @@ func (r *runner) postOK(path string, body []byte) bool {
 	return resp.StatusCode < 500
 }
 
-func (r *runner) post(path string, body []byte) {
+func (r *runner) post(j *Job, path string, body []byte) {
 	req, err := http.NewRequest(http.MethodPost, r.server+path, bytes.NewReader(body))
 	if err != nil {
 		return
 	}
+	req.Header.Set("X-Saga-Job", j.schein)
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("Authorization", "Bearer "+r.token)
 	resp, err := http.DefaultClient.Do(req)
@@ -359,11 +364,11 @@ func (r *runner) run(j *Job, geheim map[string]string, ctx context.Context, canc
 			select {
 			case <-t.C:
 				if b := out.take(); b != nil {
-					r.post(logPath, b)
+					r.post(j, logPath, b)
 				}
 			case <-stop:
 				if b := out.nehmen(true); b != nil {
-					r.post(logPath, b)
+					r.post(j, logPath, b)
 				}
 				return
 			}
@@ -383,7 +388,7 @@ func (r *runner) run(j *Job, geheim map[string]string, ctx context.Context, canc
 	// Die Fertig-Meldung wird wiederholt, bis der Server sie bestätigt: Geht sie
 	// verloren, bliebe der Platz belegt und eine Landung hinge.
 	for versuch, pause := 0, 250*time.Millisecond; versuch < 8; versuch, pause = versuch+1, pause*2 {
-		if r.postOK("/runner/jobs/"+j.ID+"/done", body) {
+		if r.postOK(j, "/runner/jobs/"+j.ID+"/done", body) {
 			break
 		}
 		time.Sleep(pause)
@@ -443,5 +448,5 @@ func (r *runner) execute(ctx context.Context, j *Job, geheim map[string]string, 
 		fmt.Fprintln(out, "Abgelehnt: Jobs laufen nur in Containern (image fehlt)")
 		return 126
 	}
-	return r.runInSandbox(ctx, j, dir, script, env, out)
+	return r.runInSandbox(ctx, j, dir, script, env, geheim, out)
 }

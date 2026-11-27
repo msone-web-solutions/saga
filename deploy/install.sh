@@ -35,8 +35,10 @@ if command -v docker >/dev/null; then
 	install -d -m 0700 -o saga-runner -g saga-runner /var/lib/saga-runner
 	install -m 0644 systemd/saga-runner.service /etc/systemd/system/
 	if [ $nur_runner = 0 ] && [ ! -s /etc/saga/runner.token ]; then
-		sudo -u saga HOME=/var/lib/saga /usr/local/bin/saga token neu -data /var/lib/saga -name "runner-$(hostname -s)" -rollen runner -datei /etc/saga/runner.token.tmp
-		mv /etc/saga/runner.token.tmp /etc/saga/runner.token
+		# Der Benutzer saga darf nicht nach /etc/saga schreiben: Token in seinem Datenordner
+		# erzeugen und als root an seinen Platz legen.
+		sudo -u saga HOME=/var/lib/saga /usr/local/bin/saga token neu -data /var/lib/saga -name "runner-$(hostname -s)" -rollen runner -datei /var/lib/saga/runner.token.tmp
+		mv /var/lib/saga/runner.token.tmp /etc/saga/runner.token
 		chown root:saga-runner /etc/saga/runner.token; chmod 0440 /etc/saga/runner.token
 	fi
 else

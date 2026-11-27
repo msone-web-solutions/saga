@@ -24,7 +24,8 @@ saga land -repo app feature/login      # oder im Merge-Request „Landen“
 **Landen** heißt: Saga testet den Branch zusammen mit dem aktuellen `main` (Merge-Train) und schiebt `main`
 nur weiter, wenn alles grün ist. Bei einem Konflikt holt `saga land` den neuen `main` herein und nennt die
 Dateien. Ist im Repo eine Freigabe vorgeschrieben, braucht der Merge-Request sie von jemand anderem –
-für genau den aktuellen Stand (ein neuer Push macht sie ungültig).
+für genau den aktuellen Stand (ein neuer Push macht sie ungültig). Freigeben kann nicht, wer den Merge-Request
+eröffnet oder auf den Branch gepusht hat; Agenten-Tokens zählen nicht als Freigabe.
 
 ## Pipelines
 

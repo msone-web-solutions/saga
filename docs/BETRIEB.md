@@ -53,7 +53,7 @@ sudo -u saga saga nutzer neu -data /var/lib/saga -name marcel -admin -adresse ht
 
 ```bash
 head -c 32 /dev/urandom | base64 > deploy/geheim.key   # getrennt sichern!
-docker compose -f deploy/compose.yml up -d
+SAGA_SSH_ADRESSE=10.8.0.5 docker compose -f deploy/compose.yml up -d   # VPN-Adresse des Rechners
 ```
 
 Der Container läuft schreibgeschützt ohne Capabilities. Runner gehören nicht in diesen Container.
@@ -80,6 +80,11 @@ saga runner -name dind-1 -tags docker -privilegiert                    # Image-B
   oder Kandidaten im Merge-Train (`-auch-branches` hebt das bewusst auf). Eigener Rechner, keine
   anderen Dienste darauf.
 - Runner-Token anlegen: `saga token neu -name runner-x -rollen runner -datei /etc/saga/runner.token`.
+- **Runner trennen:** Runner, die Branches und Merge-Train-Kandidaten testen, führen Code aus, der noch nicht in `main`
+  ist. Sie bekommen ein Token mit `-nur-branches`: Der Server gibt ihnen nie Jobs aus `main` oder von Tags, also keine
+  geschützten Secrets. Deploy- und Build-Runner stehen auf eigenen Rechnern mit eigenem Token.
+- Meldungen zu einem Job (Log, Ergebnis, Artefakte) nimmt der Server nur von dem Runner an, der ihn bekommen hat. Einen
+  Runner-Namen kann nur dasselbe Token wieder verbinden.
 - Übersicht im Leitstand unter „Runner“.
 
 ## Benutzer und Anmeldung
@@ -93,11 +98,19 @@ saga runner -name dind-1 -tags docker -privilegiert                    # Image-B
   ```
   Active Directory: `-ldap-filter "(sAMAccountName=%s)"`. Nur verschlüsselt (ldaps oder `-ldap-starttls`).
   Beim ersten Anmelden entsteht der Benutzer in Saga; das Passwort prüft immer das Verzeichnis.
+  Auch Passkey-Anmeldung, SSH und laufende Sitzungen fragen das Verzeichnis (Ergebnis 5 Minuten gemerkt): Wer dort
+  gelöscht oder aus der Gruppe genommen ist, kommt nicht mehr hinein; ist das Verzeichnis nicht erreichbar, auch nicht.
+  Active Directory: gesperrte Konten über den Filter ausschließen, z. B.
+  `(&(sAMAccountName=%s)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))`.
 - **Maschinen** (Agenten, Skripte): Tokens mit Rollen `lesen`, `schreiben`, `runner`, `admin`,
   optional auf Repos beschränkt: `saga token neu -name deploybot -rollen lesen -repos app`.
+  Persönliche Tokens bekommen `-besitzer <benutzer>`: Pushes damit zählen als die des Benutzers.
 - **SSH**: jeder Benutzer hinterlegt seine Schlüssel auf der Konto-Seite (ed25519 empfohlen, RSA ab 3072 Bit).
 - Alle Menschen haben dieselben Rechte (lesen, schreiben); `-admin` darf zusätzlich Webhooks, Spiegel,
-  Import anlegen und Repos löschen.
+  Import und Tokens anlegen, Repos löschen, die Regeln für `main` ändern (Freigaben, nur mit Merge-Request) und
+  Variablen für Läufe auf `main` setzen (Lauf per Hand, Zeitplan).
+- **Freigaben** zählen nur von Benutzern (im Browser oder mit einem Token mit Besitzer), nie von Maschinen-Tokens,
+  und nicht von jemandem, der den Merge-Request eröffnet oder auf seinen Branch gepusht hat.
 
 ## Secrets
 
@@ -107,7 +120,12 @@ saga geheimnis liste -repo app
 ```
 
 AES-256-GCM in `data/geheimnisse.json`, Schlüssel in `/etc/saga/geheim.key`. Geschützte Secrets bekommen
-nur Läufe auf `main` und Tags; mit `-umgebung` nur Jobs dieser `environment`. Im Log maskiert.
+nur Läufe auf `main` und auf Tags, deren Commit in `main` liegt; mit `-umgebung` nur Jobs dieser `environment`.
+Im Log maskiert (wörtlich – wer in `main` schreiben darf, kann ein Secret trotzdem kodiert ausgeben; darum bekommt
+ungelandeter Code keine). Ein Tag auf einem Commit außerhalb von `main` läuft ohne Secrets und ohne Docker-Zugang.
+Variablen für Läufe per Hand und Zeitpläne: Namen wie `CI_*`, `GIT_*`, `NODE_OPTIONS`, `ANSIBLE_*`, `*_PROXY` sind
+gesperrt, auf `main` setzt sie nur admin. Beim Löschen eines Repos gehen seine Secrets, Zeitpläne, Webhooks,
+Spiegel und Regeln mit.
 
 ## Sicherung und Wiederherstellung
 
@@ -147,7 +165,9 @@ curl -X POST -H "Authorization: Bearer $TOKEN" https://saga.firma.de/api/repos/a
   -d '{"url":"https://github.com/firma/app.git","token":"…"}'
 ```
 
-Webhooks sind mit HMAC-SHA256 signiert (`X-Saga-Signatur`, Schlüssel wird einmal angezeigt).
+Webhooks sind mit HMAC-SHA256 signiert: `X-Saga-Signatur` = HMAC über `<X-Saga-Zeit>.<Inhalt>` (Schlüssel wird
+einmal angezeigt). Empfänger lehnen Zustellungen ab, deren `X-Saga-Zeit` älter als 5 Minuten ist. Mit Token sind
+für Spiegel und Import nur `https` und `ssh` erlaubt.
 Spiegel schieben `main` und Tags (oder `alle_branches`) nach jeder Landung.
 
 ## Überwachung

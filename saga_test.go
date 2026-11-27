@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -22,10 +24,25 @@ var ohneToken = &http.Client{Transport: http.DefaultTransport}
 
 type mitToken struct{ base http.RoundTripper }
 
+// testScheine: Schein je Job (letzte Vergabe) – die Test-Runner sprechen das
+// Protokoll von Hand und bekämen ihn sonst nicht in ihre Meldungen.
+var testScheine sync.Map
+
+var runnerJobPfad = regexp.MustCompile(`^/runner/jobs/(j[0-9]+)/`)
+
 func (m mitToken) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
 	if r.Header.Get("Authorization") == "" {
-		r = r.Clone(r.Context())
 		r.Header.Set("Authorization", "Bearer "+testToken)
+	}
+	if r.Header.Get("X-Saga-Job") == "" {
+		id := r.URL.Query().Get("job")
+		if t := runnerJobPfad.FindStringSubmatch(r.URL.Path); t != nil {
+			id = t[1]
+		}
+		if s, ok := testScheine.Load(id); ok {
+			r.Header.Set("X-Saga-Job", s.(string))
+		}
 	}
 	return m.base.RoundTrip(r)
 }
@@ -37,6 +54,7 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	http.DefaultClient = &http.Client{Transport: mitToken{http.DefaultTransport}}
+	scheinVergeben = func(id, schein string) { testScheine.Store(id, schein) }
 	stoerungsPause = 20 * time.Millisecond // 20, 40, 80, 160 ms statt Sekunden
 	os.Exit(m.Run())
 }

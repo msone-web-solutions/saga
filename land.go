@@ -181,6 +181,9 @@ while read old new ref; do
 	refs/heads/land/*)
 		echo "Saga: Branches unter land/ sind für die Merge-Queue reserviert" >&2
 		rc=1 ;;
+	refs/heads/tags/*)
+		echo "Saga: Branches unter tags/ sind reserviert (würden mit Tags verwechselt)" >&2
+		rc=1 ;;
 	refs/tags/main|refs/tags/heads/*|refs/tags/refs/*|refs/tags/land/*)
 		echo "Saga: Tag $ref würde mit einem Branch verwechselt – anderen Namen wählen" >&2
 		rc=1 ;;
@@ -661,7 +664,10 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	// aber nur, wenn dort dieselbe Pipeline lief (Tests aus der Basis, nicht aus dem Branch).
 	for i := len(s.order) - 1; gleicheTests && i >= 0; i-- {
 		p := s.pipelines[s.order[i]]
-		if p.Repo == l.Repo && p.SHA == cand && (p.Status == "success" || p.Status == "running") {
+		// Nur Läufe aus Push oder Merge-Train ohne eigene Variablen: Ein Lauf per Hand
+		// könnte Tests über Variablen abgewählt haben.
+		if p.Repo == l.Repo && p.SHA == cand && (p.Status == "success" || p.Status == "running") &&
+			(p.Quelle == "push" || p.Quelle == "merge_train") && len(p.Variablen) == 0 && !p.Unvertraut {
 			l.PipelineID, l.Status = p.ID, "testet"
 			s.publish("land", l.Repo, fmt.Sprintf("Landung %s: %s %s, Stand schon getestet (%s, %s)", l.ID, l.Branch, platz, p.ID, laufName(p.Status)))
 			s.markDirty()

@@ -5,10 +5,13 @@ services:
     build: { context: .., dockerfile: deploy/Dockerfile }
     image: saga:latest
     restart: unless-stopped
-    command: ["-hosts", "saga.firma.de", "-ssh", ":2222", "-proxy", "172.16.0.0/12"]
+    # -proxy: nur das Gateway dieses Compose-Netzes (der Proxy auf dem Rechner), nicht alle Container.
+    command: ["-hosts", "saga.firma.de", "-ssh", ":2222", "-proxy", "172.30.42.1/32"]
+    networks: [saga]
     ports:
       - "127.0.0.1:7420:7420"   # nur für den Proxy auf dem Rechner
-      - "2222:2222"             # Git über SSH (nur im VPN freigeben)
+      # Git über SSH: an die VPN-Adresse des Rechners binden, nicht an alle Schnittstellen.
+      - "${SAGA_SSH_ADRESSE:?VPN-Adresse des Rechners setzen, z. B. 10.8.0.5}:2222:2222"
     volumes:
       - saga-daten:/var/lib/saga
     secrets: [saga_geheim]
@@ -19,5 +22,9 @@ services:
 secrets:
   saga_geheim:
     file: ./geheim.key
+networks:
+  saga:
+    ipam:
+      config: [{ subnet: 172.30.42.0/24, gateway: 172.30.42.1 }]
 volumes:
   saga-daten:

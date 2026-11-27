@@ -165,14 +165,28 @@ var grenzen = []string{
 // einen Cache je Repo und Runner. Branch-Jobs und die Vorbereitung bekommen einen
 // Wegwerf-Cache – sonst könnte ein Branch Werkzeuge oder Composer-/npm-Einstellungen
 // für fremde Läufe oder das eingefrorene Vorbereitungs-Image unterschieben.
-func (p *pool) cacheVolume(repo string, vertraut bool) string {
-	if !vertraut {
-		return ""
+// Kandidaten im Merge-Train führen Code aus dem Branch aus: Sie teilen einen eigenen
+// Cache, getrennt von main – sonst könnte ein Kandidat Dateien ablegen, die ein
+// main-Lauf mit Secrets und Docker-Zugang später benutzt.
+func (p *pool) cacheVolume(repo, art string) string {
+	switch art {
+	case "main":
+		return p.prefix + "cache-" + repo
+	case "kandidat":
+		return p.prefix + "cache-kand-" + repo
 	}
-	return p.prefix + "cache-" + repo
+	return ""
 }
 
-func vertrauterLauf(j *Job) bool { return strings.HasPrefix(j.Ref, "land/") || j.Ref == landTarget }
+func cacheArt(j *Job) string {
+	switch {
+	case j.Ref == landTarget:
+		return "main"
+	case strings.HasPrefix(j.Ref, "land/"):
+		return "kandidat"
+	}
+	return ""
+}
 
 // startSandbox startet einen Job-Container; cache "" = Wegwerf-Volume.
 func startSandbox(ctx context.Context, name, cache, image string, netz bool, extra ...string) error {
@@ -455,7 +469,7 @@ type errKonfig struct{ error }
 
 // runInSandbox führt das Skript in einem Container aus – in einem warmen aus
 // dem Vorrat, sonst in einem frisch gestarteten.
-func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, env []string, out io.Writer) int {
+func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, env []string, geheim map[string]string, out io.Writer) int {
 	image := j.Image
 	if j.Setup != nil && len(j.Setup.Run) > 0 {
 		tag, err := r.prepare(ctx, j, dir, out)
@@ -479,7 +493,7 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 			return exitStoerung
 		}
 	}
-	cache := r.pool.cacheVolume(j.Repo, vertrauterLauf(j))
+	cache := r.pool.cacheVolume(j.Repo, cacheArt(j))
 	key := fmt.Sprintf("%s|%s|%t|%s", j.Repo, image, j.Netz, cache)
 	kind := "warm"
 	name, ok := r.pool.take(key)
@@ -515,7 +529,7 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		return exitStoerung
 	}
 	if len(j.Dienste) > 0 {
-		aufraeumen, err := r.diensteStarten(ctx, j, name, dir, env, out)
+		aufraeumen, err := r.diensteStarten(ctx, j, name, dir, env, geheim, out)
 		defer aufraeumen()
 		if err != nil {
 			fmt.Fprintln(out, "■ Begleit-Container:", err)
@@ -557,7 +571,7 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		fmt.Fprintln(out, "Start fehlgeschlagen:", err)
 		return exitStoerung
 	}
-	r.post("/runner/jobs/"+j.ID+"/started", []byte(fmt.Sprintf(`{"sandbox":%q,"attempt":%d}`, kind, j.Attempt)))
+	r.post(j, "/runner/jobs/"+j.ID+"/started", []byte(fmt.Sprintf(`{"sandbox":%q,"attempt":%d}`, kind, j.Attempt)))
 	code := exitCode(c.Wait())
 	if code != 0 && ctx.Err() == nil && !laeuft(name) {
 		// Der Container ist während des Jobs verschwunden (Docker neu gestartet o. Ä.).
@@ -626,6 +640,7 @@ func laeuft(name string) bool {
 func (r *runner) artefaktAuspacken(ctx context.Context, j *Job, id, container string) error {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/runner/artefakte/%s?job=%s", r.server, id, j.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+r.token)
+	req.Header.Set("X-Saga-Job", j.schein)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
@@ -656,6 +671,7 @@ func (r *runner) artefaktHochladen(ctx context.Context, j *Job, container string
 	go func() {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/runner/jobs/%s/artefakt?attempt=%d", r.server, j.ID, j.Attempt), zaehler)
 		req.Header.Set("Authorization", "Bearer "+r.token)
+		req.Header.Set("X-Saga-Job", j.schein)
 		resp, err := http.DefaultClient.Do(req)
 		if err == nil {
 			io.Copy(io.Discard, resp.Body)
@@ -692,7 +708,7 @@ func (z *zaehlLeser) Read(p []byte) (int, error) {
 // diensteStarten startet die Begleit-Container eines Jobs in einem eigenen internen
 // Netz und hängt den Job-Container dazu. Erreichbar sind sie unter ihren Aliasen
 // (mysql, redis, docker …). Rückgabe: Aufräumen (immer aufrufen).
-func (r *runner) diensteStarten(ctx context.Context, j *Job, jobContainer, dir string, env []string, out io.Writer) (func(), error) {
+func (r *runner) diensteStarten(ctx context.Context, j *Job, jobContainer, dir string, env []string, geheim map[string]string, out io.Writer) (func(), error) {
 	netz := jobContainer + "-dienste"
 	var namen []string
 	aufraeumen := func() {
@@ -710,7 +726,10 @@ func (r *runner) diensteStarten(ctx context.Context, j *Job, jobContainer, dir s
 	var dienstEnv []string
 	for _, e := range env {
 		k, _, _ := strings.Cut(e, "=")
-		if _, ausJob := j.Env[k]; ausJob || strings.HasPrefix(k, "CI") || strings.HasPrefix(k, "SAGA") {
+		// Secrets gehen nie an Dienste – auch nicht, wenn sie CI_… heißen (CI_REGISTRY_PASSWORD)
+		// oder so wie eine Variable des Jobs.
+		_, ausJob := j.Env[k]
+		if _, istGeheim := geheim[k]; !istGeheim && (ausJob || strings.HasPrefix(k, "CI") || strings.HasPrefix(k, "SAGA")) {
 			dienstEnv = append(dienstEnv, e)
 		}
 	}

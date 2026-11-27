@@ -219,7 +219,27 @@ func (s *Server) apiRepoLoeschen(w http.ResponseWriter, r *http.Request) {
 	}
 	s.order = slices.DeleteFunc(s.order, func(id string) bool { return weg[id] })
 	s.jobOrder = slices.DeleteFunc(s.jobOrder, func(id string) bool { return weg[id] })
-	s.publish("repo", repo, fmt.Sprintf("Repo gelöscht von %s (%d Läufe, %d Jobs) – liegt im Papierkorb", wer(r), laeufe, jobs))
+	// Alles, was am Repo hängt, geht mit – sonst erbte ein neu angelegtes Repo gleichen
+	// Namens Secrets, Spiegel, Webhooks, Zeitpläne und Regeln.
+	s.zeitplaene = slices.DeleteFunc(s.zeitplaene, func(z *Zeitplan) bool { return z.Repo == repo })
+	s.webhooks = slices.DeleteFunc(s.webhooks, func(h *Webhook) bool { return h.Repo == repo })
+	s.spiegel = slices.DeleteFunc(s.spiegel, func(sp *Spiegel) bool { return sp.Repo == repo })
+	s.mrs = slices.DeleteFunc(s.mrs, func(m *MergeRequest) bool { return m.Repo == repo })
+	s.deployments = slices.DeleteFunc(s.deployments, func(d *Deployment) bool { return d.Repo == repo })
+	delete(s.einstellungen, repo)
+	for k := range s.pusher {
+		if strings.HasPrefix(k, repo+"/") {
+			delete(s.pusher, k)
+		}
+	}
+	for id := range weg {
+		os.Remove(s.artefaktPfad(id))
+	}
+	geheimWeg, gerr := s.geheimnisse.loescheRepo(repo)
+	s.publish("repo", repo, fmt.Sprintf("Repo gelöscht von %s (%d Läufe, %d Jobs, %d Secrets, samt Zeitplänen, Webhooks, Spiegeln, Regeln) – liegt im Papierkorb", wer(r), laeufe, jobs, geheimWeg))
+	if gerr != nil {
+		s.publish("repo", repo, "Secrets des Repos ließen sich nicht löschen: "+gerr.Error())
+	}
 	s.dispatch()
 	s.markDirty()
 	s.mu.Unlock()

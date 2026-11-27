@@ -327,6 +327,12 @@ func ursprung(r *http.Request) string {
 }
 
 // aktuelle Sitzung der Anfrage oder nil. Prüft Ablauf, Benutzer und Passwortstand.
+// nochBerechtigt: Benutzer aus dem Verzeichnis müssen dort noch stehen (und in der
+// Gruppe sein) – auch für Passkey, SSH und laufende Sitzungen.
+func (a *anmeldeDienst) nochBerechtigt(n nutzer) bool {
+	return n.Quelle != "ldap" || a.ldap == nil || a.ldap.berechtigt(n.Name)
+}
+
 func (a *anmeldeDienst) sitzungVon(r *http.Request) (*sitzung, nutzer) {
 	c, err := r.Cookie(sitzungCookie)
 	if err != nil || len(c.Value) < 20 || len(c.Value) > 100 {
@@ -354,7 +360,7 @@ func (a *anmeldeDienst) sitzungVon(r *http.Request) (*sitzung, nutzer) {
 		return nil, nutzer{}
 	}
 	n, ok := a.nutzer.lies(kopie.Name)
-	if !ok || n.PwStand != kopie.PwStand {
+	if !ok || n.PwStand != kopie.PwStand || !a.nochBerechtigt(n) {
 		a.abmelden(c.Value)
 		return nil, nutzer{}
 	}
@@ -949,6 +955,9 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 			}
 			return nil, errors.New("unbekannter Passkey")
 		}, z.daten, parsed)
+		if err == nil && !a.nochBerechtigt(wer) {
+			err = errors.New("nicht mehr im Verzeichnis")
+		}
 		if err != nil || wer.Name == "" {
 			a.fehlschlag(ip)
 			log.Printf("anmeldung: Passkey abgelehnt von %s", clientIP(r))

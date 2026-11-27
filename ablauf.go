@@ -326,7 +326,10 @@ func (s *Server) deploymentFesthalten(j *Job) {
 
 // apiUmgebungen: je Umgebung des Repos der aktuelle Stand und die letzten Deploys.
 func (s *Server) apiUmgebungen(w http.ResponseWriter, r *http.Request) {
-	repo := r.PathValue("repo")
+	repo, ok := s.repoFromPath(w, r)
+	if !ok {
+		return
+	}
 	s.mu.Lock()
 	je := map[string][]*Deployment{}
 	for i := len(s.deployments) - 1; i >= 0; i-- {

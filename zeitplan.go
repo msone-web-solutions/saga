@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -174,10 +175,40 @@ func (s *Server) zeitplaeneAusfuehren(minute time.Time) {
 	}
 }
 
+// gesperrteVariable: Namen, über die sich in einem Job fremde Befehle einschleusen
+// ließen (Werkzeuge lesen sie beim Start), und die vordefinierten CI_/SAGA_-Namen.
+var gesperrteVariable = regexp.MustCompile(`(?i)^(CI|CI_.*|SAGA|SAGA_.*|PATH|HOME|SHELL|IFS|ENV|BASH_.*|PROMPT_COMMAND|PS[0-9]|LD_.*|DYLD_.*|GIT_.*|SSH_.*|.*_SSH_.*|NODE_.*|NPM_CONFIG_.*|YARN_.*|PYTHON.*|PIP_.*|PERL.*|RUBY.*|GEM_.*|BUNDLE_.*|JAVA_.*|_JAVA_.*|MAVEN_.*|GRADLE_.*|GO(FLAGS|PROXY|PATH|ROOT|ENV|PRIVATE|NOSUMDB|NOSUMCHECK|INSECURE|TOOLCHAIN|WORK)|CARGO_.*|RUSTC.*|COMPOSER.*|PHPRC|PHP_.*|ANSIBLE_.*|DOCKER_.*|BUILDKIT.*|KUBE.*|HELM_.*|AWS_.*|.*_PROXY|EDITOR|VISUAL|PAGER|TMPDIR|XDG_.*)$`)
+
+// laufVariablenPruefen: Variablen für Läufe per Hand und Zeitpläne. Auf main (vertraut,
+// mit Secrets) darf sie nur admin setzen; gefährliche Namen niemand.
+func laufVariablenPruefen(ref string, vars map[string]string, admin bool) error {
+	if len(vars) > 50 {
+		return fmt.Errorf("höchstens 50 Variablen")
+	}
+	for k, v := range vars {
+		if !geheimName.MatchString(k) {
+			return fmt.Errorf("Variablenname %q ungültig", k)
+		}
+		if gesperrteVariable.MatchString(k) {
+			return fmt.Errorf("Variable %s ist gesperrt (vordefiniert oder von Werkzeugen ausgewertet)", k)
+		}
+		if len(v) > 8192 {
+			return fmt.Errorf("Variable %s ist zu lang", k)
+		}
+	}
+	if len(vars) > 0 && ref == landTarget && !admin {
+		return fmt.Errorf("Variablen für Läufe auf %s setzt nur admin", landTarget)
+	}
+	return nil
+}
+
 // laufStarten startet einen Lauf für die Spitze von ref (ohne s.mu).
 func (s *Server) laufStarten(repo, ref, quelle string, vars map[string]string, wer string) (*Pipeline, error) {
 	if !repoName.MatchString(repo) {
 		return nil, fmt.Errorf("ungültiges Repo")
+	}
+	if strings.HasPrefix(ref, "tags/") || strings.HasPrefix(ref, "land/") {
+		return nil, fmt.Errorf("Branch-Namen unter tags/ und land/ sind reserviert")
 	}
 	sha := refs(s.repoDir(repo))["refs/heads/"+ref]
 	if sha == "" {
@@ -211,6 +242,10 @@ func (s *Server) apiLaufStarten(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ref fehlt", http.StatusBadRequest)
 		return
 	}
+	if err := laufVariablenPruefen(in.Ref, in.Variablen, hatRolle(r, "admin")); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
 	p, err := s.laufStarten(r.PathValue("repo"), in.Ref, "web", in.Variablen, wer(r))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
@@ -224,7 +259,10 @@ func (s *Server) apiLaufStarten(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiZeitplaene(w http.ResponseWriter, r *http.Request) {
-	repo := r.PathValue("repo")
+	repo, ok := s.repoFromPath(w, r)
+	if !ok {
+		return
+	}
 	s.mu.Lock()
 	out := []Zeitplan{}
 	for _, z := range s.zeitplaene {
@@ -249,7 +287,11 @@ func (s *Server) apiZeitplanNeu(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Anfrage nicht lesbar", http.StatusBadRequest)
 		return
 	}
-	z.Repo = r.PathValue("repo")
+	repo, ok := s.repoFromPath(w, r)
+	if !ok {
+		return
+	}
+	z.Repo = repo
 	if _, err := parseCron(z.Cron); err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
@@ -258,11 +300,9 @@ func (s *Server) apiZeitplanNeu(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Branch "+z.Ref+" gibt es nicht", http.StatusUnprocessableEntity)
 		return
 	}
-	for k := range z.Variablen {
-		if !geheimName.MatchString(k) {
-			http.Error(w, "Variablenname "+k+" ungültig", http.StatusUnprocessableEntity)
-			return
-		}
+	if err := laufVariablenPruefen(z.Ref, z.Variablen, hatRolle(r, "admin")); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
 	}
 	s.mu.Lock()
 	z.ID, z.Aktiv, z.Von, z.Letzter, z.LetzterLauf = s.newID("z"), true, wer(r), nil, ""

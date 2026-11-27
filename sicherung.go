@@ -220,11 +220,14 @@ func sicherungAuspacken(datei, ordner string) (*sicherungManifest, error) {
 		return nil, errors.New("manifest.json fehlt – keine vollständige Sicherung")
 	}
 	for name, soll := range m.Dateien {
-		if summen[name] != soll {
+		if got, da := summen[name]; !da || soll == "" || got != soll {
 			return nil, fmt.Errorf("%s: Prüfsumme stimmt nicht oder Datei fehlt", name)
 		}
 	}
 	for repo, soll := range m.Repos {
+		if !repoName.MatchString(repo) {
+			return nil, fmt.Errorf("Manifest: ungültiger Repo-Name %q", repo)
+		}
 		b := filepath.Join(ordner, "repos", repo+".bundle")
 		if out, err := exec.Command("git", "bundle", "verify", "--quiet", b).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("Bundle %s ungültig: %s", repo, strings.TrimSpace(string(out)))

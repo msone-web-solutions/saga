@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/json"
 	"flag"
@@ -81,6 +82,7 @@ type Job struct {
 
 	slot     bool      // belegt gerade einen Platz beim Runner
 	nichtVor time.Time // nach einer Störung: frühestens dann wieder vergeben
+	schein   string    // Zufallswert je Vergabe: nur der Runner, der den Job bekam, darf dazu melden
 	logBytes int64     // bisher geschriebene Log-Bytes des aktuellen Versuchs
 }
 
@@ -104,8 +106,12 @@ type Pipeline struct {
 	Finished *time.Time `json:"finished,omitempty"`
 	JobIDs   []string   `json:"job_ids"`
 	Quelle   string     `json:"quelle,omitempty"` // push, merge_train, web
-	Stages   []string   `json:"stages,omitempty"`
-	Hinweise []string   `json:"hinweise,omitempty"` // was Saga aus der Konfiguration nicht umsetzt
+	// Unvertraut: Tag auf einem Commit, der nicht in main liegt, oder ein Branch mit
+	// reserviertem Namen – läuft, bekommt aber weder geschützte Secrets noch Docker.
+	Unvertraut bool              `json:"unvertraut,omitempty"`
+	Variablen  map[string]string `json:"variablen,omitempty"` // Variablen des Laufs (per Hand, Zeitplan)
+	Stages     []string          `json:"stages,omitempty"`
+	Hinweise   []string          `json:"hinweise,omitempty"` // was Saga aus der Konfiguration nicht umsetzt
 }
 
 type runnerMsg struct {
@@ -113,21 +119,24 @@ type runnerMsg struct {
 	Job    *Job              `json:"job,omitempty"`
 	ID     string            `json:"id,omitempty"`
 	Geheim map[string]string `json:"geheim,omitempty"` // Secrets nur für diesen Versuch, nie gespeichert
+	Schein string            `json:"schein,omitempty"` // weist den Runner bei Meldungen zu diesem Versuch aus
 }
 
 type RunnerInfo struct {
-	Name       string    `json:"name"`
-	Slots      int       `json:"slots"`
-	Busy       int       `json:"busy"`
-	Connected  time.Time `json:"connected"`
-	LastSeen   time.Time `json:"last_seen"`
-	Tags       []string  `json:"tags,omitempty"`
-	Executor   string    `json:"executor"`         // container oder firecracker
-	OhneTags   bool      `json:"ohne_tags"`        // nimmt auch Jobs ohne tags
-	Docker     string    `json:"docker,omitempty"` // Docker-Zugang der Jobs: socket, privilegiert oder beides (Komma)
-	Branches   bool      `json:"branches"`         // Docker-Runner nimmt auch Branch-Läufe
-	ch         chan runnerMsg
-	herzschlag bool // der Runner beantwortet Pings – Schweigen heißt: eingefroren
+	Name        string    `json:"name"`
+	Slots       int       `json:"slots"`
+	Busy        int       `json:"busy"`
+	Connected   time.Time `json:"connected"`
+	LastSeen    time.Time `json:"last_seen"`
+	Tags        []string  `json:"tags,omitempty"`
+	Executor    string    `json:"executor"`         // container oder firecracker
+	OhneTags    bool      `json:"ohne_tags"`        // nimmt auch Jobs ohne tags
+	Docker      string    `json:"docker,omitempty"` // Docker-Zugang der Jobs: socket, privilegiert oder beides (Komma)
+	Branches    bool      `json:"branches"`         // Docker-Runner nimmt auch Branch-Läufe
+	ch          chan runnerMsg
+	token       string // Name des Tokens, mit dem sich der Runner verbunden hat
+	NurBranches bool   `json:"nur_branches,omitempty"` // Token erlaubt keine vertrauten Jobs
+	herzschlag  bool   // der Runner beantwortet Pings – Schweigen heißt: eingefroren
 }
 
 // runnerStille: Antwortet ein Runner so lange nicht auf Pings, gilt er als weg
@@ -179,6 +188,7 @@ type Server struct {
 	spiegel       []*Spiegel
 	zustellungen  chan zustellung
 	spiegelSchub  chan string
+	pusher        map[string][]string // "repo/branch" → Personen, die dorthin gepusht haben
 	einstellungen map[string]*RepoEinstellung
 	mindestIso    string   // "vm": jeder Job nur auf Firecracker-Runnern
 	artefakteTage int      // Standardfrist für Artefakte ohne expire_in
@@ -323,7 +333,7 @@ func newServer(abs string) (*Server, error) {
 		halt:          make(chan struct{}),
 		saverDone:     make(chan struct{}),
 	}
-	s.evFile, _ = os.OpenFile(filepath.Join(abs, "events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	s.evFile, _ = os.OpenFile(filepath.Join(abs, "events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if old, _ := filepath.Glob(filepath.Join(abs, "push-*")); len(old) > 0 {
 		for _, f := range old { // Reste abgebrochener Uploads
 			os.Remove(f)
@@ -532,7 +542,7 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		defer os.Remove(tmp.Name())
 		defer tmp.Close()
-		n, err := io.Copy(tmp, r.Body)
+		n, err := io.Copy(tmp, http.MaxBytesReader(w, r.Body, 600<<20))
 		if err != nil {
 			http.Error(w, "Upload abgebrochen", 400)
 			return
@@ -559,11 +569,11 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 	if !isPush {
 		return
 	}
-	s.nachPush(name, before, refs(dir))
+	s.nachPush(name, before, refs(dir), person(r))
 }
 
 // nachPush startet Läufe für geänderte Branches und neue oder versetzte Tags.
-func (s *Server) nachPush(name string, before, after map[string]string) {
+func (s *Server) nachPush(name string, before, after map[string]string, wer string) {
 	var changed []string
 	for ref, sha := range after {
 		if (strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/tags/")) && before[ref] != sha {
@@ -579,15 +589,29 @@ func (s *Server) nachPush(name string, before, after map[string]string) {
 				sha = c
 			}
 		}
-		s.onPush(name, ref, before[ref], sha)
+		s.onPush(name, ref, before[ref], sha, wer)
 	}
+	// Gelöschte Branches: ihr Pusher-Verzeichnis verfällt.
+	s.mu.Lock()
+	for ref := range before {
+		if b, ok := strings.CutPrefix(ref, "refs/heads/"); ok && after[ref] == "" {
+			delete(s.pusher, name+"/"+b)
+		}
+	}
+	s.mu.Unlock()
 }
 
-func (s *Server) onPush(repo, ref, old, sha string) {
+func (s *Server) onPush(repo, ref, old, sha, wer string) {
 	plan := s.planeLauf(repo, sha, sha) // git-Aufrufe vor der Sperre
 	branch := strings.TrimPrefix(ref, "refs/heads/")
 	if tag, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
-		branch = "tags/" + tag // Tag-Läufe: CI_COMMIT_TAG, vertraut wie main
+		// Tag-Läufe: CI_COMMIT_TAG. Vertraut wie main sind sie nur, wenn der Commit
+		// in main liegt – sonst könnte jeder mit einem Tag auf eigenem Code Secrets holen.
+		branch = "tags/" + tag
+		plan.unvertraut = !s.inMain(repo, sha)
+		plan.tag = true
+	} else if strings.HasPrefix(branch, "tags/") {
+		return // Alt-Branch mit reserviertem Namen (der Hook sperrt neue): kein Lauf
 	}
 	now := time.Now()
 	if old == "" {
@@ -599,6 +623,15 @@ func (s *Server) onPush(repo, ref, old, sha string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.publish("push", repo, fmt.Sprintf("%s → %s (%s → %s) %s", plan.author, branch, old, sha[:8], plan.msg))
+	if wer != "" && !plan.tag {
+		if s.pusher == nil {
+			s.pusher = map[string][]string{}
+		}
+		if k := repo + "/" + branch; !slices.Contains(s.pusher[k], wer) && len(s.pusher[k]) < 50 {
+			s.pusher[k] = append(s.pusher[k], wer)
+			s.markDirty()
+		}
+	}
 
 	// Überholte Läufe auf demselben Branch abbrechen.
 	for _, pid := range s.order {
@@ -628,6 +661,8 @@ type laufPlan struct {
 	datei             string // .saga.yml oder .gitlab-ci.yml
 	konf              *konfig
 	quelle            string            // leer: push bzw. merge_train
+	unvertraut        bool              // siehe Pipeline.Unvertraut
+	tag               bool              // Lauf für einen echten Tag (refs/tags/…)
 	extra             map[string]string // Variablen des Laufs (Zeitplan, Start per Hand)
 }
 
@@ -683,7 +718,8 @@ func (s *Server) startRun(repo, branch, sha string, pl laufPlan) *Pipeline {
 		quelle = pl.quelle
 	}
 	p := &Pipeline{ID: s.newID("p"), Repo: repo, Ref: branch, SHA: sha, Message: pl.msg, Author: pl.author,
-		Status: "running", Note: pl.note, Created: now, JobIDs: []string{}, Quelle: quelle}
+		Status: "running", Note: pl.note, Created: now, JobIDs: []string{}, Quelle: quelle,
+		Unvertraut: pl.unvertraut || reservierterBranch(branch, quelle), Variablen: pl.extra}
 	s.pipelines[p.ID] = p
 	s.order = append(s.order, p.ID)
 	if pl.note != "" || pl.konf == nil {
@@ -695,6 +731,17 @@ func (s *Server) startRun(repo, branch, sha string, pl laufPlan) *Pipeline {
 	s.dispatch()
 	s.markDirty()
 	return p
+}
+
+// reservierterBranch: Ein Lauf mit Ref tags/… gilt nur als Tag-Lauf, wenn er aus
+// einem Tag-Push stammt (Quelle push, dort geprüft). Alles andere ist nie vertraut.
+func reservierterBranch(ref, quelle string) bool {
+	return strings.HasPrefix(ref, "tags/") && quelle != "push"
+}
+
+// inMain: liegt sha in der Geschichte von main? (git-Aufruf, ohne s.mu)
+func (s *Server) inMain(repo, sha string) bool {
+	return exec.Command("git", "-C", s.repoDir(repo), "merge-base", "--is-ancestor", sha, "refs/heads/"+landTarget).Run() == nil
 }
 
 // exitStoerung meldet der Runner, wenn der Job gar nicht erst lief (Docker,
@@ -811,8 +858,13 @@ func (s *Server) dispatchRunde(nurLanden bool) bool {
 			s.fortschreiten(s.pipelines[j.PipelineID])
 			continue
 		}
+		schein := zufall(24)
 		select {
-		case pick.ch <- runnerMsg{Type: "job", Job: &cp, Geheim: geheim}:
+		case pick.ch <- runnerMsg{Type: "job", Job: &cp, Geheim: geheim, Schein: schein}:
+			j.schein = schein
+			if scheinVergeben != nil {
+				scheinVergeben(j.ID, schein)
+			}
 			pick.Busy++
 			j.Status = "running"
 			j.Runner = pick.Name
@@ -895,9 +947,17 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 			ri.Tags = append(ri.Tags, t)
 		}
 	}
+	ri.token = r.Header.Get("X-Saga-Token")
+	ri.NurBranches = r.Header.Get("X-Saga-Nur-Branches") == "1"
 	s.mu.Lock()
-	if s.runners[name] != nil {
+	if alt := s.runners[name]; alt != nil {
 		// Derselbe Runner meldet sich neu, bevor die alte Verbindung als tot erkannt ist.
+		// Ein anderes Token darf den Namen nicht übernehmen (sonst ließe sich ein Runner verdrängen).
+		if alt.token != ri.token {
+			s.mu.Unlock()
+			http.Error(w, "Runner-Name "+name+" ist mit einem anderen Token verbunden", http.StatusConflict)
+			return
+		}
 		s.requeueRunner(name)
 	}
 	s.runners[name] = ri
@@ -978,8 +1038,21 @@ func (s *Server) requeueRunner(name string) {
 	}
 }
 
+// scheinVergeben: nur für Tests (Test-Runner melden mit dem Schein der Vergabe).
+var scheinVergeben func(jobID, schein string)
+
+// vomRunner: Meldungen zu einem Job nimmt der Server nur vom Runner an, der ihn
+// bekommen hat (Schein der Vergabe). Ohne Anmelde-Schicht (Tests, die Handler direkt
+// ansprechen) gibt es kein Token und damit auch keine Prüfung.
+func vomRunner(r *http.Request, j *Job) bool {
+	if r.Header.Get("X-Saga-Token") == "" {
+		return true
+	}
+	return j.schein != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Saga-Job")), []byte(j.schein)) == 1
+}
+
 func (s *Server) appendLog(id string, chunk []byte) {
-	if f, err := os.OpenFile(s.logPath(id), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+	if f, err := os.OpenFile(s.logPath(id), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		f.Write(chunk)
 		f.Close()
 	}
@@ -994,7 +1067,7 @@ func (s *Server) runnerStarted(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j := s.jobs[r.PathValue("id")]
-	if j == nil || j.Status != "running" || body.Attempt != j.Attempt {
+	if j == nil || j.Status != "running" || body.Attempt != j.Attempt || !vomRunner(r, j) {
 		return
 	}
 	now := time.Now()
@@ -1026,8 +1099,8 @@ func (s *Server) runnerLog(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if a, _ := strconv.Atoi(r.URL.Query().Get("attempt")); a != j.Attempt {
-		return // Nachzügler eines früheren Versuchs
+	if a, _ := strconv.Atoi(r.URL.Query().Get("attempt")); a != j.Attempt || !vomRunner(r, j) {
+		return // Nachzügler eines früheren Versuchs oder fremder Runner
 	}
 	// Höchstens maxLog je Job: Ein Job mit Endlos-Ausgabe darf die Platte nicht füllen.
 	if j.logBytes >= maxLog {
@@ -1062,7 +1135,7 @@ func (s *Server) runnerDone(w http.ResponseWriter, r *http.Request) {
 	}
 	// Nur die Meldung des aktuellen Versuchs zählt – Nachzügler eines
 	// abgebrochenen Versuchs dürfen weder das Ergebnis noch die Plätze verfälschen.
-	current := body.Attempt == j.Attempt && j.Runner == body.Runner
+	current := body.Attempt == j.Attempt && j.Runner == body.Runner && vomRunner(r, j)
 	if current && j.slot {
 		j.slot = false
 		if ri := s.runners[body.Runner]; ri != nil && ri.Busy > 0 {
@@ -1300,6 +1373,7 @@ type savedState struct {
 	Webhooks  []*Webhook                  `json:"webhooks,omitempty"`
 	Spiegel   []*Spiegel                  `json:"spiegel,omitempty"`
 	Regeln    map[string]*RepoEinstellung `json:"einstellungen,omitempty"`
+	Pusher    map[string][]string         `json:"pusher,omitempty"`
 }
 
 // markDirty wird immer unter s.mu aufgerufen.
@@ -1337,7 +1411,7 @@ func (s *Server) saver() {
 
 func (s *Server) save() {
 	s.mu.Lock()
-	b, _ := json.Marshal(savedState{s.landings, s.landOrder, s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs, s.deployments, s.zeitplaene, s.mrs, s.webhooks, s.spiegel, s.einstellungen})
+	b, _ := json.Marshal(savedState{s.landings, s.landOrder, s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs, s.deployments, s.zeitplaene, s.mrs, s.webhooks, s.spiegel, s.einstellungen, s.pusher})
 	s.mu.Unlock()
 	tmp := filepath.Join(s.dataDir, "state.json.tmp")
 	err := writeSynced(tmp, b)
@@ -1393,6 +1467,9 @@ func (s *Server) load() {
 	if st.Regeln != nil {
 		s.einstellungen = st.Regeln
 	}
+	if st.Pusher != nil {
+		s.pusher = st.Pusher
+	}
 	// Läufe, die beim Beenden liefen, kommen zurück in die Warteschlange.
 	for _, j := range s.jobs {
 		if j.Status == "running" {
@@ -1439,7 +1516,7 @@ func (s *Server) reconcile() {
 			s.mu.Lock()
 			s.publish("pipeline", repo, fmt.Sprintf("Lauf für %s@%s fehlte nach Neustart – wird nachgeholt", branch, heads[ref][:8]))
 			s.mu.Unlock()
-			s.onPush(repo, ref, heads[ref], heads[ref])
+			s.onPush(repo, ref, heads[ref], heads[ref], "")
 		}
 	}
 }

@@ -8,10 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -122,7 +124,10 @@ func (s *Server) zusteller() {
 		schluessel := s.entschuetzen(z.hook.Enc, z.hook.Repo, "webhook:"+z.hook.ID)
 		ziel := z.hook.URL
 		s.mu.Unlock()
+		// Signiert wird "<Zeit>.<Inhalt>": Der Empfänger kann alte Zustellungen ablehnen.
+		zeit := strconv.FormatInt(time.Now().Unix(), 10)
 		mac := hmac.New(sha256.New, []byte(schluessel))
+		mac.Write([]byte(zeit + "."))
 		mac.Write(z.daten)
 		status := ""
 		for versuch, pause := 0, time.Second; versuch < 3; versuch, pause = versuch+1, pause*4 {
@@ -130,6 +135,7 @@ func (s *Server) zusteller() {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("User-Agent", "Saga-Webhook")
 			req.Header.Set("X-Saga-Ereignis", z.typ)
+			req.Header.Set("X-Saga-Zeit", zeit)
 			req.Header.Set("X-Saga-Signatur", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 			resp, err := webhookClient.Do(req)
 			if err == nil {
@@ -174,7 +180,7 @@ func (s *Server) spiegler() {
 		s.mu.Lock()
 		sp.Letzte, sp.Status = time.Now(), status
 		if status != "ok" {
-			s.publish("spiegel", "", fmt.Sprintf("Spiegel %s von %s nach %s: %s", sp.ID, sp.Repo, sp.URL, status))
+			s.publish("spiegel", "", fmt.Sprintf("Spiegel %s von %s nach %s: %s", sp.ID, sp.Repo, nurHost(sp.URL), status))
 		}
 		s.markDirty()
 		s.mu.Unlock()
@@ -210,6 +216,26 @@ func (s *Server) spiegelSchieben(sp Spiegel, token string) string {
 }
 
 // ---------- API (nur admin) ----------
+
+// nurHost: Webhook- und Spiegel-Adressen enthalten oft selbst ein Geheimnis im Pfad –
+// in Ereignissen, die jeder Leser sieht, steht nur der Host.
+func nurHost(u string) string {
+	if p, err := url.Parse(u); err == nil && p.Host != "" {
+		return p.Scheme + "://" + p.Host + "/…"
+	}
+	return "…"
+}
+
+// klartextMitToken: Zugangsdaten gehen nie unverschlüsselt übers Netz (http nur
+// ohne Token oder zum eigenen Rechner).
+func klartextMitToken(u, token string) bool {
+	p, err := url.Parse(u)
+	if err != nil || token == "" || p.Scheme != "http" {
+		return false
+	}
+	ip := net.ParseIP(p.Hostname())
+	return !(p.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()))
+}
 
 func zielErlaubt(u string, spiegel bool) bool {
 	p, err := url.Parse(u)
@@ -271,6 +297,10 @@ func (s *Server) apiAnbindung(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "JSON erwartet", 400)
 		return
 	}
+	if klartextMitToken(in.URL, in.Token) {
+		http.Error(w, "mit Token nur https oder ssh", 422)
+		return
+	}
 	if !zielErlaubt(in.URL, art == "spiegel") {
 		http.Error(w, "url nicht erlaubt (https, beim Spiegel auch ssh; keine Zugangsdaten in der URL)", 422)
 		return
@@ -297,7 +327,7 @@ func (s *Server) apiAnbindung(w http.ResponseWriter, r *http.Request) {
 		}
 		h.Enc = enc
 		s.webhooks = append(s.webhooks, h)
-		s.publish("repo", repo, fmt.Sprintf("%s legt Webhook %s an (%s)", h.Von, h.ID, h.URL))
+		s.publish("repo", repo, fmt.Sprintf("%s legt Webhook %s an (%s)", h.Von, h.ID, nurHost(h.URL)))
 		s.markDirty()
 		// Den Schlüssel zum Prüfen der Signatur sieht man genau einmal.
 		writeJSON(w, map[string]any{"webhook": h, "schluessel": h.Schluessel})
@@ -315,7 +345,7 @@ func (s *Server) apiAnbindung(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		s.spiegel = append(s.spiegel, sp)
-		s.publish("repo", repo, fmt.Sprintf("%s legt Spiegel %s an (%s)", sp.Von, sp.ID, sp.URL))
+		s.publish("repo", repo, fmt.Sprintf("%s legt Spiegel %s an (%s)", sp.Von, sp.ID, nurHost(sp.URL)))
 		s.markDirty()
 		select {
 		case s.spiegelSchub <- sp.ID:

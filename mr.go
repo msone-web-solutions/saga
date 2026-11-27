@@ -35,20 +35,21 @@ type Freigabe struct {
 }
 
 type MergeRequest struct {
-	ID         string      `json:"id"`
-	Nr         int         `json:"nr"`
-	Repo       string      `json:"repo"`
-	Branch     string      `json:"branch"`
-	Ziel       string      `json:"ziel"`
-	Titel      string      `json:"titel"`
-	Text       string      `json:"text,omitempty"`
-	Autor      string      `json:"autor"`
-	Status     string      `json:"status"` // offen, gelandet, geschlossen
-	Erstellt   time.Time   `json:"erstellt"`
-	Geaendert  time.Time   `json:"geaendert"`
-	Kommentare []Kommentar `json:"kommentare"`
-	Freigaben  []Freigabe  `json:"freigaben"`
-	LandungID  string      `json:"landung_id,omitempty"`
+	ID          string      `json:"id"`
+	Nr          int         `json:"nr"`
+	Repo        string      `json:"repo"`
+	Branch      string      `json:"branch"`
+	Ziel        string      `json:"ziel"`
+	Titel       string      `json:"titel"`
+	Text        string      `json:"text,omitempty"`
+	Autor       string      `json:"autor"`
+	AutorPerson string      `json:"autor_person,omitempty"` // Mensch hinter dem Autor (Besitzer des Tokens)
+	Status      string      `json:"status"`                 // offen, gelandet, geschlossen
+	Erstellt    time.Time   `json:"erstellt"`
+	Geaendert   time.Time   `json:"geaendert"`
+	Kommentare  []Kommentar `json:"kommentare"`
+	Freigaben   []Freigabe  `json:"freigaben"`
+	LandungID   string      `json:"landung_id,omitempty"`
 }
 
 // RepoEinstellung: Regeln je Repo (GitLab: Approval rules, „Merge nur über MR“).
@@ -57,10 +58,16 @@ type RepoEinstellung struct {
 	NurMitMR  bool `json:"nur_mit_mr"` // saga land nur für Branches mit offenem MR
 }
 
-func (m *MergeRequest) gueltigeFreigaben(head string) int {
+// beteiligt: wer den Merge-Request eröffnet oder auf seinen Branch gepusht hat –
+// diese Personen können ihn nicht freigeben (unter s.mu).
+func (s *Server) beteiligt(m *MergeRequest, person string) bool {
+	return person == m.Autor || person == m.AutorPerson || slices.Contains(s.pusher[m.Repo+"/"+m.Branch], person)
+}
+
+func (s *Server) gueltigeFreigaben(m *MergeRequest, head string) int {
 	n := 0
 	for _, f := range m.Freigaben {
-		if f.SHA == head && f.Von != m.Autor {
+		if f.SHA == head && !s.beteiligt(m, f.Von) {
 			n++
 		}
 	}
@@ -96,7 +103,7 @@ func (s *Server) landeRegel(repo, branch, head string, admin bool) string {
 	if m == nil {
 		return fmt.Sprintf("%s landet nur über einen Merge-Request – erst anlegen (Leitstand oder saga mr neu)", repo)
 	}
-	if n := m.gueltigeFreigaben(head); n < e.Freigaben {
+	if n := s.gueltigeFreigaben(m, head); n < e.Freigaben {
 		return fmt.Sprintf("Merge-Request !%d braucht %d Freigabe(n) für den Stand %s, hat %d", m.Nr, e.Freigaben, short8(head), n)
 	}
 	return ""
@@ -163,7 +170,7 @@ func (s *Server) apiMRNeu(w http.ResponseWriter, r *http.Request) {
 	}
 	jetzt := time.Now()
 	m := &MergeRequest{ID: s.newID("m"), Nr: nr, Repo: repo, Branch: in.Branch, Ziel: landTarget, Titel: in.Titel, Text: in.Text,
-		Autor: wer(r), Status: "offen", Erstellt: jetzt, Geaendert: jetzt, Kommentare: []Kommentar{}, Freigaben: []Freigabe{}}
+		Autor: wer(r), AutorPerson: person(r), Status: "offen", Erstellt: jetzt, Geaendert: jetzt, Kommentare: []Kommentar{}, Freigaben: []Freigabe{}}
 	s.mrs = append(s.mrs, m)
 	s.publish("mr", repo, fmt.Sprintf("%s eröffnet Merge-Request !%d: %s (%s)", m.Autor, m.Nr, m.Titel, m.Branch))
 	s.markDirty()
@@ -228,7 +235,7 @@ func (s *Server) apiMR(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		brauche = e.Freigaben
 	}
-	gueltig := cp.gueltigeFreigaben(head)
+	gueltig := s.gueltigeFreigaben(&cp, head)
 	s.mu.Unlock()
 	writeJSON(w, map[string]any{"mr": cp, "head": head, "ziel_sha": ziel, "diff": diff, "commits": commits, "lauf": lauf,
 		"landungen": landungen, "freigaben_noetig": brauche, "freigaben_gueltig": gueltig})
@@ -282,15 +289,22 @@ func (s *Server) apiMRAktion(w http.ResponseWriter, r *http.Request) {
 			fehler(409, "nur offene Merge-Requests lassen sich freigeben")
 			return
 		}
-		if wer == m.Autor {
-			fehler(403, "den eigenen Merge-Request kann man nicht freigeben")
+		// Freigeben können nur Menschen: angemeldet im Browser oder mit einem Token, das
+		// einem Benutzer gehört. Maschinen-Tokens zählen nicht als zweite Person.
+		ich := person(r)
+		if r.Header.Get("X-Saga-Token") != "" && !strings.HasPrefix(ich, "nutzer:") {
+			fehler(403, "freigeben können nur Benutzer (im Browser oder mit einem Token mit Besitzer)")
 			return
 		}
-		m.Freigaben = slices.DeleteFunc(m.Freigaben, func(f Freigabe) bool { return f.Von == wer })
-		m.Freigaben = append(m.Freigaben, Freigabe{Von: wer, SHA: head, Zeit: jetzt})
+		if s.beteiligt(m, ich) || wer == m.Autor {
+			fehler(403, "den eigenen Merge-Request oder eigene Commits kann man nicht freigeben")
+			return
+		}
+		m.Freigaben = slices.DeleteFunc(m.Freigaben, func(f Freigabe) bool { return f.Von == wer || f.Von == ich })
+		m.Freigaben = append(m.Freigaben, Freigabe{Von: ich, SHA: head, Zeit: jetzt})
 		s.publish("mr", repo, fmt.Sprintf("%s gibt !%d frei (Stand %s)", wer, m.Nr, short8(head)))
 	case "zuruecknehmen":
-		m.Freigaben = slices.DeleteFunc(m.Freigaben, func(f Freigabe) bool { return f.Von == wer })
+		m.Freigaben = slices.DeleteFunc(m.Freigaben, func(f Freigabe) bool { return f.Von == wer || f.Von == person(r) })
 	case "schliessen":
 		if m.Status != "offen" {
 			fehler(409, "Merge-Request ist nicht offen")
@@ -341,6 +355,10 @@ func (s *Server) apiEinstellungen(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r.Method == http.MethodPut {
+		if !hatRolle(r, "admin") {
+			http.Error(w, "Regeln für main ändert nur admin", http.StatusForbidden)
+			return
+		}
 		var e RepoEinstellung
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&e); err != nil || e.Freigaben < 0 || e.Freigaben > 10 {
 			http.Error(w, "freigaben (0–10) und nur_mit_mr erwartet", 422)

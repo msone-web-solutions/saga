@@ -165,11 +165,11 @@ func (s *Server) geheimnisseFuer(j *Job) (map[string]string, error) {
 	return out, nil
 }
 
-// vertraut: Läufe auf main und Tags (nicht im Merge-Train) – nur sie bekommen
-// geschützte Secrets und Docker-Zugang (unter s.mu).
+// vertraut: Läufe auf main und auf Tags, deren Commit in main liegt (nicht im
+// Merge-Train) – nur sie bekommen geschützte Secrets und Docker-Zugang (unter s.mu).
 func (s *Server) vertraut(j *Job) bool {
 	p := s.pipelines[j.PipelineID]
-	return p != nil && p.Quelle != "merge_train" && (j.Ref == landTarget || strings.HasPrefix(j.Ref, "tags/"))
+	return p != nil && !p.Unvertraut && p.Quelle != "merge_train" && (j.Ref == landTarget || strings.HasPrefix(j.Ref, "tags/"))
 }
 
 // ---------- Befehl: saga geheimnis ----------

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-ldap/ldap/v3"
@@ -26,6 +27,9 @@ type ldapKonfig struct {
 	Gruppe   string // DN einer Gruppe, deren Mitglied man sein muss (memberOf)
 	StartTLS bool
 	CAs      *x509.CertPool // eigene CA der Firma (leer: System)
+
+	mu      sync.Mutex
+	gemerkt map[string]ldapMerker
 }
 
 func (c *ldapKonfig) verbinden() (*ldap.Conn, error) {
@@ -60,14 +64,29 @@ func (c *ldapKonfig) pruefen(name, passwort string) (bool, error) {
 			return false, fmt.Errorf("Dienstkonto: %v", err)
 		}
 	}
+	e, err := c.eintrag(conn, name)
+	if err != nil || e == nil {
+		return false, err
+	}
+	if err := conn.Bind(e.DN, passwort); err != nil {
+		if ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// eintrag sucht den Benutzer und prüft die Gruppe; nil = nicht (mehr) berechtigt.
+func (c *ldapKonfig) eintrag(conn *ldap.Conn, name string) (*ldap.Entry, error) {
 	filter := strings.ReplaceAll(c.Filter, "%s", ldap.EscapeFilter(name))
 	res, err := conn.Search(ldap.NewSearchRequest(c.Basis, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, 10, false,
 		filter, []string{"dn", "memberOf"}, nil))
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if len(res.Entries) != 1 {
-		return false, nil
+		return nil, nil
 	}
 	e := res.Entries[0]
 	if c.Gruppe != "" {
@@ -82,14 +101,43 @@ func (c *ldapKonfig) pruefen(name, passwort string) (bool, error) {
 			drin = err == nil && len(gr.Entries) == 1
 		}
 		if !drin {
-			return false, nil
+			return nil, nil
 		}
 	}
-	if err := conn.Bind(e.DN, passwort); err != nil {
-		if ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) {
-			return false, nil
-		}
-		return false, err
+	return e, nil
+}
+
+// berechtigt: Steht der Benutzer noch im Verzeichnis (und in der Gruppe)? Gefragt wird
+// bei Passkey-Anmeldung, SSH und laufenden Sitzungen – sonst bliebe der Zugang nach
+// dem Austritt bestehen. Ergebnis 5 Minuten gemerkt; bei Fehlern gilt: nein.
+func (c *ldapKonfig) berechtigt(name string) bool {
+	if !repoName.MatchString(name) {
+		return false
 	}
-	return true, nil
+	c.mu.Lock()
+	if m, ok := c.gemerkt[name]; ok && time.Since(m.wann) < 5*time.Minute {
+		c.mu.Unlock()
+		return m.ok
+	}
+	c.mu.Unlock()
+	ok := false
+	if conn, err := c.verbinden(); err == nil {
+		if c.BindDN == "" || conn.Bind(c.BindDN, c.BindPW) == nil {
+			e, err := c.eintrag(conn, name)
+			ok = err == nil && e != nil
+		}
+		conn.Close()
+	}
+	c.mu.Lock()
+	if c.gemerkt == nil {
+		c.gemerkt = map[string]ldapMerker{}
+	}
+	c.gemerkt[name] = ldapMerker{ok, time.Now()}
+	c.mu.Unlock()
+	return ok
+}
+
+type ldapMerker struct {
+	ok   bool
+	wann time.Time
 }

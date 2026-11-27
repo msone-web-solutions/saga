@@ -263,8 +263,18 @@ func (k *konfig) einbinden(top map[string]any, holen func(string) ([]byte, error
 
 // aufloesen setzt extends um: Vorlagen werden tief zusammengeführt, Listen ersetzt.
 func aufloesen(m map[string]any, jobs, vorlagen map[string]map[string]any, tiefe int) (map[string]any, error) {
+	schritte := 0
+	return aufloesenMit(m, jobs, vorlagen, tiefe, map[string]map[string]any{}, &schritte)
+}
+
+// aufloesenMit merkt sich aufgelöste Vorlagen (memo) und begrenzt die Arbeit –
+// sonst wächst sie mit der Breite der extends-Listen exponentiell.
+func aufloesenMit(m map[string]any, jobs, vorlagen map[string]map[string]any, tiefe int, memo map[string]map[string]any, schritte *int) (map[string]any, error) {
 	if tiefe > 10 {
 		return nil, fmt.Errorf("extends zu tief verschachtelt (Kreis?)")
+	}
+	if *schritte++; *schritte > 2000 {
+		return nil, fmt.Errorf("extends: zu viele Vorlagen")
 	}
 	basen := alsListe(m["extends"])
 	if len(basen) == 0 {
@@ -279,11 +289,15 @@ func aufloesen(m map[string]any, jobs, vorlagen map[string]map[string]any, tiefe
 		if !ok {
 			return nil, fmt.Errorf("extends: %s gibt es nicht", b)
 		}
-		v, err := aufloesen(v, jobs, vorlagen, tiefe+1)
-		if err != nil {
-			return nil, err
+		fertig, bekannt := memo[b]
+		if !bekannt {
+			var err error
+			if fertig, err = aufloesenMit(v, jobs, vorlagen, tiefe+1, memo, schritte); err != nil {
+				return nil, err
+			}
+			memo[b] = fertig
 		}
-		erg = tiefMischen(erg, v)
+		erg = tiefMischen(erg, fertig)
 	}
 	ohne := maps.Clone(m)
 	delete(ohne, "extends")
@@ -623,7 +637,11 @@ func (k *konfig) auswahl(c laufKontext, extra map[string]string) (jobs []geplant
 		d := k.Jobs[n]
 		vars := maps.Clone(basis)
 		maps.Copy(vars, d.Variables)
-		maps.Copy(vars, extra) // Variablen des Laufs gehen vor (wie in GitLab)
+		for k, v := range extra { // Variablen des Laufs gehen vor (wie in GitLab) – nur nicht vor Vordefiniertem
+			if !gesperrteVariable.MatchString(k) {
+				vars[k] = v
+			}
+		}
 		g := geplanterJob{jobDef: d, When: d.When, AllowFailure: d.AllowFailure, Env: vars}
 		if d.When == "manual" && !d.AFGesetzt {
 			g.AllowFailure = true // wie GitLab: manuelle Jobs halten den Lauf nicht auf

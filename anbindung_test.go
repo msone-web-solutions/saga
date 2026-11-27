@@ -33,12 +33,12 @@ func TestWebhookSigniertUndNurAdmin(t *testing.T) {
 	s, ts, admin := adminServer(t)
 	var mu sync.Mutex
 	var empfangen []string
-	var sig, body string
+	var sig, body, zeit string
 	ziel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		empfangen = append(empfangen, r.Header.Get("X-Saga-Ereignis"))
-		sig, body = r.Header.Get("X-Saga-Signatur"), string(b)
+		sig, body, zeit = r.Header.Get("X-Saga-Signatur"), string(b), r.Header.Get("X-Saga-Zeit")
 		mu.Unlock()
 	}))
 	t.Cleanup(ziel.Close)
@@ -64,7 +64,7 @@ func TestWebhookSigniertUndNurAdmin(t *testing.T) {
 	warteBis(t, "Webhook zugestellt", func() bool { mu.Lock(); defer mu.Unlock(); return len(empfangen) > 0 })
 	mu.Lock()
 	mac := hmac.New(sha256.New, []byte(antwort.Schluessel))
-	mac.Write([]byte(body))
+	mac.Write([]byte(zeit + "." + body))
 	if sig != "sha256="+hex.EncodeToString(mac.Sum(nil)) || !strings.Contains(body, `"ereignis":"push"`) {
 		t.Fatalf("Signatur oder Inhalt falsch: %s %s", sig, body)
 	}

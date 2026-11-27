@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -32,7 +33,10 @@ func TestMergeRequestFreigabeUndLanden(t *testing.T) {
 	// zweites Token für eine Kollegin (Freigabe durch andere)
 	anna := neuesToken()
 	l, _ := readTokens(data + "/tokens.json")
-	writeTokens(data+"/tokens.json", append(l, tokenEintrag{Name: "anna", Rollen: []string{"schreiben"}, Hash: tokenHash(anna)}))
+	admin, bot := neuesToken(), neuesToken()
+	writeTokens(data+"/tokens.json", append(l, tokenEintrag{Name: "anna-token", Rollen: []string{"schreiben"}, Hash: tokenHash(anna), Besitzer: "anna"},
+		tokenEintrag{Name: "admin", Rollen: []string{"schreiben", "admin"}, Hash: tokenHash(admin)},
+		tokenEintrag{Name: "bot", Rollen: []string{"schreiben"}, Hash: tokenHash(bot)}))
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
 	neuerRegieRunner(t, ts.URL, "r1", "", nil)
@@ -45,8 +49,12 @@ func TestMergeRequestFreigabeUndLanden(t *testing.T) {
 	head := commitFile(t, work, "neu.txt", "neu\n", "Neue Datei")
 	git(t, work, "push", "-q", ts.URL+"/git/app.git", "agent/f")
 
-	if c, b := anfrage(t, "PUT", ts.URL+"/api/repos/app/einstellungen", testToken, `{"freigaben":1,"nur_mit_mr":true}`); c != 200 {
+	if c, b := anfrage(t, "PUT", ts.URL+"/api/repos/app/einstellungen", admin, `{"freigaben":1,"nur_mit_mr":true}`); c != 200 {
 		t.Fatalf("Regeln: %d %s", c, b)
+	}
+	// Wer nur schreiben darf, schaltet die Regeln nicht ab.
+	if c, _ := anfrage(t, "PUT", ts.URL+"/api/repos/app/einstellungen", testToken, `{"freigaben":0,"nur_mit_mr":false}`); c != 403 {
+		t.Fatalf("Regeln ohne admin geändert: %d", c)
 	}
 	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/land", testToken, `{"branch":"agent/f"}`); c != 403 || !strings.Contains(b, "Merge-Request") {
 		t.Fatalf("Landen ohne MR: %d %s", c, b)
@@ -63,6 +71,10 @@ func TestMergeRequestFreigabeUndLanden(t *testing.T) {
 	}
 	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/freigeben", testToken, `{}`); c != 403 {
 		t.Fatalf("eigene Freigabe erlaubt: %d", c)
+	}
+	// Ein Maschinen-Token ohne Besitzer ist keine zweite Person.
+	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/freigeben", bot, `{}`); c != 403 {
+		t.Fatalf("Freigabe durch Maschinen-Token erlaubt: %d", c)
 	}
 	anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/kommentare", anna, `{"text":"sieht gut aus","datei":"neu.txt","zeile":1}`)
 	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/freigeben", anna, `{}`); c != 200 {
@@ -97,6 +109,22 @@ func TestMergeRequestFreigabeUndLanden(t *testing.T) {
 		defer s.mu.Unlock()
 		return s.mrFinden("app", "1").Status == "gelandet"
 	})
+
+	// Wer selbst auf den Branch gepusht hat, kann den Merge-Request nicht freigeben –
+	// auch wenn ihn jemand anderes eröffnet hat.
+	git(t, work, "checkout", "-q", "-b", "agent/g")
+	commitFile(t, work, "g.txt", "g\n", "von anna")
+	c2 := exec.Command("git", "-C", work, "push", "-q", ts.URL+"/git/app.git", "agent/g")
+	c2.Env = append(os.Environ(), gitAuthEnv(anna)...)
+	if out, err := c2.CombinedOutput(); err != nil {
+		t.Fatalf("Push als anna: %v %s", err, out)
+	}
+	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs", testToken, `{"branch":"agent/g","titel":"G"}`); c != 200 {
+		t.Fatalf("zweiter MR: %d %s", c, b)
+	}
+	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/2/freigeben", anna, `{}`); c != 403 {
+		t.Fatalf("anna gibt eigene Commits frei: %d", c)
+	}
 }
 
 func TestCodeAnsicht(t *testing.T) {

@@ -29,7 +29,7 @@ func (s *Server) runnerArtefaktHoch(w http.ResponseWriter, r *http.Request) {
 	attempt, _ := strconv.Atoi(r.URL.Query().Get("attempt"))
 	s.mu.Lock()
 	j := s.jobs[id]
-	ok := j != nil && j.Status == "running" && j.Attempt == attempt && len(j.Artefakte) > 0
+	ok := j != nil && j.Status == "running" && j.Attempt == attempt && len(j.Artefakte) > 0 && vomRunner(r, j)
 	s.mu.Unlock()
 	if !ok {
 		http.Error(w, "kein laufender Job mit Artefakten", http.StatusConflict)
@@ -74,7 +74,7 @@ func (s *Server) runnerArtefaktHolen(w http.ResponseWriter, r *http.Request) {
 	fuer := r.URL.Query().Get("job")
 	s.mu.Lock()
 	j := s.jobs[fuer]
-	ok := jobID.MatchString(id) && j != nil && j.Status == "running" && slices.Contains(j.Holen, id)
+	ok := jobID.MatchString(id) && j != nil && j.Status == "running" && slices.Contains(j.Holen, id) && vomRunner(r, j)
 	s.mu.Unlock()
 	if !ok {
 		http.Error(w, "Artefakt gehört zu keinem laufenden Job", http.StatusForbidden)
@@ -116,6 +116,9 @@ func (s *Server) passt(j *Job, ri *RunnerInfo) bool {
 	}
 	// Docker-Zugang (Socket des Rechners, privilegierte Begleit-Container) heißt: der Job
 	// beherrscht den Runner. Solche Runner bekommen nur Läufe auf main und Tags.
+	if ri.NurBranches && s.vertraut(j) {
+		return false // Token des Runners ist auf Branch-Läufe beschränkt: keine Secrets dorthin
+	}
 	if ri.Docker != "" && !ri.Branches && !s.vertraut(j) {
 		return false
 	}
