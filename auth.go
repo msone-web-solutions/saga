@@ -291,13 +291,13 @@ func hatRolle(r *http.Request, rolle string) bool {
 	return slices.Contains(strings.Split(r.Header.Get("X-Saga-Rollen"), ","), rolle)
 }
 
-// wer liefert den Namen des angemeldeten Tokens (für Ereignisse und Landungen).
 // nutzerDa: gibt es den Benutzer im Datenordner?
 func nutzerDa(data, name string) bool {
 	l, err := readNutzer(filepath.Join(data, "nutzer.json"))
 	return err == nil && slices.ContainsFunc(l, func(n nutzer) bool { return n.Name == name })
 }
 
+// wer liefert den Namen des angemeldeten Tokens (für Ereignisse und Landungen).
 // unzugeordnet: Präfix für Pushes mit Schreib-Tokens ohne Besitzer und ohne -maschine.
 const unzugeordnet = "unzugeordnet:"
 
@@ -362,6 +362,10 @@ func runToken(args []string) {
 	case "zuordnen":
 		if *name == "" || (*besitzer == "") == !*maschine || (*besitzer != "" && !repoName.MatchString(*besitzer)) {
 			fmt.Fprintln(os.Stderr, "Aufruf: saga token zuordnen -name N (-besitzer <benutzer> | -maschine)")
+			os.Exit(2)
+		}
+		if *besitzer != "" && !nutzerDa(*data, *besitzer) {
+			fmt.Fprintf(os.Stderr, "Benutzer %q gibt es nicht – erst anlegen (LDAP: einmal anmelden)\n", *besitzer)
 			os.Exit(2)
 		}
 		gefunden := false

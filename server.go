@@ -300,6 +300,9 @@ func runServer(args []string) {
 		if slices.Contains(e.Rollen, "schreiben") && e.Besitzer == "" && !e.Maschine {
 			log.Printf("WARNUNG: Token %s (schreiben) ist niemandem zugeordnet – Pushes damit sperren Freigaben. Zuordnen: saga token zuordnen -data %s -name %s -besitzer <benutzer> | -maschine", e.Name, abs, e.Name)
 		}
+		if e.Besitzer != "" && !nutzerDa(abs, e.Besitzer) {
+			log.Printf("WARNUNG: Token %s gehört Benutzer %s, den es nicht gibt – das Token gilt nicht. Entziehen: saga token entziehen -data %s -name %s", e.Name, e.Besitzer, abs, e.Name)
+		}
 	}
 	log.Printf("Saga lauscht auf http://%s  (Daten: %s)", *addr, abs)
 	srv := &http.Server{Addr: *addr, Handler: s.handler()}

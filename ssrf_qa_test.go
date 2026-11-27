@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"os/exec"
 	"strings"
 	"sync/atomic"
@@ -125,6 +126,40 @@ func TestQaGitZielFestgenagelt(t *testing.T) {
 	for _, roh := range []string{"file:///etc/passwd", "ext::sh -c id", "git://127.0.0.1/x", "ftp://example.org/x"} {
 		if _, err := gitZiel(context.Background(), roh); err == nil && !spiegelDateiErlaubt {
 			t.Errorf("%s angenommen", roh)
+		}
+	}
+}
+
+// Nach-QA #863: Import auf ein internes Ziel scheitert schon an der Eingabe (422),
+// ohne dass ein Repo-Ordner entsteht – auch über ssh, IPv4-in-IPv6 und Oktal-Schreibweise.
+func TestQaImportInternesZielGibt422(t *testing.T) {
+	s, ts, admin := adminServer(t)
+	qaOhneInterneZiele(t)
+	for _, u := range []string{
+		"https://169.254.169.254/latest/meta-data",
+		"ssh://git@169.254.169.254/x.git",
+		"https://[::ffff:169.254.169.254]/x",
+		"https://0251.0376.0251.0376/x",
+		"https://localhost/x",
+	} {
+		if c, b := anfrage(t, "POST", ts.URL+"/api/import", admin, `{"name":"imp","url":"`+u+`"}`); c != 422 {
+			t.Errorf("Import von %s: %d %s", u, c, b)
+		}
+	}
+	if _, err := os.Stat(s.repoDir("imp")); err == nil {
+		t.Fatal("Repo-Ordner trotz Ablehnung angelegt")
+	}
+}
+
+// ssh-Host in core.sshCommand: nur Namen und Adressen, keine Shell-Zeichen.
+func TestQaSSHHostErlaubnisliste(t *testing.T) {
+	for h, ok := range map[string]bool{
+		"git.example.com": true, "a": true, "10.0.0.1": true, "2001:db8::1": true,
+		"a&b": false, "a(b)": false, "a<b": false, "a|b": false, "-oProxyCommand=x": false,
+		"a b": false, "a;b": false, "": false, "a\nb": false,
+	} {
+		if hostName.MatchString(h) != ok {
+			t.Errorf("hostName(%q) = %v, erwartet %v", h, !ok, ok)
 		}
 	}
 }

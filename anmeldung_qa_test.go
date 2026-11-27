@@ -120,3 +120,21 @@ func newQaHTTP(t *testing.T, s *Server) string {
 	t.Cleanup(ts.Close)
 	return ts.URL
 }
+
+// Nach-QA #863: Persönliche Tokens nur für bestehende Benutzer (API und CLI-Prüfung).
+func TestQaTokenNurFuerBestehendeBenutzer(t *testing.T) {
+	s, ts, admin := adminServer(t)
+	writeNutzer(filepath.Join(s.dataDir, "nutzer.json"), []nutzer{{Name: "anna", Handle: zufall(32), Erstellt: time.Now()}})
+	if c, _ := anfrage(t, "POST", ts.URL+"/api/tokens", admin, `{"name":"q1","rollen":["lesen"],"besitzer":"niemand"}`); c != 422 {
+		t.Errorf("Lese-Token für unbekannten Benutzer: %d statt 422", c)
+	}
+	if c, _ := anfrage(t, "POST", ts.URL+"/api/tokens", admin, `{"name":"q2","rollen":["lesen"],"besitzer":"anna"}`); c != 200 {
+		t.Errorf("Lese-Token für anna: %d statt 200", c)
+	}
+	if nutzerDa(s.dataDir, "niemand") || !nutzerDa(s.dataDir, "anna") || nutzerDa(s.dataDir, "Anna") {
+		t.Error("nutzerDa erkennt Benutzer falsch")
+	}
+	if nutzerDa(t.TempDir(), "anna") {
+		t.Error("nutzerDa ohne nutzer.json: Benutzer gefunden")
+	}
+}
