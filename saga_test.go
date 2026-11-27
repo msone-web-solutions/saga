@@ -55,8 +55,14 @@ func TestMain(m *testing.M) {
 	}
 	http.DefaultClient = &http.Client{Transport: mitToken{http.DefaultTransport}}
 	scheinVergeben = func(id, schein string) { testScheine.Store(id, schein) }
+	// Nie den echten Schlüssel unter ~/.config/saga lesen oder anlegen.
+	schluesselOrdner, _ := os.MkdirTemp("", "saga-test-schluessel-")
+	defer os.RemoveAll(schluesselOrdner)
+	os.Setenv("SAGA_GEHEIM_SCHLUESSEL", filepath.Join(schluesselOrdner, "geheim.key"))
 	stoerungsPause = 20 * time.Millisecond // 20, 40, 80, 160 ms statt Sekunden
-	os.Exit(m.Run())
+	code := m.Run()
+	os.RemoveAll(schluesselOrdner)
+	os.Exit(code)
 }
 
 func newTestServer(t *testing.T, data string) (*Server, error) {

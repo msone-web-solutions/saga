@@ -154,7 +154,9 @@ func sicherungErstellen(data, ziel string, mitArtefakten bool) (*sicherungManife
 
 // bundleRefSumme: Prüfsumme der Refs in einem Bundle (gleiche Form wie refPruefsumme).
 func bundleRefSumme(bundle string) string {
-	out, _ := exec.Command("git", "bundle", "list-heads", bundle).Output()
+	c := exec.Command("git", "bundle", "list-heads", bundle)
+	c.Dir = os.TempDir() // list-heads braucht kein Repo, aber einen lesbaren Arbeitsordner
+	out, _ := c.Output()
 	zeilen := strings.Split(strings.TrimSpace(string(out)), "\n")
 	sort.Slice(zeilen, func(a, b int) bool {
 		fa, fb := strings.Fields(zeilen[a]), strings.Fields(zeilen[b])
@@ -224,12 +226,20 @@ func sicherungAuspacken(datei, ordner string) (*sicherungManifest, error) {
 			return nil, fmt.Errorf("%s: Prüfsumme stimmt nicht oder Datei fehlt", name)
 		}
 	}
+	// git bundle verify braucht ein Repo – unabhängig vom Arbeitsordner (der Dienst läuft in /).
+	pruefRepo := filepath.Join(ordner, ".pruef.git")
+	if len(m.Repos) > 0 {
+		if out, err := exec.Command("git", "init", "-q", "--bare", pruefRepo).CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("Prüf-Repo: %v %s", err, out)
+		}
+		defer os.RemoveAll(pruefRepo)
+	}
 	for repo, soll := range m.Repos {
 		if !repoName.MatchString(repo) {
 			return nil, fmt.Errorf("Manifest: ungültiger Repo-Name %q", repo)
 		}
 		b := filepath.Join(ordner, "repos", repo+".bundle")
-		if out, err := exec.Command("git", "bundle", "verify", "--quiet", b).CombinedOutput(); err != nil {
+		if out, err := exec.Command("git", "-C", pruefRepo, "bundle", "verify", "--quiet", b).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("Bundle %s ungültig: %s", repo, strings.TrimSpace(string(out)))
 		}
 		if bundleRefSumme(b) != soll {

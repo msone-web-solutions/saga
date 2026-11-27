@@ -32,6 +32,10 @@ func TestGitUeberSSH(t *testing.T) {
 	}
 	data := t.TempDir()
 	s, _ := newTestServer(t, data)
+	s.repoAnlegenAlle = false // vor dem Start: der Server liest das Feld nebenläufig
+	admin := neuesToken()
+	l, _ := readTokens(filepath.Join(data, "tokens.json"))
+	writeTokens(filepath.Join(data, "tokens.json"), append(l, tokenEintrag{Name: "admin", Rollen: []string{"schreiben", "admin"}, Hash: tokenHash(admin), Maschine: true}))
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
 	addr, err := s.sshLauschen("127.0.0.1:0")
@@ -61,14 +65,15 @@ func TestGitUeberSSH(t *testing.T) {
 	git(t, work, "init", "-q", "-b", "main")
 	commitFile(t, work, ".gitlab-ci.yml", "a: { image: alpine:3.22, script: x }\n", "erster Stand")
 	// Ohne admin legt anna weder das Repo noch den ersten Stand von main an.
-	s.repoAnlegenAlle = false
 	if out, err := gitSSH(work, privat, "push", "-q", url, "main"); err == nil {
 		t.Fatalf("erster Push über SSH ohne admin angenommen: %s", out)
 	}
 	// Repo ohne main (wie nach einem Import): auch dann nicht.
-	s.repoAnlegenAlle = true
-	git(t, work, "push", "-q", ts.URL+"/git/app.git", "main:refs/heads/master")
-	s.repoAnlegenAlle = false
+	pa := exec.Command("git", "-C", work, "push", "-q", ts.URL+"/git/app.git", "main:refs/heads/master")
+	pa.Env = append(os.Environ(), gitAuthEnv(admin)...)
+	if out, err := pa.CombinedOutput(); err != nil {
+		t.Fatalf("admin legt Repo an: %v %s", err, out)
+	}
 	if out, err := gitSSH(work, privat, "push", "-q", url, "main"); err == nil || !strings.Contains(out, "pusht ein Admin") {
 		t.Fatalf("erster main-Push über SSH ohne admin: %v %s", err, out)
 	}

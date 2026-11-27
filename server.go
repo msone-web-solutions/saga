@@ -271,7 +271,7 @@ func runServer(args []string) {
 	}
 	tokListe, _ := readTokens(s.tokens.path)
 	if len(tokListe) == 0 {
-		log.Printf("WARNUNG: noch kein Token – niemand kommt rein. Anlegen: saga token neu -data %s -name <name>", abs)
+		log.Printf("WARNUNG: noch kein Token – niemand kommt rein. Anlegen: saga token neu -data %s -name <name> -rollen schreiben,admin -maschine", abs)
 	}
 	for _, e := range tokListe {
 		if slices.Contains(e.Rollen, "schreiben") && e.Besitzer == "" && !e.Maschine {

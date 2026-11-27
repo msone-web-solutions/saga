@@ -34,10 +34,11 @@ func (s *Server) apiTokens(w http.ResponseWriter, r *http.Request) {
 			Erstellt    time.Time `json:"erstellt"`
 			Besitzer    string    `json:"besitzer,omitempty"`
 			NurBranches bool      `json:"nur_branches,omitempty"`
+			Maschine    bool      `json:"maschine,omitempty"`
 		}
 		out := []sicht{}
 		for _, e := range list {
-			out = append(out, sicht{e.Name, e.Rollen, e.Repos, e.Erstellt, e.Besitzer, e.NurBranches})
+			out = append(out, sicht{e.Name, e.Rollen, e.Repos, e.Erstellt, e.Besitzer, e.NurBranches, e.Maschine})
 		}
 		writeJSON(w, out)
 	case http.MethodPost:

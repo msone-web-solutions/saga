@@ -124,10 +124,11 @@ func TestRunnerTokenNurBranches(t *testing.T) {
 	zweig := &Job{PipelineID: "p2", Repo: "app", Ref: "agent/x"}
 	s.pipelines["p2"] = &Pipeline{ID: "p2", Repo: "app", Ref: "agent/x", Quelle: "push"}
 	ri := &RunnerInfo{Name: "b", OhneTags: true, NurBranches: true, Executor: "container"}
-	if s.passt(j, ri) || !s.passt(zweig, ri) {
+	mainOK, zweigOK := s.passt(j, ri), s.passt(zweig, ri)
+	s.mu.Unlock()
+	if mainOK || !zweigOK {
 		t.Fatal("Runner mit Token nur-branches: main-Job angenommen oder Branch-Job abgelehnt")
 	}
-	s.mu.Unlock()
 }
 
 // Ein gelöschtes Repo hinterlässt nichts, was ein neues Repo gleichen Namens erbt.
@@ -209,9 +210,9 @@ func TestLaufVariablenUndKlartext(t *testing.T) {
 // Eine Sicherung mit leerer Prüfsumme oder fremdem Repo-Namen im Manifest ist ungültig.
 func TestSicherungManifestWirdGeprueft(t *testing.T) {
 	ordner := t.TempDir()
-	for _, m := range []string{
-		`{"dateien":{"state.json":""},"repos":{}}`,
-		`{"dateien":{},"repos":{"../../boese":"x"}}`,
+	for m, grund := range map[string]string{
+		`{"dateien":{"manifest.json":""},"repos":{}}`: "Prüfsumme",
+		`{"dateien":{},"repos":{"../../boese":"x"}}`:  "ungültiger Repo-Name",
 	} {
 		var mf map[string]any
 		if json.Unmarshal([]byte(m), &mf) != nil {
@@ -219,8 +220,8 @@ func TestSicherungManifestWirdGeprueft(t *testing.T) {
 		}
 		archiv := filepath.Join(ordner, "s.tar.gz")
 		tarMitManifest(t, archiv, m)
-		if _, err := sicherungAuspacken(archiv, t.TempDir()); err == nil {
-			t.Errorf("Manifest angenommen: %s", m)
+		if _, err := sicherungAuspacken(archiv, t.TempDir()); err == nil || !strings.Contains(err.Error(), grund) {
+			t.Errorf("Manifest %s: erwartet Fehler mit %q, bekommen %v", m, grund, err)
 		}
 	}
 }
@@ -367,4 +368,29 @@ func TestUnzugeordnetesTokenSperrtFreigaben(t *testing.T) {
 	if !s.beteiligt(m, "nutzer:anna") {
 		t.Fatal("Push mit unzugeordnetem Token sperrt Freigaben nicht")
 	}
+}
+
+// Die Prüfung einer Sicherung läuft auch außerhalb eines git-Repos (der Dienst läuft in /).
+func TestSicherungPruefenAusserhalbEinesRepos(t *testing.T) {
+	data := t.TempDir()
+	pushOhneServer(t, data)
+	ziel := filepath.Join(t.TempDir(), "s.tar.gz")
+	if _, err := sicherungErstellen(data, ziel, false); err != nil {
+		t.Fatalf("erstellen: %v", err)
+	}
+	t.Chdir(t.TempDir())
+	if _, err := sicherungAuspacken(ziel, t.TempDir()); err != nil {
+		t.Fatalf("prüfen außerhalb eines Repos: %v", err)
+	}
+}
+
+func pushOhneServer(t *testing.T, data string) {
+	t.Helper()
+	repo := filepath.Join(data, "repos", "app.git")
+	os.MkdirAll(filepath.Dir(repo), 0o755)
+	git(t, data, "init", "-q", "--bare", "-b", "main", repo)
+	work := t.TempDir()
+	git(t, work, "init", "-q", "-b", "main")
+	commitFile(t, work, "a.txt", "a\n", "eins")
+	git(t, work, "push", "-q", repo, "main")
 }

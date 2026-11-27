@@ -42,7 +42,7 @@ Danach in `/etc/systemd/system/saga.service` anpassen und `systemctl daemon-relo
 | `-ldap-url ldaps://…` | Anmeldung über das Firmenverzeichnis (siehe unten) |
 | `-artefakte-tage 30` | Standardfrist für Artefakte ohne `expire_in` |
 | `-isolation vm` | alle Jobs nur auf Firecracker-Runnern (später) |
-| `-repo-anlegen admin` | wer per Push ein neues Repo anlegt (Standard admin; `alle` nur am Einzelplatz) |
+| `-repo-anlegen admin` | wer per Push ein neues Repo und den ersten Stand von `main` anlegt (Standard admin; `alle` nur am Einzelplatz – schaltet beide Sperren ab) |
 
 Ersten Admin anlegen – der Link gilt 24 Stunden, das Passwort setzt der Admin selbst:
 

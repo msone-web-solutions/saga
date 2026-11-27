@@ -7,7 +7,7 @@ import { Label } from '@/components/ui/label';
 import { json, senden } from '@/lib/api';
 import { when } from '@/lib/saga';
 
-type TokenSicht = { name: string; rollen: string[]; repos?: string[]; erstellt: string; besitzer?: string; nur_branches?: boolean };
+type TokenSicht = { name: string; rollen: string[]; repos?: string[]; erstellt: string; besitzer?: string; nur_branches?: boolean; maschine?: boolean };
 
 /** Auswahl im Formular → was der Server bekommt. */
 const arten: Record<string, { text: string; rollen: string[]; nur_branches?: boolean; maschine?: boolean; person?: boolean }> = {
@@ -96,6 +96,10 @@ export function TokenVerwaltung() {
                         <span className="text-xs text-muted-foreground">{t.rollen.join(', ')}</span>
                         {t.besitzer ? <span className="text-xs text-muted-foreground">gehört {t.besitzer}</span> : null}
                         {t.nur_branches ? <span className="text-xs text-muted-foreground">nur Branches</span> : null}
+                        {t.maschine ? <span className="text-xs text-muted-foreground">Maschine</span> : null}
+                        {t.rollen.includes('schreiben') && !t.besitzer && !t.maschine ? (
+                            <span className="text-xs text-amber-600 dark:text-amber-400">nicht zugeordnet – sperrt Freigaben</span>
+                        ) : null}
                         {t.repos?.length ? <span className="text-xs text-muted-foreground">nur {t.repos.join(', ')}</span> : null}
                         <span className="ml-auto text-xs text-muted-foreground">{when(t.erstellt)}</span>
                         <Button size="sm" variant="ghost" onClick={() => entziehen(t.name)}>
