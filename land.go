@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -295,7 +296,9 @@ func (s *Server) apiLandWait(w http.ResponseWriter, r *http.Request) {
 	for {
 		s.mu.Lock()
 		l := s.landings[id]
-		if l == nil {
+		// Unter /api/repos/{repo}/… nur Landungen dieses Repos – sonst läse ein auf ein
+		// Repo beschränktes Token Landungen fremder Repos.
+		if l == nil || (r.PathValue("repo") != "" && l.Repo != r.PathValue("repo")) {
 			s.mu.Unlock()
 			http.NotFound(w, r)
 			return
@@ -871,7 +874,7 @@ func landeEinmal(server, repo, branch string, timeout int, noWait bool) int {
 		return 0
 	}
 	warteBody, warteStatus, err := warteAbruf("saga land", func(rest int) string {
-		return fmt.Sprintf("%s/api/landings/%s/wait?timeout=%d", server, l.ID, rest)
+		return fmt.Sprintf("%s/api/repos/%s/landings/%s/wait?timeout=%d", server, url.PathEscape(l.Repo), l.ID, rest)
 	}, timeout)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "saga land: Server nicht erreichbar (%v) – die Landung %s läuft dort weiter; Stand später mit saga land prüfen\n", err, l.ID)
@@ -883,7 +886,8 @@ func landeEinmal(server, repo, branch string, timeout int, noWait bool) int {
 		TimedOut bool      `json:"timed_out"`
 	}
 	if err := json.Unmarshal(warteBody, &res); err != nil || warteStatus != 200 {
-		fmt.Fprintln(os.Stderr, "saga land: Antwort nicht lesbar")
+		fmt.Fprintf(os.Stderr, "saga land: Ergebnis nicht lesbar (HTTP %d: %s) – die Landung %s läuft weiter\n",
+			warteStatus, ohneSteuerzeichen(strings.TrimSpace(string(warteBody[:min(len(warteBody), 200)]))), l.ID)
 		return 4
 	}
 	r := res.Landing

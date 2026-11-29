@@ -409,6 +409,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("DELETE /api/repos/{repo}", s.apiRepoLoeschen)
 	mux.HandleFunc("GET /api/landings", s.apiLandings)
 	mux.HandleFunc("GET /api/landings/{id}/wait", s.apiLandWait)
+	// Dasselbe unter dem Repo: auch für Tokens, die auf Repos beschränkt sind (Agenten).
+	mux.HandleFunc("GET /api/repos/{repo}/landings/{id}/wait", s.apiLandWait)
 	mux.HandleFunc("/git/", s.gitHandler)
 	mux.HandleFunc("GET /runner/connect", s.runnerConnect)
 	mux.HandleFunc("POST /runner/jobs/{id}/started", s.runnerStarted)
