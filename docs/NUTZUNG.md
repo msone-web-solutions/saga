@@ -31,7 +31,8 @@ eröffnet oder auf den Branch gepusht hat; Agenten-Tokens zählen nicht als Frei
 
 **Saga CI:** Die Pipeline steht in `.saga-ci.yml` im Wurzelordner des Repos. Die Schreibweise ist die von GitLab CI,
 dazu kommen Saga-Felder (`setup`, `netz`, `isolation: vm`). Beim Umzug aus GitLab genügt es, `.gitlab-ci.yml` in
-`.saga-ci.yml` umzubenennen; solange es keine `.saga-ci.yml` gibt, liest Saga auch `.gitlab-ci.yml`. Unterstützt:
+`.saga-ci.yml` umzubenennen; solange es keine `.saga-ci.yml` gibt, liest Saga auch `.gitlab-ci.yml`. Die Pipeline auf
+`main` ist geschützt: Änderungen daran landet nur ein Admin. Unterstützt:
 
 | GitLab | in Saga |
 |---|---|

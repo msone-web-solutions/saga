@@ -659,7 +659,9 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	// Geschützte Pfade (aus der Pipeline von main): Tests, Pipeline, Deploy-Skripte –
 	// ein Agent soll sie nicht selbst entschärfen können. Ändern darf sie nur, wer mit
 	// admin-Token landet.
-	if plan.konf != nil && len(plan.konf.Geschuetzt) > 0 && !l.Admin {
+	// Die Pipeline selbst (alle Pipeline-Dateien und ihre includes) ist immer geschützt,
+	// auch ohne „geschuetzt:“ – sonst entschärfte ein Agent die Tests von main einfach.
+	if plan.konf != nil && !l.Admin {
 		geaendert := strings.Split(strings.TrimSpace(gitOutIn(dir, "diff", "--name-only", "--no-renames", basis, cand)), "\n")
 		if treffer := geschuetzteTreffer(append(append(plan.konf.Geschuetzt, pipelineNamen()...), plan.konf.Dateien...), geaendert); len(treffer) > 0 {
 			return fail("abgelehnt", "ändert geschützte Pfade ("+strings.Join(treffer, ", ")+") – das darf nur, wer mit admin-Token landet")

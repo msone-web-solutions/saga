@@ -175,7 +175,16 @@ ersten Lauf. Während der Umstellung: Spiegel zurück nach GitLab (Leitstand ode
 
 Ein importiertes Repo hat meist noch keine `.saga-ci.yml` auf `main`. Die erste Pipeline kommt über einen Branch und
 wird von einem Admin gelandet (`saga land` mit admin-Token): Getestet wird dann mit der Pipeline des Branches selbst,
-sie muss grün sein. Danach schützt sie `main` wie jede andere – ändern darf sie nur, wer mit admin-Token landet.
+sie muss grün sein. Danach schützt sie `main`: Pipeline-Dateien (`.saga-ci.yml`, `.saga.yml`, `.gitlab-ci.yml` und
+ihre `include`s) ändert nur, wer mit admin-Token landet – auch ohne `geschuetzt:` in der Datei. Weitere Pfade (Tests,
+Deploy-Skripte) schützt `geschuetzt: [tests/, deploy.sh]` in der Pipeline.
+
+Wer ein admin-Token hat (auch ein Agent), kann bei einem Repo ohne Pipeline Code in einem Schritt landen, getestet nur
+mit der eigenen Pipeline. Admin-Tokens deshalb nur an Menschen geben.
+
+Ist die Pipeline auf `main` kaputt (nicht lesbar), lehnt Saga jede Landung ab, auch die eines Admins. Ausweg: auf dem
+Server `git -C /var/lib/saga/repos/<repo>.git config saga.direkt true`, Reparatur direkt auf `main` pushen, sofort
+wieder `--unset saga.direkt`.
 
 ## Webhooks und Spiegel (nur admin)
 

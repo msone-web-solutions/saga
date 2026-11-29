@@ -460,7 +460,17 @@ func warteAuf(t *testing.T, was string, ok func() bool) {
 
 func anmelden(t *testing.T, ts *httptest.Server, branch string) {
 	t.Helper()
-	resp, err := http.Post(ts.URL+"/api/repos/probe/land", "application/json", strings.NewReader(`{"branch":"`+branch+`"}`))
+	anmeldenMit(t, ts, testToken, branch)
+}
+
+// anmeldenMit meldet eine Landung mit einem bestimmten Token an (Pipeline-Änderungen
+// landet nur admin).
+func anmeldenMit(t *testing.T, ts *httptest.Server, tok, branch string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/repos/probe/land", strings.NewReader(`{"branch":"`+branch+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,7 +560,12 @@ func TestLandungNimmtTestsAusMain(t *testing.T) {
 		}
 		return 0
 	})
-	anmelden(t, ts, "schummeln")
+	// Ein Agent darf die Pipeline gar nicht ändern; selbst mit admin-Token zählen die Tests aus main.
+	if l := land(t, ts, "schummeln"); l.Landing.Status != "abgelehnt" {
+		t.Fatalf("Agent ändert die Pipeline: %+v", l.Landing)
+	}
+	chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"schreiben", "admin"}, Maschine: true})
+	anmeldenMit(t, ts, chef, "schummeln")
 	warteAuf(t, "Landung entschieden", func() bool {
 		g.freigeben(t, ts.URL)
 		st := landungen(t, ts)["schummeln"].Status
@@ -686,7 +701,8 @@ func TestZugTestetMitPipelineDesVorgaengers(t *testing.T) {
 		}
 		return 0
 	})
-	anmelden(t, ts, "a")
+	chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"schreiben", "admin"}, Maschine: true})
+	anmeldenMit(t, ts, chef, "a") // A ändert die Pipeline: nur mit admin
 	anmelden(t, ts, "b")
 	warteAuf(t, "beide entschieden", func() bool {
 		g.freigeben(t, ts.URL)

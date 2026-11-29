@@ -68,7 +68,8 @@ Landungen fahren als **Merge-Train**: Jede Landung bekommt einen Kandidaten, der
 sobald er grün ist; die dahinter sind dann schon getestet. Fällt einer durch, fliegt nur er raus, und die
 Kandidaten dahinter werden neu gebaut. Gemessen: 8 gleichzeitige Landungen mit 4-s-Tests in 8,8 s statt 31,2 s.
 
-- Getestet wird mit der `.saga.yml` aus `main` – ein Branch kann seine Tests nicht entschärfen, um zu landen.
+- Getestet wird mit der Pipeline aus `main` – ein Branch kann seine Tests nicht entschärfen, um zu landen.
+  Pipeline-Dateien selbst ändert nur, wer mit admin-Token landet.
 - Lande-Jobs gehen vor Branch-Läufen an freie Runner-Plätze.
 - Branches unter `land/` sind reserviert, der Schutz von `main` gilt in jeder Schreibweise.
 - Notfall (eine Pipeline-Änderung, die `main` selbst nicht testen kann): `git -C data/repos/<repo>.git config
@@ -82,9 +83,9 @@ Auf das Ergebnis warten (für Agenten: pushen, warten, bei Rot nachbessern):
 Bei Rot zeigt `saga wait` die Fehlerzeilen aus dem ganzen Log (rote Tests, Abweichungen,
 Fundstellen, Summenzeile), das Log-Ende und den Aufruf für das volle Log.
 
-`.saga.yml` im Repo:
+Altes Eigenformat `.saga.yml` (wird weiter gelesen; neu ist Saga CI in `.saga-ci.yml`, siehe unten):
 
-    geschuetzt: [tests/, deploy.sh]   # optional: nur mit admin-Token landbar (.saga.yml dann immer mit)
+    geschuetzt: [tests/, deploy.sh]   # optional: nur mit admin-Token landbar (Pipeline-Dateien immer)
     jobs:
       test:
         image: alpine:3.22   # Pflicht: Docker Hub oder saga-php/saga-php-node, keine eigenen Registries
@@ -99,14 +100,15 @@ Fundstellen, Summenzeile), das Log-Ende und den Aufruf für das volle Log.
 
 ## Pipelines wie GitLab CI
 
-Saga liest eine `.saga.yml` oder – wenn es die nicht gibt – eine `.gitlab-ci.yml`. Aus GitLab versteht Saga:
+Saga liest die erste vorhandene von `.saga-ci.yml` (Saga CI), `.saga.yml` (Altformat) und `.gitlab-ci.yml` (Umzug).
+`.saga-ci.yml` und `.gitlab-ci.yml` haben die Schreibweise von GitLab CI. Davon versteht Saga:
 `stages`, `default`, `extends` (auch Vorlagen `.name`), `image`, `before_script`/`script`/`after_script`,
 `variables`, `needs` (auch `needs: []`), `dependencies`, `rules` mit `if`/`when`/`allow_failure`/`variables`,
 `only`/`except` (refs), `when` (`on_success`, `on_failure`, `always`, `manual`, `never`), `allow_failure`,
 `artifacts.paths`/`when`, `tags`, `environment`, `timeout`, `services` (Begleit-Container), `include: local`
 (auch verschachtelt). Was Saga nicht kennt (`include: remote/project/template`, `cache`, `rules:changes`, `trigger` …),
 steht als Hinweis am Lauf – nichts wird still ignoriert. Saga-eigene Felder:
-`netz` (GitLab-Jobs haben Netz über den Ausgangs-Proxy, `.saga.yml`-Jobs nicht), `setup`, `isolation: vm`.
+`netz` (Jobs in GitLab-Schreibweise haben Netz über den Ausgangs-Proxy, `.saga.yml`-Jobs nicht), `setup`, `isolation: vm`.
 
 Ablauf: Jobs ohne `needs` warten auf alle Jobs früherer Stufen; ist dort einer rot (ohne `allow_failure`),
 werden die späteren übersprungen. Manuelle Jobs warten mit Status „wartet auf Start“:
@@ -207,8 +209,8 @@ Ein Job mit `tags` läuft nur auf einem Runner, der alle diese Tags hat; `isolat
 - Cache `/cache`: geteilt nur für Landungen und main (je Repo und Runner), Branch-Jobs und Vorbereitung
   bekommen einen Wegwerf-Cache – ein Branch kann fremden Läufen nichts unterschieben
 - Merge-Train: Konflikte mit main werden sofort gemeldet, auch hinter der Zugtiefe; eine Landung ohne
-  oder mit gelöschter `.saga.yml` wird abgelehnt; Tags `main`, `land/*`, `heads/*` sind gesperrt
-- Grenzen je Lauf: 20 Jobs, 20 Setup-Dateien (zusammen 50 MB), `.saga.yml` 64 KB, Push 500 MB
+  oder mit gelöschter Pipeline-Datei wird abgelehnt; Tags `main`, `land/*`, `heads/*` sind gesperrt
+- Grenzen je Lauf: 20 Jobs, 20 Setup-Dateien (zusammen 50 MB), Pipeline-Datei 64 KB, Push 500 MB
 - Störung (Docker weg): Neueinreihen nach 5/10/20/40 s, höchstens 5 Versuche; ein Runner ohne Docker
   trennt sich und nimmt erst nach Docker-Rückkehr wieder Jobs an; Herzschlag: ein eingefrorener Runner
   ist nach 40 s raus
