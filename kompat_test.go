@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -163,6 +164,48 @@ func TestJobNamensProtected(t *testing.T) {
 	k, err = leseKonfig([]byte("protected: [tests/]\ntest:\n  image: alpine:3.22\n  script: [echo x]\n"), "gitlab")
 	if err != nil || len(k.Geschuetzt) != 1 || k.Jobs["protected"] != nil {
 		t.Fatalf("Feld protected: err=%v geschuetzt=%v", err, k.Geschuetzt)
+	}
+}
+
+// heimdall #885: Logout mit altem und neuem Cookie beendet beide Sitzungen.
+func TestLogoutBeendetAltesUndNeuesCookie(t *testing.T) {
+	base, data := testOberflaeche(t)
+	k := testKonto(t, data, "anna")
+	pw := "logout-test-" + zufall(8)
+	a := neuerBrowser(t, base)
+	a.tun("POST", "/auth/setup", map[string]string{"key": k, "password": pw}, nil)
+	b := neuerBrowser(t, base)
+	if code, _, _ := b.tun("POST", "/auth/login", map[string]string{"name": "anna", "password": pw}, nil); code != 200 {
+		t.Fatalf("second login: %d", code)
+	}
+	u, _ := url.Parse(base)
+	wert := func(br *browser) string {
+		for _, c := range br.c.Jar.Cookies(u) {
+			if c.Name == sitzungCookie {
+				return c.Value
+			}
+		}
+		t.Fatal("no session cookie")
+		return ""
+	}
+	// a meldet sich ab und schickt dabei b's Sitzung unter dem alten Cookie-Namen mit.
+	a.c.Jar.SetCookies(u, []*http.Cookie{{Name: altCookie, Value: wert(b), Path: "/"}})
+	if code, _, _ := a.tun("POST", "/auth/logout", nil, nil); code != 204 {
+		t.Fatalf("logout: %d", code)
+	}
+	if code, _, _ := b.tun("GET", "/api/repos", nil, nil); code != 401 {
+		t.Fatalf("session under the old cookie survives logout: %d", code)
+	}
+}
+
+// heimdall #885: Ein LDAP-Benutzer ohne LDAP-Konfiguration kommt nicht herein.
+func TestLDAPBenutzerOhneLDAPGesperrt(t *testing.T) {
+	a := &anmeldeDienst{}
+	if a.nochBerechtigt(nutzer{Name: "x", Quelle: "ldap"}) {
+		t.Error("LDAP user admitted without LDAP configuration")
+	}
+	if !a.nochBerechtigt(nutzer{Name: "y"}) {
+		t.Error("local user rejected")
 	}
 }
 

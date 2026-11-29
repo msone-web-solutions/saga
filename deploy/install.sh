@@ -8,6 +8,18 @@ cd "$(dirname "$0")"
 arch=$(dpkg --print-architecture 2>/dev/null || uname -m)
 case "$arch" in amd64|x86_64) bin=saga-linux-amd64 ;; arm64|aarch64) bin=saga-linux-arm64 ;; *) echo "architecture $arch not supported" >&2; exit 1 ;; esac
 runner_only=0
+
+# unit_installieren: Eine vorhandene Unit enthält oft eigene Optionen (Hostname, LDAP, Proxy) –
+# beim Update nicht überschreiben, sondern die neue Fassung daneben legen.
+unit_installieren() {
+	if [ -e "/etc/systemd/system/$1" ] && ! cmp -s "systemd/$1" "/etc/systemd/system/$1"; then
+		install -m 0644 "systemd/$1" "/etc/systemd/system/$1.new"
+		echo "Kept your /etc/systemd/system/$1 – the new version is in $1.new; compare and merge your options."
+	else
+		install -m 0644 "systemd/$1" /etc/systemd/system/
+	fi
+}
+
 case "${1:-}" in
 	--runner-only) runner_only=1 ;;
 	--nur-runner) runner_only=1; echo 'install.sh: "--nur-runner" is deprecated, use "--runner-only"' >&2 ;;
@@ -46,13 +58,14 @@ if [ $runner_only = 0 ]; then
 		systemctl disable --now saga-sicherung.timer 2>/dev/null || true
 		rm -f /etc/systemd/system/saga-sicherung.service /etc/systemd/system/saga-sicherung.timer
 	fi
-	install -m 0644 systemd/saga.service systemd/saga-backup.service systemd/saga-backup.timer /etc/systemd/system/
+	install -m 0644 systemd/saga-backup.service systemd/saga-backup.timer /etc/systemd/system/
+	unit_installieren saga.service
 fi
 
 if command -v docker >/dev/null; then
 	id saga-runner >/dev/null 2>&1 || useradd --system --home /var/lib/saga-runner --shell /usr/sbin/nologin -G docker saga-runner
 	install -d -m 0700 -o saga-runner -g saga-runner /var/lib/saga-runner
-	install -m 0644 systemd/saga-runner.service /etc/systemd/system/
+	unit_installieren saga-runner.service
 	if [ $runner_only = 0 ] && [ ! -s /etc/saga/runner.token ]; then
 		# User saga may not write to /etc/saga: create the token in its data dir
 		# and move it into place as root.

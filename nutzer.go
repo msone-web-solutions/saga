@@ -331,7 +331,9 @@ func ursprung(r *http.Request) string {
 // nochBerechtigt: Benutzer aus dem Verzeichnis müssen dort noch stehen (und in der
 // Gruppe sein) – auch für Passkey, SSH und laufende Sitzungen.
 func (a *anmeldeDienst) nochBerechtigt(n nutzer) bool {
-	return n.Quelle != "ldap" || a.ldap == nil || a.ldap.berechtigt(n.Name)
+	// Ein Benutzer aus dem Verzeichnis ohne LDAP-Konfiguration (etwa nach einer überschriebenen
+	// Unit) kommt nicht herein: lieber gesperrt als ein ausgeschiedener Mitarbeiter mit Zugang.
+	return n.Quelle != "ldap" || (a.ldap != nil && a.ldap.berechtigt(n.Name))
 }
 
 // sitzungsCookie: Cookie der Sitzung, auch unter dem alten Namen.
@@ -377,7 +379,7 @@ func (a *anmeldeDienst) sitzungVon(r *http.Request) (*sitzung, nutzer) {
 	if !a.nochBerechtigt(n) {
 		// Abgemeldet wird nur, wenn das Verzeichnis den Benutzer nicht mehr kennt –
 		// nicht, wenn es gerade nicht erreichbar ist (dann nur: jetzt kein Zugang).
-		if a.ldap.sicherWeg(n.Name) {
+		if a.ldap != nil && a.ldap.sicherWeg(n.Name) {
 			a.abmelden(c.Value)
 		}
 		return nil, nutzer{}
@@ -657,8 +659,12 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 		if _, _, ok := a.angemeldet(w, r); !ok {
 			return
 		}
-		if c, err := sitzungsCookie(r); err == nil {
-			a.abmelden(c.Value)
+		// Beide Cookies beenden: Wer nach dem Umstieg noch das alte und schon ein neues hat,
+		// soll nicht mit dem anderen angemeldet bleiben.
+		for _, name := range []string{sitzungCookie, altCookie} {
+			if c, err := r.Cookie(name); err == nil {
+				a.abmelden(c.Value)
+			}
 		}
 		for _, name := range []string{sitzungCookie, altCookie} {
 			http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: istHTTPS(r), SameSite: http.SameSiteStrictMode})
