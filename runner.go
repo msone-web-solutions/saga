@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -409,6 +410,19 @@ func (r *runner) run(j *Job, geheim map[string]string, ctx context.Context, canc
 	os.RemoveAll(dir)
 }
 
+// gitTiefe: GIT_DEPTH des Jobs; leer oder ungültig = 20, 0 = ganze Historie.
+func gitTiefe(v string) int {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 20
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 20
+	}
+	return min(n, 100000)
+}
+
 func (r *runner) execute(ctx context.Context, j *Job, geheim map[string]string, dir string, out *logBuf) int {
 	t0 := time.Now()
 	os.RemoveAll(dir)
@@ -416,11 +430,16 @@ func (r *runner) execute(ctx context.Context, j *Job, geheim map[string]string, 
 		fmt.Fprintln(out, "Arbeitsordner:", err)
 		return 1
 	}
-	// Nur genau diesen Commit holen, ohne Historie.
+	// Diesen Commit mit Historie bis GIT_DEPTH holen (wie GitLab: Standard 20, 0 = ganz).
+	// Das .git kommt mit in den Job – Werkzeuge wie gitleaks git oder git describe brauchen es.
 	repoURL := fmt.Sprintf("%s/git/%s.git", r.server, j.Repo)
+	fetch := []string{"fetch", "-q"}
+	if tiefe := gitTiefe(j.Env["GIT_DEPTH"]); tiefe > 0 {
+		fetch = append(fetch, "--depth", strconv.Itoa(tiefe))
+	}
 	for _, a := range [][]string{
 		{"init", "-q", "-b", "saga"},
-		{"fetch", "-q", "--depth", "1", repoURL, j.SHA},
+		append(fetch, repoURL, j.SHA),
 		{"-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"},
 	} {
 		c := exec.CommandContext(ctx, "git", a...)
@@ -439,7 +458,9 @@ func (r *runner) execute(ctx context.Context, j *Job, geheim map[string]string, 
 
 	script := "set -ex\n" + strings.Join(j.Script, "\n") + "\n"
 	env := []string{"CI=1", "SAGA_REPO=" + j.Repo, "SAGA_REF=" + j.Ref, "SAGA_SHA=" + j.SHA, "SAGA_JOB=" + j.Name, "CI_JOB_NAME=" + j.Name,
-		"CI_JOB_ID=" + j.ID, "CI_JOB_STAGE=" + j.Stage, "CI_ENVIRONMENT_NAME=" + j.Umgebung}
+		"CI_JOB_ID=" + j.ID, "CI_JOB_STAGE=" + j.Stage, "CI_ENVIRONMENT_NAME=" + j.Umgebung,
+		// Das .git in /work gehört nicht dem Benutzer im Container: git soll es trotzdem lesen.
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=/work"}
 	for _, quelle := range []map[string]string{j.Env, geheim} {
 		namen := make([]string, 0, len(quelle))
 		for k := range quelle {

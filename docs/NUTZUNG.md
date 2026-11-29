@@ -46,6 +46,11 @@ dazu kommen Saga-Felder (`setup`, `netz`, `isolation: vm`). Beim Umzug aus GitLa
 | Zeitpläne, „Run pipeline“ | `saga zeitplan`, `saga lauf`, Knopf im Leitstand |
 | `include: remote/project`, `cache`, Kind-Pipelines, `only/except: changes` | nein – Hinweis am Lauf |
 
+Jeder Job bekommt den Code in `/work` samt `.git` mit den letzten 20 Commits (wie GitLab), damit Werkzeuge wie
+`gitleaks git` oder `git describe` funktionieren. Mehr Historie: `variables: { GIT_DEPTH: "0" }` (ganz) oder eine
+Zahl. Der Startbefehl (ENTRYPOINT) eines Images wird übergangen, wie in GitLab mit `entrypoint: [""]` – fertige
+Werkzeug-Images wie `zricethezav/gitleaks` laufen so direkt.
+
 Vordefinierte Variablen wie in GitLab: `CI_COMMIT_SHA`, `CI_COMMIT_SHORT_SHA`, `CI_COMMIT_BRANCH`,
 `CI_COMMIT_TAG`, `CI_COMMIT_REF_NAME`, `CI_DEFAULT_BRANCH`, `CI_PIPELINE_SOURCE` (`push`, `merge_train`,
 `schedule`, `web`), `CI_PROJECT_NAME`, `CI_JOB_NAME`, `CI_ENVIRONMENT_NAME`.

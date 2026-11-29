@@ -229,7 +229,10 @@ func startSandbox(ctx context.Context, name, cache, image string, netz bool, ext
 	}
 	args := append([]string{"run", "-d", "--rm", "--name", name, "-v", vol, "--network", netzName}, grenzen...)
 	args = append(args, extra...)
-	out, err := docker(ctx, append(args, image, "sleep", sandboxSleep)...)
+	// Der Startbefehl des Images wird übergangen (wie in GitLab mit entrypoint: [""]):
+	// Images wie gitleaks oder sonar-scanner starten sonst ihr Werkzeug und beenden sich,
+	// bevor das Skript des Jobs laufen kann.
+	out, err := docker(ctx, append(args, "--entrypoint", "sleep", image, sandboxSleep)...)
 	if err != nil {
 		if netz {
 			entferneJobNetz(name + "-netz")
@@ -331,7 +334,12 @@ func (p *pool) fill(key, cache, image string, netz bool) {
 // Ergebnisse der Vorbereitung wie vendor/ oder node_modules/ bleiben liegen.
 func copySource(ctx context.Context, dir, name string, out io.Writer) error {
 	const inner = `mkdir -p /work && cd /work && if [ -f /.saga-files ]; then xargs -0 rm -f < /.saga-files; fi && tar -xf -`
-	return pipeInto(ctx, dir, []string{"git", "archive", "--format=tar", "HEAD"}, name, inner, out)
+	if err := pipeInto(ctx, dir, []string{"git", "archive", "--format=tar", "HEAD"}, name, inner, out); err != nil {
+		return err
+	}
+	// Dazu das .git (Historie bis GIT_DEPTH, ohne Zugangsdaten: die kamen nur über die
+	// Umgebung des fetch). Ein .git aus einer vorbereiteten Umgebung wird ersetzt.
+	return pipeInto(ctx, dir, []string{"tar", "-cf", "-", ".git"}, name, `cd /work && rm -rf .git && tar -xf -`, out)
 }
 
 func pipeInto(ctx context.Context, dir string, src []string, name, inner string, out io.Writer) error {
