@@ -869,7 +869,7 @@ func landeEinmal(server, repo, branch string, timeout int, noWait bool) int {
 	}
 	var l Landing
 	json.Unmarshal(raw, &l)
-	fmt.Printf("Saga · %s · %s@%s → %s · angemeldet als %s\n", l.Repo, l.Branch, short8(l.SHA), l.Target, l.ID)
+	fmt.Printf("Saga · %s · %s@%s → %s · angemeldet als %s\n", feld(l.Repo), feld(l.Branch), feld(short8(l.SHA)), feld(l.Target), feld(l.ID))
 	if noWait {
 		return 0
 	}
@@ -897,15 +897,15 @@ func landeEinmal(server, repo, branch string, timeout int, noWait bool) int {
 	r := res.Landing
 	switch {
 	case res.TimedOut:
-		fmt.Printf("  läuft noch (%s) – Wartezeit abgelaufen\n", r.Status)
+		fmt.Printf("  läuft noch (%s) – Wartezeit abgelaufen\n", feld(r.Status))
 		return 3
 	case r.Status == "gelandet":
 		fmt.Printf("  ✓ gelandet: %s\n", ohneSteuerzeichen(r.Note))
 	default:
-		fmt.Printf("  ✗ %s: %s\n", r.Status, ohneSteuerzeichen(r.Note))
+		fmt.Printf("  ✗ %s: %s\n", feld(r.Status), ohneSteuerzeichen(r.Note))
 		if r.Status == "rot" && res.Pipeline != nil {
 			// Die Fehlerzeilen zeigt saga wait für den getesteten Stand.
-			fmt.Printf("\nDetails: saga wait -repo %s %s\n", r.Repo, r.Candidate)
+			fmt.Printf("\nDetails: saga wait -repo %s %s\n", feld(r.Repo), feld(r.Candidate))
 		}
 	}
 	switch r.Status {
@@ -951,3 +951,7 @@ func antwortKurz(b []byte) string {
 	}
 	return s
 }
+
+// feld: ein einzelner Wert aus einer Antwort des Servers (Repo, Branch, Status, ID)
+// für die Ausgabe im Terminal – bereinigt wie antwortKurz.
+func feld(s string) string { return antwortKurz([]byte(s)) }

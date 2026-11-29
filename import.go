@@ -140,7 +140,7 @@ func (s *Server) gitlabVariablen(a importAuftrag) (int, []string, error) {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
 		if resp.StatusCode != 200 {
-			return n, hinweise, fmt.Errorf("GitLab antwortet %s", resp.Status)
+			return n, hinweise, fmt.Errorf("GitLab antwortet HTTP %d", resp.StatusCode)
 		}
 		var vars []struct {
 			Key       string `json:"key"`

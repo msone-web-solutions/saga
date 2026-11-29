@@ -2,9 +2,11 @@ package main
 
 import (
 	"bufio"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +43,25 @@ func TestStatuszeileOhneSteuerzeichen(t *testing.T) {
 	_, _, err = warteAbruf("test", func(int) string { return "http://" + ln.Addr().String() }, 1)
 	if err == nil || strings.ContainsAny(err.Error(), "\x1b\x07") || !strings.Contains(err.Error(), "503") {
 		t.Fatalf("Fehler mit Statuszeile: %q", err)
+	}
+}
+
+// saga wait gibt Namen, Status und IDs aus der Antwort nur bereinigt aus (Review #882).
+func TestPrintWaitOhneSteuerzeichen(t *testing.T) {
+	boese := "x\x1b]52;c;Ym9tYg==\x07\x1b[2J"
+	res := &waitResult{
+		Pipeline: &Pipeline{Repo: "app" + boese, Ref: "main" + boese, SHA: "abc" + boese, Status: "failed" + boese},
+		Jobs:     []waitJob{{Job: &Job{ID: "j1" + boese, Name: "test" + boese, Status: "failed" + boese}, LogTail: "ende"}},
+	}
+	r, w, _ := os.Pipe()
+	alt := os.Stdout
+	os.Stdout = w
+	printWait(res, "http://127.0.0.1:7420")
+	os.Stdout = alt
+	w.Close()
+	out, _ := io.ReadAll(r)
+	if strings.ContainsAny(string(out), "\x1b\x07") || !strings.Contains(string(out), "test") {
+		t.Fatalf("Steuerzeichen in der Ausgabe: %q", out)
 	}
 }
 

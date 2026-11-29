@@ -139,7 +139,7 @@ func (s *Server) zusteller() {
 			resp, err := webhookClient.Do(req)
 			if err == nil {
 				resp.Body.Close()
-				status = resp.Status
+				status = fmt.Sprintf("HTTP %d", resp.StatusCode)
 				if resp.StatusCode < 300 {
 					break
 				}

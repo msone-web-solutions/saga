@@ -690,7 +690,7 @@ func (r *runner) artefaktAuspacken(ctx context.Context, j *Job, id, container st
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("Server antwortet %s", resp.Status)
+		return fmt.Errorf("Server antwortet HTTP %d", resp.StatusCode)
 	}
 	c := exec.CommandContext(ctx, "docker", "exec", "-i", "-w", "/work", container, "tar", "xzf", "-")
 	c.Stdin = resp.Body
@@ -720,7 +720,7 @@ func (r *runner) artefaktHochladen(ctx context.Context, j *Job, container string
 			io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			if resp.StatusCode != 204 {
-				err = fmt.Errorf("Server antwortet %s", resp.Status)
+				err = fmt.Errorf("Server antwortet HTTP %d", resp.StatusCode)
 			}
 		}
 		pr.CloseWithError(err)

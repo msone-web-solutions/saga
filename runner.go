@@ -194,7 +194,7 @@ func (r *runner) connect() error {
 		}
 	}()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("Server antwortet %s", resp.Status)
+		return fmt.Errorf("Server antwortet HTTP %d", resp.StatusCode)
 	}
 	log.Printf("Runner %s verbunden mit %s (%d Plätze)", r.name, r.server, r.slots)
 	dec := json.NewDecoder(resp.Body)
