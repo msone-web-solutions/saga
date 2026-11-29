@@ -3,7 +3,7 @@
 # Saga
 
 **A self-hosted Git server with built-in CI and a merge train, in a single Go binary.**
-Saga runs your existing `.gitlab-ci.yml`, keeps `main` green by testing every change against the current
+Saga CI speaks the GitLab CI syntax, so your existing pipelines run as they are. Saga keeps `main` green by testing every change against the current
 `main` before it lands, and is built for teams where AI coding agents push many changes in parallel.
 
 > **Status: early.** Saga is in daily use at [msone](https://msone.cloud) with AI agents and has been through
@@ -25,7 +25,7 @@ Saga runs your existing `.gitlab-ci.yml`, keeps `main` green by testing every ch
 ## Features
 
 - **Git** over HTTP and SSH, protected `main`, tags, mirrors, import from GitLab (branches, tags, CI variables)
-- **Pipelines** from `.gitlab-ci.yml` (or `.saga.yml`): `stages`, `needs`, `rules` (`if`, `changes`, `exists`),
+- **Saga CI** pipelines in `.saga-ci.yml`, written in GitLab CI syntax (`.gitlab-ci.yml` is read too, for migration): `stages`, `needs`, `rules` (`if`, `changes`, `exists`),
   `only`/`except`, `when: manual`, `allow_failure`, `variables`, `default`, `extends`, `include: local`,
   `artifacts`, `services`, `tags`, `environment`, `timeout`. Anything unsupported is shown on the run — nothing is
   silently ignored.
@@ -63,7 +63,7 @@ For a real installation (Debian/Ubuntu with systemd, or Docker Compose, behind a
 [docs/BETRIEB.md](docs/BETRIEB.md). Day-to-day usage is in [docs/NUTZUNG.md](docs/NUTZUNG.md), developer notes in
 [docs/ENTWICKLUNG.md](docs/ENTWICKLUNG.md) (German).
 
-## Example pipeline
+## Example pipeline (`.saga-ci.yml`)
 
 ```yaml
 stages: [build, test, deploy]

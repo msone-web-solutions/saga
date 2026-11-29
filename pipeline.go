@@ -15,8 +15,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Pipeline-Beschreibung: Saga liest ihre eigene .saga.yml und eine Teilmenge der
-// .gitlab-ci.yml (GitLab CI). Beide werden in dieselbe innere Form gebracht:
+// Pipeline-Beschreibung (Saga CI): Saga liest .saga-ci.yml und .gitlab-ci.yml im
+// GitLab-CI-Format (Teilmenge plus Saga-Felder) und das ältere Eigenformat .saga.yml. Beide werden in dieselbe innere Form gebracht:
 // Stufen, Jobs mit needs, rules, when, Variablen, Artefakten, Tags, Umgebung.
 // Was Saga aus GitLab nicht kennt, steht als Hinweis im Lauf – still ignoriert
 // wird nichts.
@@ -96,7 +96,7 @@ var standardStufen = []string{".pre", "build", "test", "deploy", ".post"}
 var gitlabReserviert = map[string]bool{"stages": true, "variables": true, "default": true, "workflow": true,
 	"include": true, "image": true, "services": true, "before_script": true, "after_script": true, "cache": true, "pages": false}
 
-// leseKonfig wandelt den Inhalt einer .saga.yml oder .gitlab-ci.yml um.
+// leseKonfig wandelt den Inhalt einer .saga-ci.yml, .saga.yml oder .gitlab-ci.yml um.
 func leseKonfig(raw []byte, format string) (*konfig, error) { return leseKonfigMit(raw, format, nil) }
 
 // leseKonfigMit liest auch include: local – holen liefert Dateien aus demselben Commit.

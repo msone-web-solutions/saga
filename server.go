@@ -715,7 +715,7 @@ func (s *Server) onPush(repo, ref, old, sha, wer string) {
 // laufPlan ist alles, was ein Lauf aus git braucht – gelesen ohne s.mu.
 type laufPlan struct {
 	author, msg, note string
-	datei             string // .saga.yml oder .gitlab-ci.yml
+	datei             string // .saga-ci.yml, .saga.yml oder .gitlab-ci.yml
 	konf              *konfig
 	quelle            string            // leer: push bzw. merge_train
 	unvertraut        bool              // siehe Pipeline.Unvertraut
@@ -724,8 +724,20 @@ type laufPlan struct {
 	extra             map[string]string // Variablen des Laufs (Zeitplan, Start per Hand)
 }
 
-// pipelineDateien: gelesen wird die erste, die es gibt.
-var pipelineDateien = []struct{ name, format string }{{".saga.yml", "saga"}, {".gitlab-ci.yml", "gitlab"}}
+// pipelineDateien: gelesen wird die erste, die es gibt. .saga-ci.yml ist Saga CI
+// (Syntax wie GitLab CI plus Saga-Felder), .saga.yml das ältere Eigenformat,
+// .gitlab-ci.yml wird für den Umzug aus GitLab weiter gelesen.
+var pipelineDateien = []struct{ name, format string }{{".saga-ci.yml", "gitlab"}, {".saga.yml", "saga"}, {".gitlab-ci.yml", "gitlab"}}
+
+// pipelineNamen: alle Dateinamen, die eine Pipeline sein können – im Merge-Train
+// geschützt und Teil des Vergleichs „gleiche Tests“.
+func pipelineNamen() []string {
+	out := make([]string, 0, len(pipelineDateien))
+	for _, d := range pipelineDateien {
+		out = append(out, d.name)
+	}
+	return out
+}
 
 // planeLauf liest Autor und Nachricht von sha und die Pipeline aus cfgVon.
 // Für Landungen ist cfgVon main: Ein Branch kann seine eigenen Tests nicht
@@ -737,7 +749,7 @@ func (s *Server) planeLauf(repo, sha, cfgVon string) laufPlan {
 	if parts := strings.SplitN(strings.TrimSpace(string(out)), "\x00", 2); len(parts) == 2 {
 		pl.author, pl.msg = parts[0], parts[1]
 	}
-	pl.note = "keine .saga.yml oder .gitlab-ci.yml im Commit"
+	pl.note = "keine Pipeline im Commit (.saga-ci.yml)"
 	for _, d := range pipelineDateien {
 		raw, err := gitShow(dir, cfgVon, d.name)
 		if err != nil {

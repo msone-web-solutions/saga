@@ -1,7 +1,7 @@
 # Saga betreiben
 
-Saga ersetzt GitLab samt GitLab CI für interne Teams: Git-Server (HTTP und SSH), Pipelines nach
-`.gitlab-ci.yml`, Runner, Merge-Requests, Merge-Train, Umgebungen, Secrets – ein einziges Programm.
+Saga ersetzt GitLab samt GitLab CI für interne Teams: Git-Server (HTTP und SSH), Pipelines (Saga CI,
+`.saga-ci.yml` in GitLab-CI-Schreibweise), Runner, Merge-Requests, Merge-Train, Umgebungen, Secrets – ein einziges Programm.
 Diese Anleitung richtet sich an Admins.
 
 ## Aufbau
@@ -168,8 +168,14 @@ saga import -name app -url https://gitlab.firma.de/gruppe/app.git -token-datei g
 ```
 
 Holt alle Branches und Tags, übernimmt die CI-Variablen als Secrets (geschützt, Umgebung), startet
-keine Läufe. Die `.gitlab-ci.yml` läuft weitgehend unverändert; was Saga nicht kennt, steht als Hinweis am
+keine Läufe. Die `.gitlab-ci.yml` läuft weitgehend unverändert (am besten in `.saga-ci.yml` umbenennen); was Saga nicht kennt, steht als Hinweis am
 ersten Lauf. Während der Umstellung: Spiegel zurück nach GitLab (Leitstand oder API, nur admin).
+
+### Erste Pipeline nach dem Import
+
+Ein importiertes Repo hat meist noch keine `.saga-ci.yml` auf `main`. Die erste Pipeline kommt über einen Branch und
+wird von einem Admin gelandet (`saga land` mit admin-Token): Getestet wird dann mit der Pipeline des Branches selbst,
+sie muss grün sein. Danach schützt sie `main` wie jede andere – ändern darf sie nur, wer mit admin-Token landet.
 
 ## Webhooks und Spiegel (nur admin)
 

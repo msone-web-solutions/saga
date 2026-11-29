@@ -302,7 +302,7 @@ func TestLandenOhneTestsWirdAbgelehnt(t *testing.T) {
 	commitFile(t, work, "b.txt", "b", "Ungetestet")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "ungetestet")
 	r := land(t, ts, "ungetestet")
-	if r.Landing.Status != "abgelehnt" || !strings.Contains(r.Landing.Note, ".saga.yml") {
+	if r.Landing.Status != "abgelehnt" || !strings.Contains(r.Landing.Note, "Pipeline") {
 		t.Fatalf("erwartet Ablehnung ohne Tests, bekommen %+v", r.Landing)
 	}
 	if now := strings.TrimSpace(gitOutIn(s.repoDir("probe"), "rev-parse", "main")); now != before {

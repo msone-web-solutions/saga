@@ -629,8 +629,8 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	// Die Tests kommen aus der Basis (main oder dem Kandidaten davor), nicht aus dem
 	// Branch: Wer landen will, kann sie nicht entschärfen. Ändert ein Vorgänger im Zug
 	// die Pipeline, testen die Wagen dahinter schon mit der neuen – so wie main sie
-	// nach dessen Landung hat. Nur ohne .saga.yml in der Basis zählt die des Kandidaten.
-	// Ohne .saga.yml in der Basis gibt es keine geschützte Pipeline – und ein Kandidat,
+	// nach dessen Landung hat.
+	// Ohne Pipeline-Datei in der Basis gibt es keine geschützte Pipeline – und ein Kandidat,
 	// der sie löscht, nähme allen späteren Landungen die Tests.
 	hatPipeline := func(rev string) bool {
 		for _, d := range pipelineDateien {
@@ -640,13 +640,17 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 		}
 		return false
 	}
+	cfgVon := basis
 	if !hatPipeline(basis) {
-		return fail("abgelehnt", "main hat keine .saga.yml oder .gitlab-ci.yml – die Pipeline kommt einmalig per saga.direkt auf main, danach wird gelandet")
-	}
-	if !hatPipeline(cand) {
+		// Erste Pipeline für main (z. B. nach dem Import): nur ein Admin darf sie landen.
+		// Getestet wird dann mit der Pipeline des Kandidaten selbst – sie muss grün sein.
+		if !l.Admin || !hatPipeline(cand) {
+			return fail("abgelehnt", "main hat noch keine Pipeline – die erste .saga-ci.yml landet ein Admin (saga land mit admin-Token)")
+		}
+		cfgVon = cand
+	} else if !hatPipeline(cand) {
 		return fail("abgelehnt", "die Pipeline-Datei wird gelöscht – main bliebe ohne Tests")
 	}
-	cfgVon := basis
 	plan := s.planeLauf(l.Repo, cand, cfgVon)
 	plan.aend = s.aenderungenFuer(l.Repo, cand, basis, plan.konf)
 	// exists im Zug: Dateien aus main zählen mit – sonst schaltete ein Branch einen
@@ -657,11 +661,11 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	// admin-Token landet.
 	if plan.konf != nil && len(plan.konf.Geschuetzt) > 0 && !l.Admin {
 		geaendert := strings.Split(strings.TrimSpace(gitOutIn(dir, "diff", "--name-only", "--no-renames", basis, cand)), "\n")
-		if treffer := geschuetzteTreffer(append(append(plan.konf.Geschuetzt, ".saga.yml", ".gitlab-ci.yml"), plan.konf.Dateien...), geaendert); len(treffer) > 0 {
+		if treffer := geschuetzteTreffer(append(append(plan.konf.Geschuetzt, pipelineNamen()...), plan.konf.Dateien...), geaendert); len(treffer) > 0 {
 			return fail("abgelehnt", "ändert geschützte Pfade ("+strings.Join(treffer, ", ")+") – das darf nur, wer mit admin-Token landet")
 		}
 	}
-	pipelinePfade := []string{"diff", "--quiet", basis, cand, "--", ".saga.yml", ".gitlab-ci.yml"}
+	pipelinePfade := append([]string{"diff", "--quiet", basis, cand, "--"}, pipelineNamen()...)
 	if plan.konf != nil {
 		pipelinePfade = append(pipelinePfade, plan.konf.Dateien...)
 	}
