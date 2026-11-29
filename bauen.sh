@@ -15,7 +15,7 @@ if [ "${1:-}" = "paket" ]; then
 	done
 	cp -r deploy/systemd deploy/proxy deploy/install.sh "$ziel/"
 	cp -r images "$ziel/"
-	cp docs/*.md README.md SECURITY.md LICENSE "$ziel/docs/" 2>/dev/null || true
+	cp docs/*.md README.md SECURITY.md LICENSE THIRD-PARTY-NOTICES.md "$ziel/docs/" 2>/dev/null || true
 	tar -C dist -czf "$ziel.tar.gz" "$(basename "$ziel")"
 	echo "fertig: $ziel.tar.gz"
 	exit 0

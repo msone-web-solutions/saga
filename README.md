@@ -115,3 +115,7 @@ You can use it freely, including inside your company. If you offer a modified Sa
 you must publish your changes under the same license.
 
 Copyright © 2026 msone web solutions
+
+Parts of the web interface are derived from MIT-licensed projects, see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The Saga name and logo identify this project; please don't use them for forks in a way that suggests they are
+the original.
