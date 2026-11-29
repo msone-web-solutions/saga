@@ -50,7 +50,7 @@ func cleanupSandboxes(prefix string) {
 	for _, kind := range []string{"warm-", "job-", "prep-build-"} {
 		out, _ := exec.Command("docker", "ps", "-aq", "--filter", "name=^/"+prefix+kind).Output()
 		if ids := strings.Fields(string(out)); len(ids) > 0 {
-			exec.Command("docker", append([]string{"rm", "-f"}, ids...)...).Run()
+			exec.Command("docker", append([]string{"rm", "-f", "-v"}, ids...)...).Run()
 		}
 	}
 	out, _ := exec.Command("docker", "network", "ls", "-q", "--filter", "label=saga.netz=job", "--filter", "name=^"+prefix).Output()
@@ -237,13 +237,18 @@ func startSandbox(ctx context.Context, name, cache, image string, netz bool, ext
 		if netz {
 			entferneJobNetz(name + "-netz")
 		}
+		if strings.Contains(string(out), "executable file not found") {
+			// Das Image hat kein sleep (z. B. distroless): Neuversuche helfen nicht.
+			return errKonfig{fmt.Errorf("Image %s hat kein sleep – Jobs brauchen ein Image mit Shell-Werkzeugen", image)}
+		}
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
 func removeSandbox(name string) {
-	docker(context.Background(), "rm", "-f", name)
+	// -v: das anonyme /cache-Volume des Containers mit weg (blieb sonst je Job liegen).
+	docker(context.Background(), "rm", "-f", "-v", name)
 	entferneJobNetz(name + "-netz")
 }
 
@@ -448,6 +453,9 @@ func (r *runner) prepare(ctx context.Context, j *Job, dir string, out io.Writer)
 	name := r.pool.prefix + "prep-build-" + key
 	removeSandbox(name)
 	if err := startSandbox(ctx, name, "", j.Image, true); err != nil {
+		if errors.As(err, new(errKonfig)) {
+			return "", err // falsch konfiguriert: rot, nicht neu versuchen
+		}
 		return "", errStoerung{err}
 	}
 	defer removeSandbox(name)
@@ -547,6 +555,9 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		}
 		if err := startSandbox(ctx, name, cache, image, j.Netz, extra...); err != nil {
 			fmt.Fprintln(out, "Sandbox starten fehlgeschlagen:", err)
+			if errors.As(err, new(errKonfig)) {
+				return 1 // falsch konfiguriert: rot, nicht neu versuchen
+			}
 			return exitStoerung
 		}
 		fmt.Fprintf(out, "▸ Sandbox kalt gestartet in %d ms\n", time.Since(t0).Milliseconds())
@@ -761,7 +772,7 @@ func (r *runner) diensteStarten(ctx context.Context, j *Job, jobContainer, dir s
 		c := context.Background()
 		docker(c, "network", "disconnect", "-f", netz, jobContainer)
 		for _, n := range namen {
-			docker(c, "rm", "-f", n)
+			docker(c, "rm", "-f", "-v", n)
 		}
 		docker(c, "network", "rm", netz)
 	}

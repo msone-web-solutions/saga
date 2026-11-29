@@ -227,12 +227,12 @@ func runWait(args []string) {
 		os.Exit(4)
 	}
 	if status != 200 {
-		fmt.Fprintf(os.Stderr, "saga wait: %d – %s\n", status, strings.TrimSpace(string(body)))
+		fmt.Fprintf(os.Stderr, "saga wait: %d – %s\n", status, antwortKurz(body))
 		os.Exit(4)
 	}
 	var res waitResult
 	if err := json.Unmarshal(body, &res); err != nil || res.Pipeline == nil {
-		fmt.Fprintln(os.Stderr, "saga wait: Antwort nicht lesbar")
+		fmt.Fprintf(os.Stderr, "saga wait: Antwort nicht lesbar (HTTP %d: %s)\n", status, antwortKurz(body))
 		os.Exit(4)
 	}
 	if *asJSON {
@@ -340,7 +340,9 @@ func warteAbruf(wer string, url func(rest int) string, timeout int) ([]byte, int
 		if err == nil {
 			body, rerr := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			if rerr == nil && resp.StatusCode < 500 && (resp.StatusCode != 200 || json.Valid(body)) {
+			// Alles unter 500 kommt sofort zurück – auch 200 ohne JSON (z. B. ein alter Server,
+			// der die Adresse nicht kennt und die Weboberfläche liefert): Warten hilft da nicht.
+			if rerr == nil && resp.StatusCode < 500 {
 				return body, resp.StatusCode, nil
 			}
 			if rerr != nil {

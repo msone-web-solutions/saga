@@ -864,7 +864,7 @@ func landeEinmal(server, repo, branch string, timeout int, noWait bool) int {
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		fmt.Fprintf(os.Stderr, "saga land: %s – %s\n", resp.Status, strings.TrimSpace(string(raw)))
+		fmt.Fprintf(os.Stderr, "saga land: %s – %s\n", resp.Status, antwortKurz(raw))
 		return 4
 	}
 	var l Landing
@@ -885,9 +885,13 @@ func landeEinmal(server, repo, branch string, timeout int, noWait bool) int {
 		Pipeline *Pipeline `json:"pipeline"`
 		TimedOut bool      `json:"timed_out"`
 	}
-	if err := json.Unmarshal(warteBody, &res); err != nil || warteStatus != 200 {
-		fmt.Fprintf(os.Stderr, "saga land: Ergebnis nicht lesbar (HTTP %d: %s) – die Landung %s läuft weiter\n",
-			warteStatus, ohneSteuerzeichen(strings.TrimSpace(string(warteBody[:min(len(warteBody), 200)]))), l.ID)
+	if err := json.Unmarshal(warteBody, &res); err != nil || warteStatus != 200 || res.Landing.ID == "" {
+		hinweis := ""
+		if warteStatus == 200 || warteStatus == 404 {
+			hinweis = " – vermutlich ein älterer Server: erst den Server aktualisieren, dann die Clients"
+		}
+		fmt.Fprintf(os.Stderr, "saga land: Ergebnis nicht lesbar (HTTP %d: %s)%s – die Landung %s läuft weiter\n",
+			warteStatus, antwortKurz(warteBody), hinweis, l.ID)
 		return 4
 	}
 	r := res.Landing
@@ -935,4 +939,15 @@ func geschuetzteTreffer(geschuetzt, geaendert []string) []string {
 		treffer = append(treffer[:5], fmt.Sprintf("… %d weitere", len(treffer)-5))
 	}
 	return treffer
+}
+
+// antwortKurz: Antwort des Servers für eine Fehlermeldung im Terminal – höchstens 200
+// Zeichen, eine Zeile, ohne Steuerzeichen (eine Antwort könnte sonst Escape-Sequenzen
+// ins Terminal schreiben, etwa die Zwischenablage setzen).
+func antwortKurz(b []byte) string {
+	s := strings.Join(strings.Fields(ohneSteuerzeichen(string(b))), " ")
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "…"
+	}
+	return s
 }
