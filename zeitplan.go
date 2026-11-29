@@ -401,7 +401,7 @@ func runZeitplan(args []string) {
 				if z.Naechster != nil {
 					n = z.Naechster.Local().Format("02.01. 15:04")
 				}
-				fmt.Printf("%-8s %-16s %-14s nächster %s  %s\n", z.ID, z.Cron, z.Ref, n, z.Text)
+				fmt.Printf("%-8s %-16s %-14s nächster %s  %s\n", feld(z.ID), feld(z.Cron), feld(z.Ref), n, feld(z.Text))
 			}
 			return
 		}
@@ -412,10 +412,10 @@ func runZeitplan(args []string) {
 		os.Exit(2)
 	}
 	if err != nil || code >= 300 {
-		fmt.Fprintf(os.Stderr, "Fehler (%d): %v %s\n", code, err, strings.TrimSpace(string(b)))
+		fmt.Fprintf(os.Stderr, "Fehler (%d): %v %s\n", code, err, antwortKurz(b))
 		os.Exit(1)
 	}
-	fmt.Println(strings.TrimSpace(string(b)))
+	fmt.Println(ohneSteuerzeichen(strings.TrimSpace(string(b))))
 }
 
 func runLauf(args []string) {
@@ -428,10 +428,10 @@ func runLauf(args []string) {
 	fs.Parse(args)
 	b, code, err := apiAufruf(*server, "POST", "/api/repos/"+*repo+"/laeufe", map[string]any{"ref": *ref, "variablen": vars})
 	if err != nil || code >= 300 {
-		fmt.Fprintf(os.Stderr, "Fehler (%d): %v %s\n", code, err, strings.TrimSpace(string(b)))
+		fmt.Fprintf(os.Stderr, "Fehler (%d): %v %s\n", code, err, antwortKurz(b))
 		os.Exit(1)
 	}
 	var p Pipeline
 	json.Unmarshal(b, &p)
-	fmt.Printf("Lauf %s für %s@%s gestartet (%s)\n", p.ID, p.Ref, short8(p.SHA), p.Status)
+	fmt.Printf("Lauf %s für %s@%s gestartet (%s)\n", feld(p.ID), feld(p.Ref), feld(short8(p.SHA)), feld(p.Status))
 }

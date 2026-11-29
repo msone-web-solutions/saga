@@ -237,7 +237,7 @@ func runWait(args []string) {
 		os.Exit(4)
 	}
 	if *asJSON {
-		os.Stdout.Write(bytes.TrimSpace(body))
+		os.Stdout.WriteString(ohneSteuerzeichen(string(bytes.TrimSpace(body))))
 		fmt.Println()
 	} else {
 		printWait(&res, *server)

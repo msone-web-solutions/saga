@@ -418,22 +418,23 @@ func runMR(args []string) {
 		}
 		b, code, err := apiAufruf(*server, "POST", "/api/repos/"+*repo+"/mrs", map[string]string{"branch": *branch, "titel": *titel, "text": *text})
 		if err != nil || code >= 300 {
-			fmt.Fprintf(os.Stderr, "Fehler (%d): %v %s\n", code, err, strings.TrimSpace(string(b)))
+			fmt.Fprintf(os.Stderr, "Fehler (%d): %v %s\n", code, err, antwortKurz(b))
 			os.Exit(1)
 		}
 		var m MergeRequest
 		json.Unmarshal(b, &m)
-		fmt.Printf("Merge-Request !%d angelegt: %s (%s → %s)\n", m.Nr, m.Titel, m.Branch, m.Ziel)
+		fmt.Printf("Merge-Request !%d angelegt: %s (%s → %s)\n", m.Nr, feld(m.Titel), feld(m.Branch), feld(m.Ziel))
 	case "liste":
 		b, code, err := apiAufruf(*server, "GET", "/api/repos/"+*repo+"/mrs", nil)
 		if err != nil || code >= 300 {
-			fmt.Fprintf(os.Stderr, "Fehler (%d): %v %s\n", code, err, strings.TrimSpace(string(b)))
+			fmt.Fprintf(os.Stderr, "Fehler (%d): %v %s\n", code, err, antwortKurz(b))
 			os.Exit(1)
 		}
 		var l []MergeRequest
 		json.Unmarshal(b, &l)
 		for _, m := range l {
-			fmt.Printf("!%-4d %-11s %-24s %s\n", m.Nr, m.Status, m.Branch, m.Titel)
+			// Titel und Branch geben Nutzer ein: nur bereinigt ins Terminal.
+			fmt.Printf("!%-4d %-11s %-24s %s\n", m.Nr, feld(m.Status), feld(m.Branch), feld(m.Titel))
 		}
 	default:
 		fmt.Fprintln(os.Stderr, "unbekannt:", args[0])

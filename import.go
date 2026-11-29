@@ -235,8 +235,8 @@ func runImport(args []string) {
 	}
 	b, code, err := apiAufruf(*server, "POST", "/api/import", a)
 	if err != nil || code >= 300 {
-		fmt.Fprintf(os.Stderr, "Fehler (%d): %v %s\n", code, err, strings.TrimSpace(string(b)))
+		fmt.Fprintf(os.Stderr, "Fehler (%d): %v %s\n", code, err, antwortKurz(b))
 		os.Exit(1)
 	}
-	fmt.Println(strings.TrimSpace(string(b)))
+	fmt.Println(ohneSteuerzeichen(strings.TrimSpace(string(b))))
 }

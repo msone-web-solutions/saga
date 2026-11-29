@@ -65,6 +65,24 @@ func TestPrintWaitOhneSteuerzeichen(t *testing.T) {
 	}
 }
 
+// saga mr liste: Titel und Branch geben Nutzer ein – nur bereinigt ins Terminal (Review #884).
+func TestMRListeOhneSteuerzeichen(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`[{"nr":1,"status":"offen","branch":"agent/x\u001b[2J","titel":"Fix\u001b]52;c;Ym9tYg==\u0007 Titel"}]`))
+	}))
+	defer ts.Close()
+	r, w, _ := os.Pipe()
+	alt := os.Stdout
+	os.Stdout = w
+	runMR([]string{"liste", "-server", ts.URL, "-repo", "app"})
+	os.Stdout = alt
+	w.Close()
+	out, _ := io.ReadAll(r)
+	if strings.ContainsAny(string(out), "\x1b\x07") || !strings.Contains(string(out), "Titel") {
+		t.Fatalf("Steuerzeichen in saga mr liste: %q", out)
+	}
+}
+
 // Ein Server, der statt JSON eine HTML-Seite mit 200 liefert (alter Server), soll nicht
 // bis zum Timeout abgefragt werden.
 func TestWarteAbrufHTMLKommtSofort(t *testing.T) {
