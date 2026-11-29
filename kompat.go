@@ -72,6 +72,9 @@ var alteRollen = map[string]string{"lesen": "read", "schreiben": "write"}
 func normRollen(rs []string) []string {
 	out := make([]string, 0, len(rs))
 	for _, r := range rs {
+		if r = strings.TrimSpace(r); r == "" {
+			continue
+		}
 		if neu, ok := alteRollen[r]; ok {
 			r = neu
 		}
@@ -221,6 +224,9 @@ func altWert(v any, schluessel string, frei bool) (any, bool) {
 			if frei && datenWerte[schluessel] {
 				kind = datenWert // Wert einer Variable: bleibt, wie er ist
 			}
+			if frei && schluessel == "pusher" {
+				kind = personWert // Liste der Personen, die auf einen Branch gepusht haben
+			}
 			nw, g := altWert(w, kind, freieSchluessel[nk] && !frei)
 			geaendert = geaendert || g
 			if _, schon := x[nk]; schon && nk != k {
@@ -245,9 +251,13 @@ func altWert(v any, schluessel string, frei bool) (any, bool) {
 				return n, true
 			}
 		}
-		for alt, neu := range altePersonen {
-			if rest, ok := strings.CutPrefix(x, alt); ok {
-				return neu + rest, true
+		// Personenkennungen nur in Personenfeldern umschreiben – nie in Commit-Messages,
+		// Titeln, Kommentaren oder Jobnamen, die zufällig mit „nutzer:“ beginnen.
+		if personFelder[schluessel] {
+			for alt, neu := range altePersonen {
+				if rest, ok := strings.CutPrefix(x, alt); ok {
+					return neu + rest, true
+				}
 			}
 		}
 	}
@@ -256,6 +266,11 @@ func altWert(v any, schluessel string, frei bool) (any, bool) {
 
 // altePersonen: Präfixe gespeicherter Personenkennungen (Pusher, Freigaben, MR-Autoren).
 var altePersonen = map[string]string{"nutzer:": "user:", "unzugeordnet:": "unassigned:"}
+
+// personFelder: (neue) Schlüssel, deren Werte Personenkennungen sind.
+var personFelder = map[string]bool{"by": true, "author": true, "author_person": true, "started_by": true, personWert: true}
+
+const personWert = "\x00person"
 
 // datenWerte: Maps, deren Werte Nutzdaten sind (Variablen) – nie umschreiben.
 var datenWerte = map[string]bool{"variables": true, "env": true, "secrets": true}

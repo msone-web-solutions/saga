@@ -123,6 +123,55 @@ func TestAltJSON(t *testing.T) {
 	}
 }
 
+// Review #885: „nutzer:“ wird nur in Personenfeldern umgeschrieben – nie in Commit-Messages,
+// Titeln, Kommentaren oder Jobnamen.
+func TestAltJSONPersonenNurInPersonenfeldern(t *testing.T) {
+	ein := `{"von":"nutzer:anna","autor":"nutzer:bob","autor_person":"nutzer:bob","gestartet_von":"nutzer:cara",` +
+		`"titel":"nutzer: Login reparieren","message":"nutzer: fix","text":"nutzer: bitte prüfen","name":"nutzer:import",` +
+		`"needs":["nutzer:import"],"pusher":{"app/a":["nutzer:anna"]}}`
+	var got map[string]any
+	json.Unmarshal(altJSON([]byte(ein)), &got)
+	for _, k := range []string{"by", "author", "author_person", "started_by"} {
+		if s, _ := got[k].(string); !strings.HasPrefix(s, "user:") {
+			t.Errorf("%s: %q nicht umgeschrieben", k, got[k])
+		}
+	}
+	for k, soll := range map[string]string{"title": "nutzer: Login reparieren", "message": "nutzer: fix", "text": "nutzer: bitte prüfen", "name": "nutzer:import"} {
+		if got[k] != soll {
+			t.Errorf("%s verändert: %q", k, got[k])
+		}
+	}
+	if n, _ := got["needs"].([]any); len(n) != 1 || n[0] != "nutzer:import" {
+		t.Errorf("needs verändert: %v", got["needs"])
+	}
+	if p, _ := got["pusher"].(map[string]any)["app/a"].([]any); len(p) != 1 || p[0] != "user:anna" {
+		t.Errorf("pusher nicht umgeschrieben: %v", got["pusher"])
+	}
+	// Ein zweites Laden ändert nichts mehr.
+	zweimal := altJSON(altJSON([]byte(ein)))
+	if string(zweimal) != string(altJSON([]byte(ein))) {
+		t.Error("altJSON ist nicht stabil")
+	}
+}
+
+// Review #885: Ein GitLab-Job namens „protected“ bleibt ein Job; die Liste ist das Saga-Feld.
+func TestJobNamensProtected(t *testing.T) {
+	k, err := leseKonfig([]byte("protected:\n  image: alpine:3.22\n  script: [echo x]\n"), "gitlab")
+	if err != nil || k.Jobs["protected"] == nil || len(k.Geschuetzt) != 0 {
+		t.Fatalf("Job protected: err=%v jobs=%v geschuetzt=%v", err, k != nil && k.Jobs["protected"] != nil, k.Geschuetzt)
+	}
+	k, err = leseKonfig([]byte("protected: [tests/]\ntest:\n  image: alpine:3.22\n  script: [echo x]\n"), "gitlab")
+	if err != nil || len(k.Geschuetzt) != 1 || k.Jobs["protected"] != nil {
+		t.Fatalf("Feld protected: err=%v geschuetzt=%v", err, k.Geschuetzt)
+	}
+}
+
+func TestRollenMitLeerzeichen(t *testing.T) {
+	if got := strings.Join(normRollen([]string{"lesen", " schreiben", ""}), ","); got != "read,write" {
+		t.Errorf("normRollen: %q", got)
+	}
+}
+
 // Ein Datenordner von vor der Umstellung (alte Dateinamen, Schlüssel, Status- und
 // Rollenwerte): Nach dem Start funktionieren Anmeldung (Passwort, Sitzung, Passkey-Daten),
 // Tokens mit ihren Rollen, Secrets, Landungen und Merge-Requests.

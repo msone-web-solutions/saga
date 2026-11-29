@@ -239,10 +239,13 @@ them working for now:
   `saga: "<old>" is deprecated, use "<new>"`. Update your scripts, units and agent prompts; the old names will go away.
 - **Saga CI**: the old fields `netz` and `geschuetzt` are still read. If both old and new are set, `network` and
   `protected` win.
-- **Stored data**: on first start Saga reads the data directory with the old names (`nutzer.json`, `sitzungen.json`,
-  `geheimnisse.json`, old JSON keys, role values `lesen`/`schreiben`, old status values) and writes it back with the
-  new names (`users.json`, `sessions.json`, `secrets.json` …) on the next save. Nothing to do by hand – but take a
-  backup before the update.
+- **Stored data**: on first start Saga renames `nutzer.json`, `sitzungen.json` and `geheimnisse.json` to
+  `users.json`, `sessions.json` and `secrets.json`, reads old JSON keys, role values `lesen`/`schreiben` and old
+  status values, and writes the new names on the next save. Nothing to do by hand – but **take a backup before the
+  update: there is no way back without restoring it.** An old `saga` binary must not run on a migrated data
+  directory (it would write tokens without roles); rebuild every binary at once, including those in agent containers.
+- **Container**: the image sets `SAGA_SECRET_KEY`; pass the key path with that name (`-e SAGA_GEHEIM_SCHLUESSEL=…`
+  is ignored there).
 - **Secrets key**: if only the old key file exists (`/etc/saga/geheim.key`, `~/.config/saga/geheim.key`), Saga keeps
   using it; `install.sh` does not replace it. `SAGA_GEHEIM_SCHLUESSEL` is still read; `SAGA_SECRET_KEY` wins if both
   are set. `git config saga.direkt` is still honoured next to `saga.direct`.
@@ -250,7 +253,7 @@ them working for now:
   an old runner can still connect to a new server – not the other way round.
 - **API**: the old German API paths (e.g. `/laeufe`, `/anbindung/…`, `/auth/anmelden`) are gone. Update scripts
   and webhook receivers that call the API or check `X-Saga-Signatur`/`X-Saga-Zeit` (now `X-Saga-Signature`,
-  `X-Saga-Time`, `X-Saga-Event`).
+  `X-Saga-Time`, `X-Saga-Event`). The webhook body now has the fields `event` and `time` (formerly `ereignis`, `zeit`).
 
 ## Limits (current state)
 

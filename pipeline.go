@@ -121,9 +121,13 @@ func leseKonfigMit(raw []byte, format string, holen func(pfad string) ([]byte, e
 	k.Stages = alsListe(top["stages"])
 	k.Variables = alsVariablen(top["variables"])
 	// protected (früher geschuetzt): das neue Feld gewinnt, wenn beide stehen.
-	k.Geschuetzt = alsListe(top["geschuetzt"])
+	if _, job := top["geschuetzt"].(map[string]any); !job {
+		k.Geschuetzt = alsListe(top["geschuetzt"])
+	}
 	if v, ok := top["protected"]; ok {
-		k.Geschuetzt = alsListe(v)
+		if _, job := v.(map[string]any); !job {
+			k.Geschuetzt = alsListe(v)
+		}
 	}
 
 	var roh map[string]map[string]any
@@ -162,7 +166,8 @@ func leseKonfigMit(raw []byte, format string, holen func(pfad string) ([]byte, e
 		vorlagen := map[string]map[string]any{}
 		for n, v := range top {
 			m, ok := v.(map[string]any)
-			if !ok || gitlabReserviert[n] {
+			// protected/geschuetzt sind Saga-Felder (Liste); ein Job dieses Namens (Map) bleibt ein Job.
+			if !ok || (gitlabReserviert[n] && n != "protected" && n != "geschuetzt") {
 				continue
 			}
 			if strings.HasPrefix(n, ".") {

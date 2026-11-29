@@ -155,6 +155,7 @@ func ensureAusgang(imagesDir string) error {
 		return err
 	}
 	ctx := context.Background()
+	docker(ctx, "rm", "-f", ausgangAlt) // alter Proxy von vor der Umstellung – auch wenn der neue schon läuft
 	// Läuft der richtige Proxy, hängt er an bridge (Internet) und nie am Job-Netz?
 	// Dazu kommen die eigenen Netze der Jobs mit netz: true.
 	sperre := ausgangSperre()

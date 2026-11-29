@@ -29,6 +29,8 @@ if [ $runner_only = 0 ]; then
 	install -d -m 0700 -o saga -g saga /var/backups/saga
 	chgrp saga /etc/saga
 	# Key for secrets: kept apart from the data dir, never backed up with it.
+	# A dangling link from an earlier attempt would make ln fail.
+	if [ -L /etc/saga/secret.key ] && [ ! -e /etc/saga/secret.key ]; then rm -f /etc/saga/secret.key; fi
 	if [ ! -e /etc/saga/secret.key ] && [ -s /etc/saga/geheim.key ]; then
 		# Older install: keep using the existing key under its new name.
 		ln -s geheim.key /etc/saga/secret.key
