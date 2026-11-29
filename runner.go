@@ -439,8 +439,9 @@ func (r *runner) execute(ctx context.Context, j *Job, geheim map[string]string, 
 	}
 	for _, a := range [][]string{
 		{"init", "-q", "-b", "saga"},
-		// Tags dazu (wie GitLab), damit git describe im Job funktioniert.
-		append(fetch, "--tags", repoURL, j.SHA),
+		// In eine Ref holen: Dann bringt git die Tags mit, die in der geholten Historie
+		// liegen (git describe geht), aber nicht alle Tags samt ihrer Historie.
+		append(fetch, repoURL, "+"+j.SHA+":refs/saga/head"),
 		{"-c", "advice.detachedHead=false", "checkout", "-q", j.SHA},
 	} {
 		c := exec.CommandContext(ctx, "git", a...)

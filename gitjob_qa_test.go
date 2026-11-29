@@ -376,3 +376,19 @@ func TestQaKeinDubiousAufJammy(t *testing.T) {
 		t.Fatalf("Exit %d (41/42 = git meldet Fehler, 43 = dubious):\n%s", code, qaKurz(log))
 	}
 }
+
+// Review #877: Tags außerhalb der geholten Historie dürfen nicht die ganze Historie
+// nachziehen – GIT_DEPTH gilt für alles, was im Job ankommt.
+func TestGitTiefeGiltAuchMitTags(t *testing.T) {
+	u := qaRepo(t)
+	work := t.TempDir()
+	git(t, work, "clone", "-q", u.url+"/git/qa.git", ".")
+	git(t, work, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "tag", "-a", "alt", "-m", "alt", u.sha+"~10")
+	git(t, work, "push", "-q", "origin", "alt")
+	r := u.runner(t, 0)
+	code, log, _ := u.lauf(t, r, Job{Image: "zricethezav/gitleaks:v8.30.1", Env: map[string]string{"GIT_DEPTH": "3"},
+		Script: []string{`echo "ALLE=$(git rev-list --all --count) TAGS=[$(git tag | tr '\n' ' ')]"`}})
+	if code != 0 || !strings.Contains(log, "ALLE=3 TAGS=[]") {
+		t.Fatalf("erwartet 3 Commits und keinen Tag außerhalb der Tiefe:\n%s", qaKurz(log))
+	}
+}
