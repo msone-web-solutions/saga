@@ -249,6 +249,8 @@ them working for now:
 - **Secrets key**: if only the old key file exists (`/etc/saga/geheim.key`, `~/.config/saga/geheim.key`), Saga keeps
   using it; `install.sh` does not replace it. `SAGA_GEHEIM_SCHLUESSEL` is still read; `SAGA_SECRET_KEY` wins if both
   are set. `git config saga.direkt` is still honoured next to `saga.direct`.
+- **Egress proxy**: the new runner renames its proxy container from `saga-ausgang` to `saga-egress` and removes the
+  old one. Do not keep an old runner on the same machine after updating one there – it would lose its proxy.
 - **Order**: update the server first, then runners and other clients. Runners keep the old paths for one release, so
   an old runner can still connect to a new server – not the other way round.
 - **API**: the old German API paths (e.g. `/laeufe`, `/anbindung/…`, `/auth/anmelden`) are gone. Update scripts
