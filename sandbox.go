@@ -339,7 +339,10 @@ func copySource(ctx context.Context, dir, name string, out io.Writer) error {
 	}
 	// Dazu das .git (Historie bis GIT_DEPTH, ohne Zugangsdaten: die kamen nur über die
 	// Umgebung des fetch). Ein .git aus einer vorbereiteten Umgebung wird ersetzt.
-	return pipeInto(ctx, dir, []string{"tar", "-cf", "-", ".git"}, name, `cd /work && rm -rf .git && tar -xf -`, out)
+	// COPYFILE_DISABLE und --no-xattrs: macOS-tar packt sonst ._*-Dateien und Dateiattribute
+	// mit (git status zeigt sie, GNU tar warnt je Datei). -o: Besitzer nicht übernehmen,
+	// dann gehört .git dem Benutzer im Container (auch git vor 2.38 ohne safe.directory).
+	return pipeInto(ctx, dir, []string{"env", "COPYFILE_DISABLE=1", "tar", "--no-xattrs", "-cf", "-", ".git"}, name, `cd /work && rm -rf .git && tar -xof -`, out)
 }
 
 func pipeInto(ctx context.Context, dir string, src []string, name, inner string, out io.Writer) error {
