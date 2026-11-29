@@ -1,1 +1,1 @@
-export const edit = () => '/konto';
+export const edit = () => '/account';

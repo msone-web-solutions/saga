@@ -1,12 +1,13 @@
 #!/bin/bash
-# Baut die Weboberfläche (web/ → web/dist) und das Go-Binary, das sie einbettet.
-#   ./bauen.sh          für diesen Rechner → ./saga
-#   ./bauen.sh paket    Linux-Paket (amd64, arm64) → dist/saga-<version>-linux.tar.gz
+# Builds the web UI (web/ → web/dist) and the Go binary that embeds it.
+#   ./bauen.sh            for this machine → ./saga
+#   ./bauen.sh package    Linux package (amd64, arm64) → dist/saga-<version>-linux.tar.gz
+#                         (old name "paket" still works)
 set -euo pipefail
 cd "$(dirname "$0")"
 (cd web && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npm run build)
-touch web/dist/.gitkeep # Vite leert dist/; go:embed braucht den Ordner auch ohne Bau
-if [ "${1:-}" = "paket" ]; then
+touch web/dist/.gitkeep # Vite empties dist/; go:embed needs the folder even without a build
+if [ "${1:-}" = "package" ] || [ "${1:-}" = "paket" ]; then
 	version=$(git describe --always --dirty 2>/dev/null || date +%Y%m%d)
 	ziel=dist/saga-$version-linux
 	rm -rf "$ziel" && mkdir -p "$ziel/docs"
@@ -17,8 +18,8 @@ if [ "${1:-}" = "paket" ]; then
 	cp -r images "$ziel/"
 	cp docs/*.md README.md SECURITY.md LICENSE THIRD-PARTY-NOTICES.md "$ziel/docs/" 2>/dev/null || true
 	tar -C dist -czf "$ziel.tar.gz" "$(basename "$ziel")"
-	echo "fertig: $ziel.tar.gz"
+	echo "done: $ziel.tar.gz"
 	exit 0
 fi
 go build -o saga .
-echo "fertig: ./saga (mit Oberfläche)"
+echo "done: ./saga (with web UI)"

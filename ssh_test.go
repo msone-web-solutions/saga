@@ -28,14 +28,14 @@ func sshSchluesselpaar(t *testing.T, dir, name string) (string, string) {
 
 func TestGitUeberSSH(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
-		t.Skip("kein ssh")
+		t.Skip("no ssh")
 	}
 	data := t.TempDir()
 	s, _ := newTestServer(t, data)
 	s.repoAnlegenAlle = false // vor dem Start: der Server liest das Feld nebenläufig
 	admin := neuesToken()
 	l, _ := readTokens(filepath.Join(data, "tokens.json"))
-	writeTokens(filepath.Join(data, "tokens.json"), append(l, tokenEintrag{Name: "admin", Rollen: []string{"schreiben", "admin"}, Hash: tokenHash(admin), Maschine: true}))
+	writeTokens(filepath.Join(data, "tokens.json"), append(l, tokenEintrag{Name: "admin", Rollen: []string{"write", "admin"}, Hash: tokenHash(admin), Maschine: true}))
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
 	addr, err := s.sshLauschen("127.0.0.1:0")
@@ -50,7 +50,7 @@ func TestGitUeberSSH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeNutzer(filepath.Join(data, "nutzer.json"), []nutzer{{Name: "anna", Handle: zufall(32), Erstellt: time.Now(), SSHSchluessel: []sshSchluessel{k}}})
+	writeNutzer(filepath.Join(data, "users.json"), []nutzer{{Name: "anna", Handle: zufall(32), Erstellt: time.Now(), SSHSchluessel: []sshSchluessel{k}}})
 
 	gitSSH := func(dir, key string, args ...string) (string, error) {
 		c := exec.Command("git", args...)
@@ -66,47 +66,47 @@ func TestGitUeberSSH(t *testing.T) {
 	commitFile(t, work, ".gitlab-ci.yml", "a: { image: alpine:3.22, script: x }\n", "erster Stand")
 	// Ohne admin legt anna weder das Repo noch den ersten Stand von main an.
 	if out, err := gitSSH(work, privat, "push", "-q", url, "main"); err == nil {
-		t.Fatalf("erster Push über SSH ohne admin angenommen: %s", out)
+		t.Fatalf("first push over SSH without admin accepted: %s", out)
 	}
 	// Repo ohne main (wie nach einem Import): auch dann nicht.
 	pa := exec.Command("git", "-C", work, "push", "-q", ts.URL+"/git/app.git", "main:refs/heads/master")
 	pa.Env = append(os.Environ(), gitAuthEnv(admin)...)
 	if out, err := pa.CombinedOutput(); err != nil {
-		t.Fatalf("admin legt Repo an: %v %s", err, out)
+		t.Fatalf("admin creates repo: %v %s", err, out)
 	}
-	if out, err := gitSSH(work, privat, "push", "-q", url, "main"); err == nil || !strings.Contains(out, "pusht ein Admin") {
-		t.Fatalf("erster main-Push über SSH ohne admin: %v %s", err, out)
+	if out, err := gitSSH(work, privat, "push", "-q", url, "main"); err == nil || !strings.Contains(out, "an admin pushes the first state of main") {
+		t.Fatalf("first main push over SSH without admin: %v %s", err, out)
 	}
-	writeNutzer(filepath.Join(data, "nutzer.json"), []nutzer{{Name: "anna", Admin: true, Handle: zufall(32), Erstellt: time.Now(), SSHSchluessel: []sshSchluessel{k}}})
+	writeNutzer(filepath.Join(data, "users.json"), []nutzer{{Name: "anna", Admin: true, Handle: zufall(32), Erstellt: time.Now(), SSHSchluessel: []sshSchluessel{k}}})
 	if out, err := gitSSH(work, privat, "push", "-q", url, "main"); err != nil {
-		t.Fatalf("erster Push über SSH: %v %s", err, out)
+		t.Fatalf("first push over SSH: %v %s", err, out)
 	}
 	commitFile(t, work, "x.txt", "x\n", "zweiter")
-	if out, err := gitSSH(work, privat, "push", "-q", url, "main"); err == nil || !strings.Contains(out, "main ist geschützt") {
-		t.Fatalf("main über SSH nicht geschützt: %s", out)
+	if out, err := gitSSH(work, privat, "push", "-q", url, "main"); err == nil || !strings.Contains(out, "main is protected") {
+		t.Fatalf("main not protected over SSH: %s", out)
 	}
 	if out, err := gitSSH(work, privat, "push", "-q", url, "HEAD:refs/heads/agent/ssh"); err != nil {
-		t.Fatalf("Branch über SSH: %v %s", err, out)
+		t.Fatalf("branch over SSH: %v %s", err, out)
 	}
-	warteBis(t, "Lauf für den SSH-Push", func() bool { p, _ := letzterLauf(s, "app", "agent/ssh"); return p != nil })
+	warteBis(t, "pipeline for the SSH push", func() bool { p, _ := letzterLauf(s, "app", "agent/ssh"); return p != nil })
 	if out, err := gitSSH(t.TempDir(), privat, "clone", "-q", "ssh://git@127.0.0.1/app", "kopie"); err != nil {
-		t.Fatalf("Klonen über SSH: %v %s", err, out)
+		t.Fatalf("clone over SSH: %v %s", err, out)
 	}
 	if out, err := gitSSH(t.TempDir(), fremd, "clone", "-q", url, "kopie"); err == nil {
-		t.Fatalf("fremder Schlüssel darf klonen: %s", out)
+		t.Fatalf("foreign key may clone: %s", out)
 	}
 	c := exec.Command("ssh", "-i", privat, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "BatchMode=yes", "-p", port, "git@127.0.0.1", "cat /etc/passwd")
 	if out, err := c.CombinedOutput(); err == nil || strings.Contains(string(out), "root:") {
-		t.Fatalf("beliebiger Befehl über SSH: %s", out)
+		t.Fatalf("arbitrary command over SSH: %s", out)
 	}
 	if _, err := gitSSH(t.TempDir(), privat, "clone", "-q", "ssh://git@127.0.0.1/../etc.git", "x"); err == nil {
-		t.Fatal("Pfad aus dem Repo-Ordner heraus")
+		t.Fatal("path out of the repo directory")
 	}
 }
 
 func TestSSHSchluesselPruefen(t *testing.T) {
 	if _, err := sshSchluesselLesen("ssh-rsa AAAA kaputt"); err == nil {
-		t.Fatal("kaputter Schlüssel angenommen")
+		t.Fatal("broken key accepted")
 	}
 	_, pub := sshSchluesselpaar(t, t.TempDir(), "k")
 	k, err := sshSchluesselLesen(pub)

@@ -31,11 +31,11 @@ func TestInterneZieleGesperrt(t *testing.T) {
 		{"10.21.5.5", firma, false},
 	} {
 		if got := adresseErlaubtMit(net.ParseIP(f.ip), f.erlaubt); got != f.ok {
-			t.Errorf("%s: %v, erwartet %v", f.ip, got, f.ok)
+			t.Errorf("%s: %v, expected %v", f.ip, got, f.ok)
 		}
 	}
 	if _, err := netzListe("kaputt/99"); err == nil {
-		t.Error("ungültiges Netz angenommen")
+		t.Error("invalid network accepted")
 	}
 }
 
@@ -54,16 +54,16 @@ func TestGitKonfigEnv(t *testing.T) {
 func TestImportUeberHTTPUndInternGesperrt(t *testing.T) {
 	_, ts, admin := adminServer(t)
 	pushKonfig(t, ts.URL, "quelle", "main", ".gitlab-ci.yml", "a: { image: alpine:3.22, script: x }\n")
-	auftrag := `{"name":"kopie","url":"` + ts.URL + `/git/quelle.git","token":"` + admin + `","benutzer":"x"}`
+	auftrag := `{"name":"kopie","url":"` + ts.URL + `/git/quelle.git","token":"` + admin + `","user":"x"}`
 	if c, b := anfrage(t, "POST", ts.URL+"/api/import", admin, auftrag); c != 200 {
-		t.Fatalf("Import über HTTP: %d %s", c, b)
+		t.Fatalf("import over HTTP: %d %s", c, b)
 	}
 	for _, ziel := range []string{"http://169.254.169.254/latest", "https://10.0.0.1/a.git", "ssh://192.168.1.10/a.git"} {
 		if _, err := gitZiel(context.Background(), ziel); err == nil {
-			t.Errorf("%s: internes Ziel angenommen", ziel)
+			t.Errorf("%s: internal target accepted", ziel)
 		}
-		if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/quelle/anbindung/spiegel", admin, `{"url":"`+ziel+`"}`); c != 422 {
-			t.Errorf("Spiegel auf %s: %d statt 422", ziel, c)
+		if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/quelle/integrations/mirrors", admin, `{"url":"`+ziel+`"}`); c != 422 {
+			t.Errorf("mirror to %s: %d instead of 422", ziel, c)
 		}
 	}
 }
@@ -76,10 +76,10 @@ func TestFehlversucheSperrenKeinFremdesKonto(t *testing.T) {
 		a.fehlschlag(angreifer...)
 	}
 	if a.gesperrt(angreifer...) == 0 {
-		t.Fatal("Angreifer-Adresse nicht gesperrt")
+		t.Fatal("attacker address not blocked")
 	}
 	if d := a.gesperrt("ip:2.2.2.2", "nameip:anna|2.2.2.2", "name:anna"); d != 0 {
-		t.Fatalf("anna von anderer Adresse gesperrt: %v", d)
+		t.Fatalf("anna blocked from another address: %v", d)
 	}
 	// Verteilt: 50 Fehlversuche je Name sperren kurz, höchstens 2 Minuten.
 	for i := 0; i < 50; i++ {
@@ -94,10 +94,10 @@ func TestFehlversucheSperrenKeinFremdesKonto(t *testing.T) {
 // Persönliches Token eines Verzeichnis-Benutzers: gilt nicht mehr nach dem Austritt.
 func TestPersoenlichesTokenEndetMitLDAPAustritt(t *testing.T) {
 	_, ts, c, data := qaLDAPServer(t)
-	writeNutzer(filepath.Join(data, "nutzer.json"), []nutzer{{Name: "lena", Quelle: "ldap", Handle: zufall(32), Erstellt: time.Now()}})
+	writeNutzer(filepath.Join(data, "users.json"), []nutzer{{Name: "lena", Quelle: "ldap", Handle: zufall(32), Erstellt: time.Now()}})
 	tok := neuesToken()
 	l, _ := readTokens(filepath.Join(data, "tokens.json"))
-	writeTokens(filepath.Join(data, "tokens.json"), append(l, tokenEintrag{Name: "lena-token", Rollen: []string{"lesen"}, Hash: tokenHash(tok), Besitzer: "lena"}))
+	writeTokens(filepath.Join(data, "tokens.json"), append(l, tokenEintrag{Name: "lena-token", Rollen: []string{"read"}, Hash: tokenHash(tok), Besitzer: "lena"}))
 	setze := func(ok bool) {
 		c.mu.Lock()
 		c.gemerkt = map[string]ldapMerker{"lena": {ok, time.Now()}}
@@ -105,11 +105,11 @@ func TestPersoenlichesTokenEndetMitLDAPAustritt(t *testing.T) {
 	}
 	setze(true)
 	if code, _ := anfrage(t, "GET", ts.URL+"/api/repos", tok, ""); code != 200 {
-		t.Fatalf("Token im Verzeichnis: %d", code)
+		t.Fatalf("token in directory: %d", code)
 	}
 	setze(false)
 	if code, _ := anfrage(t, "GET", ts.URL+"/api/repos", tok, ""); code != 401 {
-		t.Fatalf("Token nach Austritt: %d", code)
+		t.Fatalf("token after leaving: %d", code)
 	}
 }
 
@@ -123,7 +123,7 @@ func TestAusgangSperreEnthaeltZusatz(t *testing.T) {
 	}
 	for _, f := range strings.Fields(s) {
 		if ip := net.ParseIP(f); ip != nil && !adresseErlaubtMit(ip, nil) {
-			t.Fatalf("private Adresse in der Zusatzliste (die sperrt der Proxy ohnehin): %s", f)
+			t.Fatalf("private address in the extra list (the proxy blocks those anyway): %s", f)
 		}
 	}
 }
@@ -133,9 +133,9 @@ func TestPersoenlichesTokenOhneBenutzer(t *testing.T) {
 	_, ts, _, data := qaLDAPServer(t)
 	tok := neuesToken()
 	l, _ := readTokens(filepath.Join(data, "tokens.json"))
-	writeTokens(filepath.Join(data, "tokens.json"), append(l, tokenEintrag{Name: "weg-token", Rollen: []string{"lesen"}, Hash: tokenHash(tok), Besitzer: "gibtsnicht"}))
+	writeTokens(filepath.Join(data, "tokens.json"), append(l, tokenEintrag{Name: "weg-token", Rollen: []string{"read"}, Hash: tokenHash(tok), Besitzer: "gibtsnicht"}))
 	if code, _ := anfrage(t, "GET", ts.URL+"/api/repos", tok, ""); code != 401 {
-		t.Fatalf("Token ohne Benutzer: %d", code)
+		t.Fatalf("token without user: %d", code)
 	}
 }
 

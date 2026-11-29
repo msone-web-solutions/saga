@@ -39,15 +39,15 @@ func TestQaMailBeiLandung(t *testing.T) {
 	go s.mailVersand(smtpKonfig{Adresse: addr, Von: "saga@firma.test"})
 
 	// Rot im Merge-Train: Mail zur Landung, aber kein „main ist rot“ (Kandidat ist nicht main).
-	git(t, work, "checkout", "-q", "-b", "rot")
+	git(t, work, "checkout", "-q", "-b", "failed")
 	commitFile(t, work, "r.txt", "r", "Rot")
-	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "rot")
-	if r := land(t, ts, "rot"); r.Landing.Status != "rot" {
-		t.Fatalf("erwartet rot: %+v", r.Landing)
+	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "failed")
+	if r := land(t, ts, "failed"); r.Landing.Status != "failed" {
+		t.Fatalf("expected failed: %+v", r.Landing)
 	}
 	mails := qaWarteMails(f, 1)
-	if len(mails) != 1 || !strings.Contains(mails[0], "Landung von rot") || strings.Contains(mails[0], "main ist rot") {
-		t.Fatalf("Mails nach roter Landung: %q", mails)
+	if len(mails) != 1 || !strings.Contains(mails[0], "landing of failed") || strings.Contains(mails[0], "main failed") {
+		t.Fatalf("mails after failed landing: %q", mails)
 	}
 	// Abgelehnt: Branch löscht die Pipeline-Datei.
 	git(t, work, "checkout", "-q", "main")
@@ -55,12 +55,12 @@ func TestQaMailBeiLandung(t *testing.T) {
 	git(t, work, "rm", "-q", ".saga.yml")
 	git(t, work, "commit", "-q", "-m", "Pipeline weg")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "weg")
-	if r := land(t, ts, "weg"); r.Landing.Status != "abgelehnt" {
-		t.Fatalf("erwartet abgelehnt: %+v", r.Landing)
+	if r := land(t, ts, "weg"); r.Landing.Status != "rejected" {
+		t.Fatalf("expected rejected: %+v", r.Landing)
 	}
 	mails = qaWarteMails(f, 2)
-	if len(mails) != 2 || !strings.Contains(mails[1], "abgelehnt") {
-		t.Fatalf("Mail zur abgelehnten Landung fehlt: %q", mails)
+	if len(mails) != 2 || !strings.Contains(mails[1], "rejected") {
+		t.Fatalf("mail for the rejected landing missing: %q", mails)
 	}
 	// Konflikt.
 	exec.Command("git", "-C", s.repoDir("probe"), "config", "saga.direkt", "true").Run()
@@ -71,21 +71,21 @@ func TestQaMailBeiLandung(t *testing.T) {
 	git(t, work, "checkout", "-q", "main")
 	commitFile(t, work, "x.txt", "main\n", "main ändert x")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
-	if r := land(t, ts, "k"); r.Landing.Status != "konflikt" {
-		t.Fatalf("erwartet Konflikt: %+v", r.Landing)
+	if r := land(t, ts, "k"); r.Landing.Status != "conflict" {
+		t.Fatalf("expected conflict: %+v", r.Landing)
 	}
 	mails = qaWarteMails(f, 4) // Konflikt + main rot (direkter Push)
 	alles := strings.Join(mails, "\n---\n")
-	if !strings.Contains(alles, "konflikt") || !strings.Contains(alles, "main ist rot") {
-		t.Fatalf("Mails Konflikt/main rot: %q", mails)
+	if !strings.Contains(alles, "conflict") || !strings.Contains(alles, "main failed") {
+		t.Fatalf("mails conflict/main failed: %q", mails)
 	}
 }
 
 func TestQaMailRegelnNurAdminUndGueltig(t *testing.T) {
 	_, ts, admin := adminServer(t)
 	pushKonfig(t, ts.URL, "app", "main", ".gitlab-ci.yml", "a: { image: alpine:3.22, script: x }\n")
-	if c, _ := anfrage(t, "PUT", ts.URL+"/api/repos/app/einstellungen", testToken, `{"freigaben":0,"mails":["a@firma.test"]}`); c != 403 {
-		t.Fatalf("Regeln ohne admin: %d", c)
+	if c, _ := anfrage(t, "PUT", ts.URL+"/api/repos/app/settings", testToken, `{"approvals":0,"mails":["a@firma.test"]}`); c != 403 {
+		t.Fatalf("settings without admin: %d", c)
 	}
 	viele := make([]string, 21)
 	for i := range viele {
@@ -95,15 +95,15 @@ func TestQaMailRegelnNurAdminUndGueltig(t *testing.T) {
 		`{"mails":["a@b.de\nBcc: c@d.de"]}`, `{"mails":["a@b.de\rBcc: c@d.de"]}`, `{"mails":["<a@b.de>"]}`,
 		`{"mails":["a@b.de c@d.de"]}`, `{"mails":[""]}`, `{"mails":[` + strings.Join(viele, ",") + `]}`,
 	} {
-		if c, b := anfrage(t, "PUT", ts.URL+"/api/repos/app/einstellungen", admin, body); c != 422 {
+		if c, b := anfrage(t, "PUT", ts.URL+"/api/repos/app/settings", admin, body); c != 422 {
 			t.Errorf("%s: %d %s", body, c, b)
 		}
 	}
-	if c, b := anfrage(t, "PUT", ts.URL+"/api/repos/app/einstellungen", admin, `{"freigaben":1,"mails":["a@firma.test"]}`); c != 200 {
-		t.Fatalf("gültig: %d %s", c, b)
+	if c, b := anfrage(t, "PUT", ts.URL+"/api/repos/app/settings", admin, `{"approvals":1,"mails":["a@firma.test"]}`); c != 200 {
+		t.Fatalf("valid: %d %s", c, b)
 	}
-	if _, b := anfrage(t, "GET", ts.URL+"/api/repos/app/einstellungen", admin, ""); !strings.Contains(b, "a@firma.test") {
-		t.Fatalf("Empfänger nicht gespeichert: %s", b)
+	if _, b := anfrage(t, "GET", ts.URL+"/api/repos/app/settings", admin, ""); !strings.Contains(b, "a@firma.test") {
+		t.Fatalf("recipients not saved: %s", b)
 	}
 }
 
@@ -118,19 +118,19 @@ func TestQaMailKopfOhneInjektion(t *testing.T) {
 	}
 	m := qaWarteMails(f, 1)
 	if len(m) != 1 {
-		t.Fatalf("keine Mail")
+		t.Fatalf("no mail")
 	}
 	kopf, rumpf, _ := strings.Cut(m[0], "\r\n\r\n")
 	for _, z := range strings.Split(kopf, "\r\n") {
 		if strings.HasPrefix(strings.ToLower(z), "bcc:") {
-			t.Fatalf("eingeschleuste Kopfzeile: %q", kopf)
+			t.Fatalf("injected header: %q", kopf)
 		}
 	}
 	if !strings.Contains(rumpf, "Zeile 3") {
-		t.Fatalf("Text nach dem Punkt abgeschnitten: %q", rumpf)
+		t.Fatalf("text cut off after the dot: %q", rumpf)
 	}
 	if f.an[0][0] != "a@firma.test" || len(f.an[0]) != 1 {
-		t.Fatalf("Empfänger: %v", f.an)
+		t.Fatalf("recipients: %v", f.an)
 	}
 }
 
@@ -140,7 +140,7 @@ func qaSMTPOhneOderKaputtTLS(t *testing.T, netzAdresse string, bieteTLS bool) (s
 	t.Helper()
 	l, err := net.Listen("tcp", netzAdresse)
 	if err != nil {
-		t.Skipf("kein Listener auf %s: %v", netzAdresse, err)
+		t.Skipf("no listener on %s: %v", netzAdresse, err)
 	}
 	t.Cleanup(func() { l.Close() })
 	var daten atomic.Int32
@@ -192,17 +192,17 @@ func TestQaMailSTARTTLSPflicht(t *testing.T) {
 	addr, daten := qaSMTPOhneOderKaputtTLS(t, "127.0.0.1:0", false)
 	_, port, _ := net.SplitHostPort(addr)
 	if err := mailSenden(smtpKonfig{Adresse: "localhost.:" + port, Von: "saga@firma.test"}, auftrag); err == nil || daten.Load() != 0 {
-		t.Fatalf("ohne STARTTLS gesendet: err=%v, Befehle=%d", err, daten.Load())
+		t.Fatalf("sent without STARTTLS: err=%v, commands=%d", err, daten.Load())
 	}
 	// Gegenstück: localhost ohne STARTTLS darf senden (der Fake bricht bei DATA ab, MAIL kam an).
 	mailSenden(smtpKonfig{Adresse: "localhost:" + port, Von: "saga@firma.test"}, auftrag)
 	if daten.Load() == 0 {
-		t.Fatal("localhost ohne STARTTLS: nichts gesendet")
+		t.Fatal("localhost without STARTTLS: nothing sent")
 	}
 	// STARTTLS angeboten, Handshake scheitert: auch auf localhost kein Rückfall auf Klartext.
 	addr, daten = qaSMTPOhneOderKaputtTLS(t, "127.0.0.1:0", true)
 	_, port, _ = net.SplitHostPort(addr)
 	if err := mailSenden(smtpKonfig{Adresse: "localhost:" + port, Von: "saga@firma.test", Benutzer: "u", Passwort: "p"}, auftrag); err == nil || daten.Load() != 0 {
-		t.Fatalf("nach gescheitertem STARTTLS gesendet: err=%v, Befehle=%d", err, daten.Load())
+		t.Fatalf("sent after failed STARTTLS: err=%v, commands=%d", err, daten.Load())
 	}
 }

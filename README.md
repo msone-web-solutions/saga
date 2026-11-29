@@ -9,7 +9,6 @@ Saga CI speaks the GitLab CI syntax, so your existing pipelines run as they are.
 > **Status: early.** Saga is in daily use at [msone](https://msone.cloud) with AI agents and has been through
 > security audits and red-team testing (see [Security](#security)). It runs on a single server today;
 > high availability and Firecracker microVM isolation are on the roadmap. Expect rough edges.
-> The detailed docs are currently in German.
 
 ## Why
 
@@ -34,7 +33,8 @@ Saga CI speaks the GitLab CI syntax, so your existing pipelines run as they are.
 - **Merge requests** with diff, discussion, approvals bound to the exact commit, and landing rules
 - **Environments** with deploy history and one-click rollback; manual deploy jobs; schedules and manual runs
 - **Secrets** encrypted with AES-256-GCM, key kept outside the data directory, masked in logs, scoped per environment
-- **Web UI** (React, embedded in the binary): repos, code browser with blame, runs, live logs, runners, metrics
+- **Web UI** (React, embedded in the binary) in English and German: repos, code browser with blame, runs, live logs,
+  runners, metrics
 - **Sign-in** with passwords, passkeys (WebAuthn) or LDAP/Active Directory; scoped tokens for machines
 - **Operations**: verified backups with restore, systemd units with hardening, a read-only container image,
   webhooks (HMAC-signed), email notifications, a metrics API, server-sent events
@@ -45,8 +45,8 @@ Requirements: Go 1.26+, Node 22+ (for the web UI), Git, Docker (for runners).
 
 ```bash
 ./bauen.sh                                   # builds web/ and the Go binary with the UI embedded
-./saga token neu -name me -rollen schreiben,admin -maschine -datei ~/.config/saga/token
-./saga server -repo-anlegen alle             # http://127.0.0.1:7420 (single-user mode)
+./saga token new -name me -roles write,admin -machine -file ~/.config/saga/token
+./saga server -create-repos all             # http://127.0.0.1:7420 (single-user mode)
 ./saga runner -name local -slots 4           # second terminal
 ```
 
@@ -60,8 +60,9 @@ saga land feature/x                           # test against main, land when gre
 ```
 
 For a real installation (Debian/Ubuntu with systemd, or Docker Compose, behind a TLS proxy and a VPN), see
-[docs/BETRIEB.md](docs/BETRIEB.md). Day-to-day usage is in [docs/NUTZUNG.md](docs/NUTZUNG.md), developer notes in
-[docs/ENTWICKLUNG.md](docs/ENTWICKLUNG.md) (German).
+[docs/OPERATIONS.md](docs/OPERATIONS.md). Day-to-day usage is in [docs/USAGE.md](docs/USAGE.md), developer notes in
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). All docs are in English. Upgrading from a release with German command
+names? See [Upgrading from earlier (German) names](docs/OPERATIONS.md#upgrading-from-earlier-german-names).
 
 ## Example pipeline (`.saga-ci.yml`)
 
@@ -97,7 +98,7 @@ assignment, approvals only count from people who did not author or push the chan
 when they leave the directory.
 
 The code has been audited (static review and active red-team testing against a local instance) and the findings
-fixed with regression tests. Known limits for production use are listed in [docs/BETRIEB.md](docs/BETRIEB.md).
+fixed with regression tests. Known limits for production use are listed in [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 Found a vulnerability? Please do not open a public issue — see [SECURITY.md](SECURITY.md).
 

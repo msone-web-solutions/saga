@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { t } from '@/lib/i18n';
 
 /**
  * Zeigt das Log eines Jobs. Läuft der Job noch, liest die Ansicht direkt aus
@@ -46,7 +47,7 @@ export function LogView({ stream, jobId, initial, follow }: { stream: string | n
             }}
             className="h-[65vh] min-h-80 overflow-auto bg-zinc-950 p-4 font-mono text-xs leading-5 break-words whitespace-pre-wrap text-zinc-100"
         >
-            {text || 'Noch keine Ausgabe.'}
+            {text || t('log.empty')}
         </pre>
     );
 }

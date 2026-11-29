@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { Ref } from 'react';
+import { t } from '@/lib/i18n';
 import { de, FARBE, GRAU, NAME } from './anzeigen';
 import { Kern, KERN_X } from './kern';
 
@@ -115,7 +116,7 @@ export function Buehne({ staende, auswahl, filter, laufend, wartet, info, onWahl
     const passt = (s: Stand) => !filter || `${s.repo} ${s.ref}`.toLowerCase().includes(filter);
 
     return (
-        <section ref={rahmen} className="buehne" aria-label="Kern und Branches">
+        <section ref={rahmen} className="buehne" aria-label={t('dash.stage_label')}>
             <canvas ref={canvas} />
             <svg ref={faecher} className="faecher" aria-hidden="true">
                 {w > 0 && (
@@ -145,16 +146,16 @@ export function Buehne({ staende, auswahl, filter, laufend, wartet, info, onWahl
             </svg>
             <div className="kopfzeile">
                 <span>
-                    Saga <b>{'//'}</b> Kern
+                    Saga <b>{'//'}</b> {t('dash.core')}
                 </span>
                 <span>{info}</span>
             </div>
             <div className="kern-text" style={{ left: cx, top: cy + Math.min(h * 0.33, 190) }}>
                 <div className="gross zahl">
                     {de(laufend)}
-                    {wartet > 0 && <small> +{de(wartet)} warten</small>}
+                    {wartet > 0 && <small>{t('dash.plus_waiting', { n: de(wartet) })}</small>}
                 </div>
-                <div className="unter">laufen gerade</div>
+                <div className="unter">{t('dash.running_now')}</div>
             </div>
             {w > 0 && lage.map(({ s, nx, ny }) => (
                 <button
@@ -165,14 +166,14 @@ export function Buehne({ staende, auswahl, filter, laufend, wartet, info, onWahl
                     style={{ left: nx + 10, top: ny, opacity: passt(s) ? 1 : 0.2 }}
                     onClick={() => onWahl(s.key)}
                     aria-pressed={auswahl === s.key}
-                    aria-label={`${s.repo} ${s.ref}: ${NAME[s.status] ?? s.status}`}
+                    aria-label={`${s.repo} ${s.ref}: ${NAME(s.status)}`}
                 >
                     <b>
                         <span className="repo">{s.repo} / </span>
                         {s.ref}
                     </b>
                     <span className="zeile">
-                        <span className="chip">{NAME[s.status] ?? s.status}</span>
+                        <span className="chip">{NAME(s.status)}</span>
                         <span className="balken">
                             {s.verlauf.map((v, i) => (
                                 <i key={i} style={{ background: FARBE[v] ?? GRAU, opacity: 1 }} />

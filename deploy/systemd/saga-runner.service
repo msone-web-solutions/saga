@@ -1,5 +1,5 @@
 [Unit]
-Description=Saga-Runner (Jobs in abgeschotteten Docker-Containern)
+Description=Saga runner (jobs in isolated Docker containers)
 After=docker.service network-online.target
 Requires=docker.service
 
@@ -7,8 +7,8 @@ Requires=docker.service
 User=saga-runner
 Group=saga-runner
 SupplementaryGroups=docker
-# Ein Runner je Rechner; Tags und Docker-Zugang siehe BETRIEB.md (Build-Runner nur auf eigenem Rechner)
-ExecStart=/usr/local/bin/saga runner -server http://127.0.0.1:7420 -name %H -slots 4 -work /var/lib/saga-runner -images /usr/share/saga/images -token-datei /etc/saga/runner.token
+# One runner per machine; tags and Docker access see OPERATIONS.md (build runners only on a dedicated machine)
+ExecStart=/usr/local/bin/saga runner -server http://127.0.0.1:7420 -name %H -slots 4 -work /var/lib/saga-runner -images /usr/share/saga/images -token-file /etc/saga/runner.token
 Restart=always
 RestartSec=3
 NoNewPrivileges=yes

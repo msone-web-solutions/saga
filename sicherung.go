@@ -21,24 +21,27 @@ import (
 
 // Sicherung: ein tar.gz mit je Repo einem git-Bundle (konsistenter Stand aller Refs,
 // auch während Pushes) und den Dateien des Datenordners. Der Schlüssel der Secrets
-// (geheim.key) gehört NICHT hinein – er wird getrennt verwahrt, sonst öffnet ein
+// (secret.key) gehört NICHT hinein – er wird getrennt verwahrt, sonst öffnet ein
 // gestohlenes Backup alle Secrets.
 //
-//	saga sicherung erstellen -data data -ziel /backup/saga-$(date +%F).tar.gz
-//	saga sicherung pruefen -datei …            # Bundles, Prüfsummen, Zustand
-//	saga sicherung zurueckspielen -datei … -data neu/   # nur in einen leeren Ordner
+//	saga backup create -data data -out /backup/saga-$(date +%F).tar.gz
+//	saga backup verify -file …            # Bundles, Prüfsummen, Zustand
+//	saga backup restore -file … -data neu/   # nur in einen leeren Ordner
 
 type sicherungManifest struct {
 	Version  int               `json:"version"`
-	Erstellt time.Time         `json:"erstellt"`
-	Repos    map[string]string `json:"repos"`   // Repo → Prüfsumme der Refs
-	Dateien  map[string]string `json:"dateien"` // Pfad im Archiv → sha256
+	Erstellt time.Time         `json:"created"`
+	Repos    map[string]string `json:"repos"` // Repo → Prüfsumme der Refs
+	Dateien  map[string]string `json:"files"` // Pfad im Archiv → sha256
 }
 
 // Dateien des Datenordners, die in die Sicherung gehören (Laufzeitdaten wie
-// sitzungen.json, runner/, push-* bleiben draußen).
-var sicherungDateien = []string{"state.json", "tokens.json", "nutzer.json", "geheimnisse.json", "events.jsonl"}
-var sicherungOrdner = []string{"logs", "artefakte", "papierkorb"}
+// sessions.json, runner/, push-* bleiben draußen). nutzer.json und geheimnisse.json:
+// alte Namen in einem noch nicht umgestellten Datenordner (der Server benennt sie beim Start um).
+var sicherungDateien = []string{"state.json", "tokens.json", "users.json", "secrets.json", "events.jsonl", "nutzer.json", "geheimnisse.json"}
+
+// Ordner: papierkorb und artefakte sind die alten Namen von trash und artifacts.
+var sicherungOrdner = []string{"logs", "artifacts", "artefakte", "trash", "papierkorb"}
 
 func refPruefsumme(dir string) string {
 	r := refs(dir)
@@ -108,7 +111,7 @@ func sicherungErstellen(data, ziel string, mitArtefakten bool) (*sicherungManife
 		}
 		bundle := filepath.Join(tmp, repo+".bundle")
 		if out, err := exec.Command("git", "-C", dir, "bundle", "create", "--quiet", bundle, "--branches", "--tags").CombinedOutput(); err != nil {
-			return fehler(fmt.Errorf("Bundle %s: %v %s", repo, err, out))
+			return fehler(fmt.Errorf("bundle %s: %v %s", repo, err, out))
 		}
 		m.Repos[repo] = bundleRefSumme(bundle)
 		if err := hinein(bundle, "repos/"+repo+".bundle"); err != nil {
@@ -123,7 +126,7 @@ func sicherungErstellen(data, ziel string, mitArtefakten bool) (*sicherungManife
 		}
 	}
 	for _, ordner := range sicherungOrdner {
-		if ordner == "artefakte" && !mitArtefakten {
+		if (ordner == "artifacts" || ordner == "artefakte") && !mitArtefakten {
 			continue
 		}
 		filepath.WalkDir(filepath.Join(data, ordner), func(p string, d fs.DirEntry, err error) error {
@@ -180,7 +183,7 @@ func sicherungAuspacken(datei, ordner string) (*sicherungManifest, error) {
 	defer f.Close()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return nil, fmt.Errorf("kein gzip: %v", err)
+		return nil, fmt.Errorf("not gzip: %v", err)
 	}
 	tr := tar.NewReader(gz)
 	summen := map[string]string{}
@@ -191,15 +194,19 @@ func sicherungAuspacken(datei, ordner string) (*sicherungManifest, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("Archiv beschädigt: %v", err)
+			return nil, fmt.Errorf("archive corrupt: %v", err)
 		}
 		name := filepath.Clean(h.Name)
 		if h.Typeflag != tar.TypeReg || strings.HasPrefix(name, "..") || filepath.IsAbs(name) {
-			return nil, fmt.Errorf("unerwarteter Eintrag %q", h.Name)
+			return nil, fmt.Errorf("unexpected entry %q", h.Name)
 		}
 		if name == "manifest.json" {
 			m = &sicherungManifest{}
-			if err := json.NewDecoder(io.LimitReader(tr, 64<<20)).Decode(m); err != nil {
+			roh, err := io.ReadAll(io.LimitReader(tr, 64<<20))
+			if err == nil {
+				err = json.Unmarshal(altJSON(roh), m) // ältere Sicherungen: "dateien", "erstellt"
+			}
+			if err != nil {
 				return nil, fmt.Errorf("manifest.json: %v", err)
 			}
 			continue
@@ -219,11 +226,11 @@ func sicherungAuspacken(datei, ordner string) (*sicherungManifest, error) {
 		summen[filepath.ToSlash(name)] = hex.EncodeToString(hs.Sum(nil))
 	}
 	if m == nil {
-		return nil, errors.New("manifest.json fehlt – keine vollständige Sicherung")
+		return nil, errors.New("manifest.json missing – not a complete backup")
 	}
 	for name, soll := range m.Dateien {
 		if got, da := summen[name]; !da || soll == "" || got != soll {
-			return nil, fmt.Errorf("%s: Prüfsumme stimmt nicht oder Datei fehlt", name)
+			return nil, fmt.Errorf("%s: checksum mismatch or file missing", name)
 		}
 	}
 	// git bundle verify braucht ein Repo – unabhängig vom Arbeitsordner (der Dienst läuft in /).
@@ -238,26 +245,26 @@ func sicherungAuspacken(datei, ordner string) (*sicherungManifest, error) {
 		defer os.RemoveAll(d)
 		pruefRepo = filepath.Join(d, "pruef.git")
 		if out, err := exec.Command("git", "init", "-q", "--bare", pruefRepo).CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("Prüf-Repo: %v %s", err, out)
+			return nil, fmt.Errorf("verify repo: %v %s", err, out)
 		}
 	}
 	for repo, soll := range m.Repos {
 		if !repoName.MatchString(repo) {
-			return nil, fmt.Errorf("Manifest: ungültiger Repo-Name %q", repo)
+			return nil, fmt.Errorf("manifest: invalid repo name %q", repo)
 		}
 		b := filepath.Join(ordner, "repos", repo+".bundle")
 		if out, err := exec.Command("git", "-C", pruefRepo, "bundle", "verify", "--quiet", b).CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("Bundle %s ungültig: %s", repo, strings.TrimSpace(string(out)))
+			return nil, fmt.Errorf("bundle %s invalid: %s", repo, strings.TrimSpace(string(out)))
 		}
 		if bundleRefSumme(b) != soll {
-			return nil, fmt.Errorf("Bundle %s: Refs passen nicht zum Manifest", repo)
+			return nil, fmt.Errorf("bundle %s: refs do not match the manifest", repo)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(ordner, "state.json")); err == nil {
 		var st savedState
 		b, _ := os.ReadFile(filepath.Join(ordner, "state.json"))
-		if json.Unmarshal(b, &st) != nil || st.Pipelines == nil {
-			return nil, errors.New("state.json nicht lesbar")
+		if json.Unmarshal(altJSON(b), &st) != nil || st.Pipelines == nil {
+			return nil, errors.New("state.json not readable")
 		}
 	}
 	return m, nil
@@ -265,7 +272,7 @@ func sicherungAuspacken(datei, ordner string) (*sicherungManifest, error) {
 
 func sicherungZurueckspielen(datei, data string) (*sicherungManifest, error) {
 	if eintraege, err := os.ReadDir(data); err == nil && len(eintraege) > 0 {
-		return nil, fmt.Errorf("%s ist nicht leer – zurückgespielt wird nur in einen leeren Ordner", data)
+		return nil, fmt.Errorf("%s is not empty – restore only into an empty directory", data)
 	}
 	tmp, err := os.MkdirTemp("", "saga-zurueck-")
 	if err != nil {
@@ -290,7 +297,7 @@ func sicherungZurueckspielen(datei, data string) (*sicherungManifest, error) {
 			exec.Command("git", "-C", ziel, "config", kv[0], kv[1]).Run()
 		}
 		if refPruefsumme(ziel) != m.Repos[repo] {
-			return nil, fmt.Errorf("%s: Refs nach dem Zurückspielen stimmen nicht", repo)
+			return nil, fmt.Errorf("%s: refs do not match after restore", repo)
 		}
 	}
 	for name := range m.Dateien {
@@ -311,44 +318,45 @@ func sicherungZurueckspielen(datei, data string) (*sicherungManifest, error) {
 
 func runSicherung(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Aufruf: saga sicherung erstellen|pruefen|zurueckspielen [-data ordner] [-ziel datei] [-datei datei]")
+		fmt.Fprintln(os.Stderr, "usage: saga backup create|verify|restore [-data dir] [-out file] [-file file]")
 		os.Exit(2)
 	}
-	fs := flag.NewFlagSet("sicherung "+args[0], flag.ExitOnError)
-	data := fs.String("data", "data", "Datenordner des Servers (beim Zurückspielen: leerer Zielordner)")
-	ziel := fs.String("ziel", "", "Zieldatei, z. B. /backup/saga-2026-11-26.tar.gz")
-	datei := fs.String("datei", "", "Sicherungsdatei")
-	artefakte := fs.Bool("artefakte", true, "Artefakte mitsichern")
-	fs.Parse(args[1:])
+	args[0] = subcommand(args[0])
+	fs := flag.NewFlagSet("backup "+args[0], flag.ExitOnError)
+	data := fs.String("data", "data", "data directory of the server (restore: empty target directory)")
+	ziel := fs.String("out", "", "output file, e.g. /backup/saga-2026-11-26.tar.gz")
+	datei := fs.String("file", "", "backup file")
+	artefakte := fs.Bool("artifacts", true, "include artifacts")
+	parseFlags(fs, args[1:])
 	var m *sicherungManifest
 	var err error
 	switch args[0] {
-	case "erstellen":
+	case "create":
 		if *ziel == "" {
 			*ziel = fmt.Sprintf("saga-%s.tar.gz", time.Now().Format("2006-01-02-1504"))
 		}
 		m, err = sicherungErstellen(*data, *ziel, *artefakte)
 		if err == nil {
-			fmt.Printf("Sicherung %s: %d Repos, %d Dateien. Der Schlüssel der Secrets (%s) ist NICHT enthalten – getrennt verwahren.\n",
+			fmt.Printf("backup %s: %d repos, %d files. The secrets key (%s) is NOT included – keep it separately.\n",
 				*ziel, len(m.Repos), len(m.Dateien), standardSchluessel())
 		}
-	case "pruefen":
+	case "verify":
 		tmp, _ := os.MkdirTemp("", "saga-pruefen-")
 		m, err = sicherungAuspacken(*datei, tmp)
 		os.RemoveAll(tmp) // vor einem möglichen os.Exit: defer liefe dann nicht
 		if err == nil {
-			fmt.Printf("Sicherung vom %s ist in Ordnung: %d Repos, %d Dateien\n", m.Erstellt.Local().Format("02.01.2006 15:04"), len(m.Repos), len(m.Dateien))
+			fmt.Printf("backup from %s is OK: %d repos, %d files\n", m.Erstellt.Local().Format("2006-01-02 15:04"), len(m.Repos), len(m.Dateien))
 		}
-	case "zurueckspielen":
+	case "restore":
 		m, err = sicherungZurueckspielen(*datei, *data)
 		if err == nil {
-			fmt.Printf("Zurückgespielt nach %s: %d Repos. Dann: saga server -data %s (Hooks werden beim Start gesetzt)\n", *data, len(m.Repos), *data)
+			fmt.Printf("restored to %s: %d repos. Then: saga server -data %s (hooks are installed on start)\n", *data, len(m.Repos), *data)
 		}
 	default:
-		err = fmt.Errorf("unbekannt: %s", args[0])
+		err = fmt.Errorf("unknown subcommand: %s", args[0])
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Fehler:", err)
+		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
 }

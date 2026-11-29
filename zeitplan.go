@@ -25,12 +25,12 @@ type Zeitplan struct {
 	Ref         string            `json:"ref"`
 	Cron        string            `json:"cron"`
 	Text        string            `json:"text,omitempty"`
-	Variablen   map[string]string `json:"variablen,omitempty"`
-	Aktiv       bool              `json:"aktiv"`
-	Von         string            `json:"von,omitempty"`
-	Letzter     *time.Time        `json:"letzter,omitempty"`
-	LetzterLauf string            `json:"letzter_lauf,omitempty"`
-	Naechster   *time.Time        `json:"naechster,omitempty"` // nur in Antworten
+	Variablen   map[string]string `json:"variables,omitempty"`
+	Aktiv       bool              `json:"active"`
+	Von         string            `json:"by,omitempty"`
+	Letzter     *time.Time        `json:"last,omitempty"`
+	LetzterLauf string            `json:"last_pipeline,omitempty"`
+	Naechster   *time.Time        `json:"next,omitempty"` // nur in Antworten
 }
 
 // ---------- Cron ----------
@@ -47,7 +47,7 @@ func cronFeld(f string, lo, hi int) (map[int]bool, bool, error) {
 		if a, b, ok := strings.Cut(teil, "/"); ok {
 			n, err := strconv.Atoi(b)
 			if err != nil || n < 1 {
-				return nil, false, fmt.Errorf("Schritt %q", b)
+				return nil, false, fmt.Errorf("step %q", b)
 			}
 			teil, schritt = a, n
 		}
@@ -59,13 +59,13 @@ func cronFeld(f string, lo, hi int) (map[int]bool, bool, error) {
 			x, e1 := strconv.Atoi(a)
 			y, e2 := strconv.Atoi(b)
 			if e1 != nil || e2 != nil || x > y {
-				return nil, false, fmt.Errorf("Bereich %q", teil)
+				return nil, false, fmt.Errorf("range %q", teil)
 			}
 			von, bis = x, y
 		default:
 			x, err := strconv.Atoi(teil)
 			if err != nil {
-				return nil, false, fmt.Errorf("Wert %q", teil)
+				return nil, false, fmt.Errorf("value %q", teil)
 			}
 			von, bis = x, x
 			if schritt > 1 {
@@ -73,7 +73,7 @@ func cronFeld(f string, lo, hi int) (map[int]bool, bool, error) {
 			}
 		}
 		if von < lo || bis > hi {
-			return nil, false, fmt.Errorf("%q außerhalb %d–%d", teil, lo, hi)
+			return nil, false, fmt.Errorf("%q outside %d–%d", teil, lo, hi)
 		}
 		for i := von; i <= bis; i += schritt {
 			out[i] = true
@@ -85,24 +85,24 @@ func cronFeld(f string, lo, hi int) (map[int]bool, bool, error) {
 func parseCron(s string) (*cronAusdruck, error) {
 	f := strings.Fields(s)
 	if len(f) != 5 {
-		return nil, fmt.Errorf("cron braucht 5 Felder (Minute Stunde Tag Monat Wochentag), z. B. \"0 3 * * 1-5\"")
+		return nil, fmt.Errorf("cron needs 5 fields (minute hour day month weekday), e.g. \"0 3 * * 1-5\"")
 	}
 	c := &cronAusdruck{}
 	var err error
 	if c.min, _, err = cronFeld(f[0], 0, 59); err != nil {
-		return nil, fmt.Errorf("Minute: %v", err)
+		return nil, fmt.Errorf("minute: %v", err)
 	}
 	if c.std, _, err = cronFeld(f[1], 0, 23); err != nil {
-		return nil, fmt.Errorf("Stunde: %v", err)
+		return nil, fmt.Errorf("hour: %v", err)
 	}
 	if c.tag, c.tagFrei, err = cronFeld(f[2], 1, 31); err != nil {
-		return nil, fmt.Errorf("Tag: %v", err)
+		return nil, fmt.Errorf("day: %v", err)
 	}
 	if c.mon, _, err = cronFeld(f[3], 1, 12); err != nil {
-		return nil, fmt.Errorf("Monat: %v", err)
+		return nil, fmt.Errorf("month: %v", err)
 	}
 	if c.wtag, c.wtagFrei, err = cronFeld(f[4], 0, 7); err != nil {
-		return nil, fmt.Errorf("Wochentag: %v", err)
+		return nil, fmt.Errorf("weekday: %v", err)
 	}
 	if c.wtag[7] {
 		c.wtag[0] = true
@@ -163,10 +163,10 @@ func (s *Server) zeitplaeneAusfuehren(minute time.Time) {
 	}
 	s.mu.Unlock()
 	for _, z := range faellig {
-		p, err := s.laufStarten(z.Repo, z.Ref, "schedule", z.Variablen, "Zeitplan "+z.ID)
+		p, err := s.laufStarten(z.Repo, z.Ref, "schedule", z.Variablen, "schedule "+z.ID)
 		s.mu.Lock()
 		if err != nil {
-			s.publish("zeitplan", z.Repo, fmt.Sprintf("Zeitplan %s (%s): %v", z.ID, z.Cron, err))
+			s.publish("schedule", z.Repo, fmt.Sprintf("schedule %s (%s): %v", z.ID, z.Cron, err))
 		} else {
 			z.LetzterLauf = p.ID
 		}
@@ -183,21 +183,21 @@ var gesperrteVariable = regexp.MustCompile(`(?i)^(CI|CI_.*|SAGA|SAGA_.*|PATH|HOM
 // mit Secrets) darf sie nur admin setzen; gefährliche Namen niemand.
 func laufVariablenPruefen(ref string, vars map[string]string, admin bool) error {
 	if len(vars) > 50 {
-		return fmt.Errorf("höchstens 50 Variablen")
+		return fmt.Errorf("at most 50 variables")
 	}
 	for k, v := range vars {
 		if !geheimName.MatchString(k) {
-			return fmt.Errorf("Variablenname %q ungültig", k)
+			return fmt.Errorf("invalid variable name %q", k)
 		}
 		if gesperrteVariable.MatchString(k) {
-			return fmt.Errorf("Variable %s ist gesperrt (vordefiniert oder von Werkzeugen ausgewertet)", k)
+			return fmt.Errorf("variable %s is blocked (predefined or read by tools)", k)
 		}
 		if len(v) > 8192 {
-			return fmt.Errorf("Variable %s ist zu lang", k)
+			return fmt.Errorf("variable %s is too long", k)
 		}
 	}
 	if len(vars) > 0 && ref == landTarget && !admin {
-		return fmt.Errorf("Variablen für Läufe auf %s setzt nur admin", landTarget)
+		return fmt.Errorf("only admin sets variables for pipelines on %s", landTarget)
 	}
 	return nil
 }
@@ -205,18 +205,18 @@ func laufVariablenPruefen(ref string, vars map[string]string, admin bool) error 
 // laufStarten startet einen Lauf für die Spitze von ref (ohne s.mu).
 func (s *Server) laufStarten(repo, ref, quelle string, vars map[string]string, wer string) (*Pipeline, error) {
 	if !repoName.MatchString(repo) {
-		return nil, fmt.Errorf("ungültiges Repo")
+		return nil, fmt.Errorf("invalid repo")
 	}
 	if strings.HasPrefix(ref, "tags/") || strings.HasPrefix(ref, "land/") {
-		return nil, fmt.Errorf("Branch-Namen unter tags/ und land/ sind reserviert")
+		return nil, fmt.Errorf("branch names under tags/ and land/ are reserved")
 	}
 	sha := refs(s.repoDir(repo))["refs/heads/"+ref]
 	if sha == "" {
-		return nil, fmt.Errorf("Branch %s gibt es in %s nicht", ref, repo)
+		return nil, fmt.Errorf("branch %s does not exist in %s", ref, repo)
 	}
 	for k := range vars {
 		if !geheimName.MatchString(k) {
-			return nil, fmt.Errorf("Variablenname %q ungültig", k)
+			return nil, fmt.Errorf("invalid variable name %q", k)
 		}
 	}
 	pl := s.planeLauf(repo, sha, sha)
@@ -226,21 +226,21 @@ func (s *Server) laufStarten(repo, ref, quelle string, vars map[string]string, w
 	defer s.mu.Unlock()
 	p := s.startRun(repo, ref, sha, pl)
 	if p.Note == "" {
-		p.Note = "gestartet von " + wer
+		p.Note = "started by " + wer
 	} else {
-		p.Note += " · gestartet von " + wer
+		p.Note += " · started by " + wer
 	}
-	s.publish("pipeline", repo, fmt.Sprintf("%s startet Lauf %s für %s@%s (%s)", wer, p.ID, ref, short8(sha), quelle))
+	s.publish("pipeline", repo, fmt.Sprintf("%s starts pipeline %s for %s@%s (%s)", wer, p.ID, ref, short8(sha), quelle))
 	return p, nil
 }
 
 func (s *Server) apiLaufStarten(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Ref       string            `json:"ref"`
-		Variablen map[string]string `json:"variablen"`
+		Variablen map[string]string `json:"variables"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil || in.Ref == "" {
-		http.Error(w, "ref fehlt", http.StatusBadRequest)
+		http.Error(w, "ref is missing", http.StatusBadRequest)
 		return
 	}
 	if err := laufVariablenPruefen(in.Ref, in.Variablen, hatRolle(r, "admin")); err != nil {
@@ -285,7 +285,7 @@ func (s *Server) apiZeitplaene(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiZeitplanNeu(w http.ResponseWriter, r *http.Request) {
 	var z Zeitplan
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&z); err != nil {
-		http.Error(w, "Anfrage nicht lesbar", http.StatusBadRequest)
+		http.Error(w, "cannot read the request", http.StatusBadRequest)
 		return
 	}
 	repo, ok := s.repoFromPath(w, r)
@@ -298,11 +298,11 @@ func (s *Server) apiZeitplanNeu(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(z.Ref, "tags/") || strings.HasPrefix(z.Ref, "land/") {
-		http.Error(w, "Branch-Namen unter tags/ und land/ sind reserviert", http.StatusUnprocessableEntity)
+		http.Error(w, "branch names under tags/ and land/ are reserved", http.StatusUnprocessableEntity)
 		return
 	}
 	if !refName.MatchString(z.Ref) || refs(s.repoDir(z.Repo))["refs/heads/"+z.Ref] == "" {
-		http.Error(w, "Branch "+z.Ref+" gibt es nicht", http.StatusUnprocessableEntity)
+		http.Error(w, "branch "+z.Ref+" does not exist", http.StatusUnprocessableEntity)
 		return
 	}
 	if err := laufVariablenPruefen(z.Ref, z.Variablen, hatRolle(r, "admin")); err != nil {
@@ -312,7 +312,7 @@ func (s *Server) apiZeitplanNeu(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	z.ID, z.Aktiv, z.Von, z.Letzter, z.LetzterLauf = s.newID("z"), true, wer(r), nil, ""
 	s.zeitplaene = append(s.zeitplaene, &z)
-	s.publish("zeitplan", z.Repo, fmt.Sprintf("%s legt Zeitplan %s an: %s auf %s", z.Von, z.ID, z.Cron, z.Ref))
+	s.publish("schedule", z.Repo, fmt.Sprintf("%s creates schedule %s: %s on %s", z.Von, z.ID, z.Cron, z.Ref))
 	s.markDirty()
 	b, _ := json.Marshal(z)
 	s.mu.Unlock()
@@ -326,7 +326,7 @@ func (s *Server) apiZeitplanLoeschen(w http.ResponseWriter, r *http.Request) {
 	for i, z := range s.zeitplaene {
 		if z.ID == r.PathValue("id") {
 			s.zeitplaene = append(s.zeitplaene[:i], s.zeitplaene[i+1:]...)
-			s.publish("zeitplan", z.Repo, fmt.Sprintf("%s löscht Zeitplan %s", wer(r), z.ID))
+			s.publish("schedule", z.Repo, fmt.Sprintf("%s deletes schedule %s", wer(r), z.ID))
 			s.markDirty()
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -364,7 +364,7 @@ func (v varListe) String() string { return "" }
 func (v varListe) Set(s string) error {
 	k, w, ok := strings.Cut(s, "=")
 	if !ok {
-		return fmt.Errorf("Variable als NAME=wert")
+		return fmt.Errorf("variable as NAME=value")
 	}
 	v[k] = w
 	return nil
@@ -372,66 +372,67 @@ func (v varListe) Set(s string) error {
 
 func runZeitplan(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Aufruf: saga zeitplan neu|liste|loeschen -repo r [-ref main] [-cron \"0 3 * * *\"] [-var NAME=wert] [-id z12]")
+		fmt.Fprintln(os.Stderr, "usage: saga schedule new|list|delete -repo r [-ref main] [-cron \"0 3 * * *\"] [-var NAME=value] [-id z12]")
 		os.Exit(2)
 	}
-	fs := flag.NewFlagSet("zeitplan "+args[0], flag.ExitOnError)
-	server := fs.String("server", envOr("SAGA_SERVER", "http://127.0.0.1:7420"), "Adresse des Servers")
-	repo := fs.String("repo", "", "Repo")
-	ref := fs.String("ref", landTarget, "Branch")
-	cron := fs.String("cron", "", "Zeitplan im cron-Format (Ortszeit des Servers)")
-	text := fs.String("text", "", "Beschreibung")
-	id := fs.String("id", "", "Zeitplan-ID (zum Löschen)")
+	args[0] = subcommand(args[0])
+	fs := flag.NewFlagSet("schedule "+args[0], flag.ExitOnError)
+	server := fs.String("server", envOr("SAGA_SERVER", "http://127.0.0.1:7420"), "server URL")
+	repo := fs.String("repo", "", "repo")
+	ref := fs.String("ref", landTarget, "branch")
+	cron := fs.String("cron", "", "schedule in cron format (server local time)")
+	text := fs.String("text", "", "description")
+	id := fs.String("id", "", "schedule ID (for delete)")
 	vars := varListe{}
-	fs.Var(vars, "var", "Variable NAME=wert (mehrfach)")
-	fs.Parse(args[1:])
+	fs.Var(vars, "var", "variable NAME=value (repeatable)")
+	parseFlags(fs, args[1:])
 	var b []byte
 	var code int
 	var err error
 	switch args[0] {
-	case "neu":
-		b, code, err = apiAufruf(*server, "POST", "/api/repos/"+*repo+"/zeitplaene", Zeitplan{Ref: *ref, Cron: *cron, Text: *text, Variablen: vars})
-	case "liste":
-		b, code, err = apiAufruf(*server, "GET", "/api/repos/"+*repo+"/zeitplaene", nil)
+	case "new":
+		b, code, err = apiAufruf(*server, "POST", "/api/repos/"+*repo+"/schedules", Zeitplan{Ref: *ref, Cron: *cron, Text: *text, Variablen: vars})
+	case "list":
+		b, code, err = apiAufruf(*server, "GET", "/api/repos/"+*repo+"/schedules", nil)
 		if err == nil && code == 200 {
 			var l []Zeitplan
 			json.Unmarshal(b, &l)
 			for _, z := range l {
 				n := "–"
 				if z.Naechster != nil {
-					n = z.Naechster.Local().Format("02.01. 15:04")
+					n = z.Naechster.Local().Format("2006-01-02 15:04")
 				}
-				fmt.Printf("%-8s %-16s %-14s nächster %s  %s\n", feld(z.ID), feld(z.Cron), feld(z.Ref), n, feld(z.Text))
+				fmt.Printf("%-8s %-16s %-14s next %s  %s\n", feld(z.ID), feld(z.Cron), feld(z.Ref), n, feld(z.Text))
 			}
 			return
 		}
-	case "loeschen":
-		b, code, err = apiAufruf(*server, "DELETE", "/api/zeitplaene/"+*id, nil)
+	case "delete":
+		b, code, err = apiAufruf(*server, "DELETE", "/api/schedules/"+*id, nil)
 	default:
-		fmt.Fprintln(os.Stderr, "unbekannt:", args[0])
+		fmt.Fprintln(os.Stderr, "unknown subcommand:", args[0])
 		os.Exit(2)
 	}
 	if err != nil || code >= 300 {
-		fmt.Fprintf(os.Stderr, "Fehler (%d): %v %s\n", code, err, antwortKurz(b))
+		fmt.Fprintf(os.Stderr, "error (%d): %v %s\n", code, err, antwortKurz(b))
 		os.Exit(1)
 	}
 	fmt.Println(ohneSteuerzeichen(strings.TrimSpace(string(b))))
 }
 
 func runLauf(args []string) {
-	fs := flag.NewFlagSet("lauf", flag.ExitOnError)
-	server := fs.String("server", envOr("SAGA_SERVER", "http://127.0.0.1:7420"), "Adresse des Servers")
-	repo := fs.String("repo", "", "Repo")
-	ref := fs.String("ref", landTarget, "Branch")
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	server := fs.String("server", envOr("SAGA_SERVER", "http://127.0.0.1:7420"), "server URL")
+	repo := fs.String("repo", "", "repo")
+	ref := fs.String("ref", landTarget, "branch")
 	vars := varListe{}
-	fs.Var(vars, "var", "Variable NAME=wert (mehrfach)")
-	fs.Parse(args)
-	b, code, err := apiAufruf(*server, "POST", "/api/repos/"+*repo+"/laeufe", map[string]any{"ref": *ref, "variablen": vars})
+	fs.Var(vars, "var", "variable NAME=value (repeatable)")
+	parseFlags(fs, args)
+	b, code, err := apiAufruf(*server, "POST", "/api/repos/"+*repo+"/pipelines", map[string]any{"ref": *ref, "variables": vars})
 	if err != nil || code >= 300 {
-		fmt.Fprintf(os.Stderr, "Fehler (%d): %v %s\n", code, err, antwortKurz(b))
+		fmt.Fprintf(os.Stderr, "error (%d): %v %s\n", code, err, antwortKurz(b))
 		os.Exit(1)
 	}
 	var p Pipeline
 	json.Unmarshal(b, &p)
-	fmt.Printf("Lauf %s für %s@%s gestartet (%s)\n", feld(p.ID), feld(p.Ref), feld(short8(p.SHA)), feld(p.Status))
+	fmt.Printf("pipeline %s for %s@%s started (%s)\n", feld(p.ID), feld(p.Ref), feld(short8(p.SHA)), feld(p.Status))
 }

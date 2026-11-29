@@ -99,7 +99,7 @@ func (s *Server) apiCommits(w http.ResponseWriter, r *http.Request) {
 		ref = "main"
 	}
 	if !refName.MatchString(ref) || strings.Contains(ref, "..") {
-		http.Error(w, "ungültiger Branch", 400)
+		http.Error(w, "invalid branch", 400)
 		return
 	}
 	raw, err := exec.Command("git", "-C", s.repoDir(repo), "log", "-n", "100",
@@ -152,7 +152,7 @@ func (s *Server) apiCommit(w http.ResponseWriter, r *http.Request) {
 	}
 	sha := r.PathValue("sha")
 	if !shaName.MatchString(sha) {
-		http.Error(w, "ungültiger Commit", 400)
+		http.Error(w, "invalid commit", 400)
 		return
 	}
 	out, err := exec.Command("git", "-C", s.repoDir(repo), "show", "--stat", "--patch",
@@ -162,7 +162,7 @@ func (s *Server) apiCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(out) > 2<<20 {
-		out = append(out[:2<<20], []byte("\n… gekürzt (Diff größer als 2 MB)\n")...)
+		out = append(out[:2<<20], []byte("\n… truncated (diff larger than 2 MB)\n")...)
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write(out)
@@ -172,7 +172,7 @@ func (s *Server) apiCommit(w http.ResponseWriter, r *http.Request) {
 // Repo selbst wandert in den Papierkorb (data/papierkorb), es ist nicht weg.
 func (s *Server) apiRepoLoeschen(w http.ResponseWriter, r *http.Request) {
 	if !hatRolle(r, "admin") {
-		http.Error(w, "Repos löschen braucht die Rolle admin", http.StatusForbidden)
+		http.Error(w, "deleting repos requires the admin role", http.StatusForbidden)
 		return
 	}
 	repo, ok := s.repoFromPath(w, r)
@@ -236,22 +236,22 @@ func (s *Server) apiRepoLoeschen(w http.ResponseWriter, r *http.Request) {
 		os.Remove(s.artefaktPfad(id))
 	}
 	geheimWeg, gerr := s.geheimnisse.loescheRepo(repo)
-	s.publish("repo", repo, fmt.Sprintf("Repo gelöscht von %s (%d Läufe, %d Jobs, %d Secrets, samt Zeitplänen, Webhooks, Spiegeln, Regeln) – liegt im Papierkorb", wer(r), laeufe, jobs, geheimWeg))
+	s.publish("repo", repo, fmt.Sprintf("repo deleted by %s (%d pipelines, %d jobs, %d secrets, plus schedules, webhooks, mirrors, rules) – moved to trash", wer(r), laeufe, jobs, geheimWeg))
 	if gerr != nil {
-		s.publish("repo", repo, "Secrets des Repos ließen sich nicht löschen: "+gerr.Error())
+		s.publish("repo", repo, "could not delete the repo's secrets: "+gerr.Error())
 	}
 	s.dispatch()
 	s.markDirty()
 	s.mu.Unlock()
 
-	korb := filepath.Join(s.dataDir, "papierkorb")
+	korb := datenOrdner(s.dataDir, "trash", "papierkorb")
 	os.MkdirAll(korb, 0o755)
 	ziel := filepath.Join(korb, fmt.Sprintf("%s-%s.git", repo, time.Now().Format("20060102-150405")))
 	if err := os.Rename(s.repoDir(repo), ziel); err != nil {
-		http.Error(w, "Verschieben in den Papierkorb fehlgeschlagen: "+err.Error(), 500)
+		http.Error(w, "moving to trash failed: "+err.Error(), 500)
 		return
 	}
-	writeJSON(w, map[string]any{"repo": repo, "laeufe": laeufe, "jobs": jobs, "papierkorb": ziel})
+	writeJSON(w, map[string]any{"repo": repo, "pipelines": laeufe, "jobs": jobs, "trash": ziel})
 }
 
 // commitZahl zählt die Commits eines Repos – aber nur, wenn sich seine Branches

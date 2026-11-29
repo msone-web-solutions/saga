@@ -26,33 +26,33 @@ func TestTagsUndTagsBranchSindNichtVonSelbstVertraut(t *testing.T) {
 	git(t, work, "init", "-q", "-b", "main")
 	commitFile(t, work, ".gitlab-ci.yml", konf, "Pipeline")
 	git(t, work, "push", "-q", ts.URL+"/git/app.git", "main")
-	warteBis(t, "main-Lauf", func() bool { p, _ := letzterLauf(s, "app", "main"); return p != nil && p.Status == "success" })
+	warteBis(t, "main pipeline", func() bool { p, _ := letzterLauf(s, "app", "main"); return p != nil && p.Status == "success" })
 
 	// Branch tags/v9: der Hook lehnt ab.
 	git(t, work, "checkout", "-q", "-b", "boese")
 	commitFile(t, work, "boese.txt", "x\n", "nicht gelandet")
 	c := exec.Command("git", "-C", work, "push", "-q", ts.URL+"/git/app.git", "HEAD:refs/heads/tags/v9")
 	c.Env = append(os.Environ(), gitAuthEnv(testToken)...)
-	if out, err := c.CombinedOutput(); err == nil || !strings.Contains(string(out), "reserviert") {
-		t.Fatalf("Branch tags/v9 angenommen: %v %s", err, out)
+	if out, err := c.CombinedOutput(); err == nil || !strings.Contains(string(out), "reserved") {
+		t.Fatalf("branch tags/v9 accepted: %v %s", err, out)
 	}
 	// Tag auf ungelandetem Commit: läuft, aber nicht vertraut.
 	git(t, work, "push", "-q", ts.URL+"/git/app.git", "HEAD:refs/tags/v9")
-	warteBis(t, "Tag-Lauf", func() bool { p, _ := letzterLauf(s, "app", "tags/v9"); return p != nil && p.Status == "success" })
+	warteBis(t, "tag pipeline", func() bool { p, _ := letzterLauf(s, "app", "tags/v9"); return p != nil && p.Status == "success" })
 	p, jobs := letzterLauf(s, "app", "tags/v9")
 	if !p.Unvertraut || jobs["x"].Vertraut {
-		t.Fatalf("Tag auf ungelandetem Code gilt als vertraut: %+v", p)
+		t.Fatalf("tag on unlanded code counted as trusted: %+v", p)
 	}
 	// Tag auf einem Commit in main: vertraut.
 	git(t, work, "push", "-q", ts.URL+"/git/app.git", "main:refs/tags/v1")
-	warteBis(t, "Tag-Lauf v1", func() bool { p, _ := letzterLauf(s, "app", "tags/v1"); return p != nil && p.Status == "success" })
+	warteBis(t, "tag pipeline v1", func() bool { p, _ := letzterLauf(s, "app", "tags/v1"); return p != nil && p.Status == "success" })
 	if p, jobs := letzterLauf(s, "app", "tags/v1"); p.Unvertraut || !jobs["x"].Vertraut {
-		t.Fatalf("Tag auf main gilt nicht als vertraut: %+v", p)
+		t.Fatalf("tag on main not counted as trusted: %+v", p)
 	}
 	_ = r
 	// Lauf per Hand auf einem reservierten Namen gibt es nicht.
-	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/laeufe", testToken, `{"ref":"tags/v9"}`); c != 422 {
-		t.Fatalf("Lauf per Hand auf tags/v9: %d", c)
+	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/pipelines", testToken, `{"ref":"tags/v9"}`); c != 422 {
+		t.Fatalf("manual pipeline on tags/v9: %d", c)
 	}
 }
 
@@ -71,7 +71,7 @@ func TestRunnerMeldungenBrauchenDenSchein(t *testing.T) {
 	g := steuerRunner(t, ts, func(*Job) int { return 0 })
 	pushKonfig(t, ts, "app", "agent/a", ".gitlab-ci.yml", "x: { image: alpine:3.22, script: echo x }\n")
 	var job *Job
-	warteBis(t, "Job vergeben", func() bool {
+	warteBis(t, "job assigned", func() bool {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		for _, j := range g.jobs {
@@ -94,10 +94,10 @@ func TestRunnerMeldungenBrauchenDenSchein(t *testing.T) {
 	melden("/done", `{"runner":"zug","attempt":1,"exit":0}`, "falsch")
 	time.Sleep(100 * time.Millisecond)
 	if p, jobs := letzterLauf(s, "app", "agent/a"); p.Status != "running" || jobs["x"].Status != "running" {
-		t.Fatalf("fremder Runner hat den Job beendet: %s", jobs["x"].Status)
+		t.Fatalf("foreign runner finished the job: %s", jobs["x"].Status)
 	}
 	if b, _ := os.ReadFile(s.logPath(job.ID)); strings.Contains(string(b), "gefälscht") {
-		t.Fatal("fremder Runner hat ins Log geschrieben")
+		t.Fatal("foreign runner wrote to the log")
 	}
 	// Name „zug“ mit anderem Token: abgelehnt.
 	req, _ := http.NewRequest("GET", ts+"/runner/connect?name=zug&slots=1", nil)
@@ -108,10 +108,10 @@ func TestRunnerMeldungenBrauchenDenSchein(t *testing.T) {
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("Runner-Name mit fremdem Token übernommen: %d", resp.StatusCode)
+		t.Fatalf("runner name taken over with a foreign token: %d", resp.StatusCode)
 	}
 	g.freigeben(t, ts)
-	warteBis(t, "Lauf fertig", func() bool { p, _ := letzterLauf(s, "app", "agent/a"); return p.Status == "success" })
+	warteBis(t, "pipeline done", func() bool { p, _ := letzterLauf(s, "app", "agent/a"); return p.Status == "success" })
 }
 
 // Runner mit einem Token „nur Branches“ bekommen keine vertrauten Jobs.
@@ -127,7 +127,7 @@ func TestRunnerTokenNurBranches(t *testing.T) {
 	mainOK, zweigOK := s.passt(j, ri), s.passt(zweig, ri)
 	s.mu.Unlock()
 	if mainOK || !zweigOK {
-		t.Fatal("Runner mit Token nur-branches: main-Job angenommen oder Branch-Job abgelehnt")
+		t.Fatal("runner with branches-only token: main job accepted or branch job rejected")
 	}
 }
 
@@ -145,21 +145,21 @@ func TestRepoLoeschenNimmtAllesMit(t *testing.T) {
 	verschluesseln(k, &anderes, []byte("bleibt"))
 	s.geheimnisse.setzen(e)
 	s.geheimnisse.setzen(anderes)
-	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/zeitplaene", admin, `{"ref":"main","cron":"0 3 * * *"}`); c != 200 {
+	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/schedules", admin, `{"ref":"main","cron":"0 3 * * *"}`); c != 200 {
 		t.Fatalf("Zeitplan: %d %s", c, b)
 	}
-	anfrage(t, "PUT", ts.URL+"/api/repos/app/einstellungen", admin, `{"freigaben":1}`)
+	anfrage(t, "PUT", ts.URL+"/api/repos/app/settings", admin, `{"approvals":1}`)
 	if c, b := anfrage(t, "DELETE", ts.URL+"/api/repos/app", admin, ""); c != 200 {
-		t.Fatalf("Löschen: %d %s", c, b)
+		t.Fatalf("delete: %d %s", c, b)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.zeitplaene) != 0 || s.einstellungen["app"] != nil {
-		t.Fatal("Zeitpläne oder Regeln überleben das Löschen")
+		t.Fatal("schedules or rules survive deletion")
 	}
 	rest := s.geheimnisse.lies()
 	if len(rest) != 1 || rest[0].Repo != "anderes" {
-		t.Fatalf("Secrets nach dem Löschen: %+v", rest)
+		t.Fatalf("secrets after deletion: %+v", rest)
 	}
 }
 
@@ -179,31 +179,31 @@ func TestExtendsInDerBreiteBleibtSchnell(t *testing.T) {
 	select {
 	case err := <-fertig:
 		if err != nil {
-			t.Fatalf("Datei abgelehnt: %v", err)
+			t.Fatalf("file rejected: %v", err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("extends-Auflösung braucht zu lange")
+		t.Fatal("extends resolution takes too long")
 	}
 }
 
 func TestLaufVariablenUndKlartext(t *testing.T) {
 	if laufVariablenPruefen("agent/x", map[string]string{"MODUS": "voll"}, false) != nil {
-		t.Error("harmlose Variable auf einem Branch abgelehnt")
+		t.Error("harmless variable rejected on a branch")
 	}
 	if laufVariablenPruefen("main", map[string]string{"MODUS": "voll"}, false) == nil {
-		t.Error("Variable auf main ohne admin angenommen")
+		t.Error("variable on main accepted without admin")
 	}
 	for _, n := range []string{"CI", "CI_COMMIT_BRANCH", "SAGA_REF", "node_options", "GIT_CONFIG_COUNT", "ANSIBLE_SSH_ARGS", "PERL5OPT", "PYTHONSTARTUP", "HTTPS_PROXY", "DOCKER_HOST"} {
 		if laufVariablenPruefen("agent/x", map[string]string{n: "x"}, true) == nil {
-			t.Errorf("%s angenommen", n)
+			t.Errorf("%s accepted", n)
 		}
 	}
 	if !klartextMitToken("http://gitlab.firma.de/a.git", "t") || klartextMitToken("https://gitlab.firma.de/a.git", "t") ||
 		klartextMitToken("http://gitlab.firma.de/a.git", "") || klartextMitToken("http://127.0.0.1:3000/a.git", "t") {
-		t.Error("klartextMitToken falsch")
+		t.Error("klartextMitToken wrong")
 	}
 	if nurHost("https://chat.firma.de/hooks/geheimer-pfad") != "https://chat.firma.de/…" {
-		t.Error("nurHost zeigt den Pfad")
+		t.Error("nurHost shows the path")
 	}
 }
 
@@ -211,17 +211,17 @@ func TestLaufVariablenUndKlartext(t *testing.T) {
 func TestSicherungManifestWirdGeprueft(t *testing.T) {
 	ordner := t.TempDir()
 	for m, grund := range map[string]string{
-		`{"dateien":{"manifest.json":""},"repos":{}}`: "Prüfsumme",
-		`{"dateien":{},"repos":{"../../boese":"x"}}`:  "ungültiger Repo-Name",
+		`{"files":{"manifest.json":""},"repos":{}}`: "checksum",
+		`{"files":{},"repos":{"../../boese":"x"}}`:  "invalid repo name",
 	} {
 		var mf map[string]any
 		if json.Unmarshal([]byte(m), &mf) != nil {
-			t.Fatal("Testdaten kaputt")
+			t.Fatal("test data broken")
 		}
 		archiv := filepath.Join(ordner, "s.tar.gz")
 		tarMitManifest(t, archiv, m)
 		if _, err := sicherungAuspacken(archiv, t.TempDir()); err == nil || !strings.Contains(err.Error(), grund) {
-			t.Errorf("Manifest %s: erwartet Fehler mit %q, bekommen %v", m, grund, err)
+			t.Errorf("manifest %s: expected error with %q, got %v", m, grund, err)
 		}
 	}
 }
@@ -251,34 +251,34 @@ func TestRepoAnlegenPerPushNurAdmin(t *testing.T) {
 	c := exec.Command("git", "-C", work, "push", "-q", ts.URL+"/git/neu.git", "main")
 	c.Env = append(os.Environ(), gitAuthEnv(testToken)...)
 	if out, err := c.CombinedOutput(); err == nil {
-		t.Fatalf("Repo ohne admin per Push angelegt: %s", out)
+		t.Fatalf("repo created by push without admin: %s", out)
 	}
 	if _, err := os.Stat(s.repoDir("neu")); err == nil {
-		t.Fatal("Repo-Ordner trotz Ablehnung angelegt")
+		t.Fatal("repo directory created despite rejection")
 	}
 	c = exec.Command("git", "-C", work, "push", "-q", ts.URL+"/git/neu.git", "main")
 	c.Env = append(os.Environ(), gitAuthEnv(admin)...)
 	if out, err := c.CombinedOutput(); err != nil {
-		t.Fatalf("admin legt Repo nicht an: %v %s", err, out)
+		t.Fatalf("admin does not create repo: %v %s", err, out)
 	}
 }
 
 // Tokens mit Schreibrecht sind entweder persönlich (Besitzer) oder ausdrücklich Maschine.
 func TestSchreibTokenBrauchtBesitzerOderMaschine(t *testing.T) {
 	s, ts, admin := adminServer(t)
-	writeNutzer(filepath.Join(s.dataDir, "nutzer.json"), []nutzer{{Name: "anna", Handle: zufall(32), Erstellt: time.Now()}})
-	if c, _ := anfrage(t, "POST", ts.URL+"/api/tokens", admin, `{"name":"x0","rollen":["schreiben"],"besitzer":"gibtsnicht"}`); c != 422 {
-		t.Errorf("Token für unbekannten Benutzer: %d", c)
+	writeNutzer(filepath.Join(s.dataDir, "users.json"), []nutzer{{Name: "anna", Handle: zufall(32), Erstellt: time.Now()}})
+	if c, _ := anfrage(t, "POST", ts.URL+"/api/tokens", admin, `{"name":"x0","roles":["write"],"owner":"gibtsnicht"}`); c != 422 {
+		t.Errorf("token for unknown user: %d", c)
 	}
 	for body, want := range map[string]int{
-		`{"name":"x1","rollen":["schreiben"]}`:                                   422,
-		`{"name":"x2","rollen":["schreiben"],"besitzer":"anna","maschine":true}`: 422,
-		`{"name":"x3","rollen":["schreiben"],"besitzer":"anna"}`:                 200,
-		`{"name":"x4","rollen":["schreiben"],"maschine":true}`:                   200,
-		`{"name":"x5","rollen":["runner"],"nur_branches":true}`:                  200,
+		`{"name":"x1","roles":["write"]}`:                               422,
+		`{"name":"x2","roles":["write"],"owner":"anna","machine":true}`: 422,
+		`{"name":"x3","roles":["write"],"owner":"anna"}`:                200,
+		`{"name":"x4","roles":["write"],"machine":true}`:                200,
+		`{"name":"x5","roles":["runner"],"branches_only":true}`:         200,
 	} {
 		if c, b := anfrage(t, "POST", ts.URL+"/api/tokens", admin, body); c != want {
-			t.Errorf("%s: %d statt %d (%s)", body, c, want, b)
+			t.Errorf("%s: %d instead of %d (%s)", body, c, want, b)
 		}
 	}
 }
@@ -311,18 +311,18 @@ func TestSecretsNichtAnDienste(t *testing.T) {
 func TestPusherBleibtBeiOffenemMR(t *testing.T) {
 	s, _ := newTestServer(t, t.TempDir())
 	s.mu.Lock()
-	s.pusher = map[string][]string{"app/agent/a": {"nutzer:anna"}, "app/agent/b": {"nutzer:anna"}}
-	s.mrs = append(s.mrs, &MergeRequest{Repo: "app", Branch: "agent/a", Status: "offen"})
+	s.pusher = map[string][]string{"app/agent/a": {"user:anna"}, "app/agent/b": {"user:anna"}}
+	s.mrs = append(s.mrs, &MergeRequest{Repo: "app", Branch: "agent/a", Status: "open"})
 	s.mu.Unlock()
 	s.nachPush("app", map[string]string{"refs/heads/agent/a": "1", "refs/heads/agent/b": "2"}, map[string]string{}, "")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.pusher["app/agent/a"]) != 1 || s.pusher["app/agent/b"] != nil {
-		t.Fatalf("Pusher nach Löschen: %v", s.pusher)
+		t.Fatalf("pushers after deletion: %v", s.pusher)
 	}
 	m := s.mrs[len(s.mrs)-1]
-	if !s.beteiligt(m, "nutzer:anna") {
-		t.Fatal("anna gilt nicht mehr als beteiligt")
+	if !s.beteiligt(m, "user:anna") {
+		t.Fatal("anna no longer counts as involved")
 	}
 }
 
@@ -330,11 +330,11 @@ func TestPusherBleibtBeiOffenemMR(t *testing.T) {
 func TestLDAPAusfallIstKeinAustritt(t *testing.T) {
 	c := &ldapKonfig{URL: "ldaps://127.0.0.1:1"} // nicht erreichbar
 	if c.berechtigt("anna") || c.sicherWeg("anna") {
-		t.Fatal("Ausfall als Austritt gemerkt")
+		t.Fatal("outage remembered as leaving")
 	}
 	c.gemerkt = map[string]ldapMerker{"bob": {false, time.Now()}}
 	if !c.sicherWeg("bob") {
-		t.Fatal("gemerkter Austritt nicht erkannt")
+		t.Fatal("remembered leaving not detected")
 	}
 }
 
@@ -352,13 +352,13 @@ func TestErsterMainPushNurAdmin(t *testing.T) {
 		return err
 	}
 	if err := push(admin, "master"); err != nil { // Repo wie nach einem Import: ohne main
-		t.Fatalf("admin legt Repo an: %v", err)
+		t.Fatalf("admin creates repo: %v", err)
 	}
 	if push(testToken, "master:main") == nil {
-		t.Fatal("erster main-Push ohne admin angenommen")
+		t.Fatal("first main push accepted without admin")
 	}
 	if err := push(admin, "master:main"); err != nil {
-		t.Fatalf("erster main-Push mit admin: %v", err)
+		t.Fatalf("first main push with admin: %v", err)
 	}
 }
 
@@ -369,8 +369,8 @@ func TestUnzugeordnetesTokenSperrtFreigaben(t *testing.T) {
 	defer s.mu.Unlock()
 	s.pusher = map[string][]string{"app/agent/a": {unzugeordnet + "altes-token"}}
 	m := &MergeRequest{Repo: "app", Branch: "agent/a", Autor: "x"}
-	if !s.beteiligt(m, "nutzer:anna") {
-		t.Fatal("Push mit unzugeordnetem Token sperrt Freigaben nicht")
+	if !s.beteiligt(m, "user:anna") {
+		t.Fatal("push with unassigned token does not block approvals")
 	}
 }
 
@@ -384,7 +384,7 @@ func TestSicherungPruefenAusserhalbEinesRepos(t *testing.T) {
 	}
 	t.Chdir(t.TempDir())
 	if _, err := sicherungAuspacken(ziel, t.TempDir()); err != nil {
-		t.Fatalf("prüfen außerhalb eines Repos: %v", err)
+		t.Fatalf("check outside a repo: %v", err)
 	}
 }
 

@@ -41,7 +41,7 @@ func qaLandRepo(t *testing.T, ts *httptest.Server, work string) {
 }
 
 func qaRepoToken(t *testing.T, s *Server) string {
-	return tokenDazu(t, s, tokenEintrag{Name: "agent-qa", Rollen: []string{"schreiben"}, Repos: []string{"probe"}, Maschine: true})
+	return tokenDazu(t, s, tokenEintrag{Name: "agent-qa", Rollen: []string{"write"}, Repos: []string{"probe"}, Maschine: true})
 }
 
 func TestQaSagaLandExitCodesMitRepoToken(t *testing.T) {
@@ -52,7 +52,7 @@ func TestQaSagaLandExitCodesMitRepoToken(t *testing.T) {
 			}
 			return qaRepoToken(t, s)
 		}
-		t.Run(art+"/gelandet", func(t *testing.T) {
+		t.Run(art+"/landed", func(t *testing.T) {
 			s, ts, work := setup(t)
 			defer fakeRunner(t, ts.URL, 0)()
 			qaLandRepo(t, ts, work)
@@ -61,16 +61,16 @@ func TestQaSagaLandExitCodesMitRepoToken(t *testing.T) {
 			commitFile(t, work, "g.txt", "g\n", "g")
 			git(t, work, "push", "-q", "saga", "agent/g")
 			code, out, errOut := qaSagaLand(t, work, tok, "-server", ts.URL, "-timeout", "20", "agent/g")
-			if code != 0 || !strings.Contains(out, "✓ gelandet") {
-				t.Fatalf("Exit %d statt 0\n%s\n%s", code, out, errOut)
+			if code != 0 || !strings.Contains(out, "✓ landed") {
+				t.Fatalf("exit %d instead of 0\n%s\n%s", code, out, errOut)
 			}
 			// abgelehnt: derselbe Branch ist schon in main.
 			code, out, errOut = qaSagaLand(t, work, tok, "-server", ts.URL, "-timeout", "20", "agent/g")
-			if code != 6 || !strings.Contains(out, "✗ abgelehnt") {
-				t.Fatalf("erneut landen: Exit %d statt 6\n%s\n%s", code, out, errOut)
+			if code != 6 || !strings.Contains(out, "✗ rejected") {
+				t.Fatalf("land again: exit %d instead of 6\n%s\n%s", code, out, errOut)
 			}
 		})
-		t.Run(art+"/rot", func(t *testing.T) {
+		t.Run(art+"/failed", func(t *testing.T) {
 			s, ts, work := setup(t)
 			defer fakeRunner(t, ts.URL, 1)()
 			qaLandRepo(t, ts, work)
@@ -79,8 +79,8 @@ func TestQaSagaLandExitCodesMitRepoToken(t *testing.T) {
 			commitFile(t, work, "r.txt", "r\n", "r")
 			git(t, work, "push", "-q", "saga", "agent/r")
 			code, out, errOut := qaSagaLand(t, work, tok, "-server", ts.URL, "-timeout", "20", "agent/r")
-			if code != 1 || !strings.Contains(out, "✗ rot") || !strings.Contains(out, "saga wait -repo probe") {
-				t.Fatalf("Exit %d statt 1\n%s\n%s", code, out, errOut)
+			if code != 1 || !strings.Contains(out, "✗ failed") || !strings.Contains(out, "saga wait -repo probe") {
+				t.Fatalf("exit %d instead of 1\n%s\n%s", code, out, errOut)
 			}
 		})
 		for _, nachziehen := range []string{"false", "true"} {
@@ -90,7 +90,7 @@ func TestQaSagaLandExitCodesMitRepoToken(t *testing.T) {
 				qaLandRepo(t, ts, work)
 				tok := tokenFuer(s)
 				s.mu.Lock()
-				exec.Command("git", "-C", s.repoDir("probe"), "config", "saga.direkt", "true").Run()
+				exec.Command("git", "-C", s.repoDir("probe"), "config", "saga.direct", "true").Run()
 				s.mu.Unlock()
 				git(t, work, "checkout", "-q", "-b", "agent/k")
 				commitFile(t, work, "x.txt", "branch\n", "Branch ändert x")
@@ -99,9 +99,9 @@ func TestQaSagaLandExitCodesMitRepoToken(t *testing.T) {
 				commitFile(t, work, "x.txt", "main\n", "main ändert x")
 				git(t, work, "push", "-q", "saga", "main")
 				git(t, work, "checkout", "-q", "agent/k")
-				code, out, errOut := qaSagaLand(t, work, tok, "-server", ts.URL, "-timeout", "20", "-nachziehen="+nachziehen, "agent/k")
-				if code != 5 || !strings.Contains(out, "konflikt") {
-					t.Fatalf("Exit %d statt 5\n%s\n%s", code, out, errOut)
+				code, out, errOut := qaSagaLand(t, work, tok, "-server", ts.URL, "-timeout", "20", "-sync="+nachziehen, "agent/k")
+				if code != 5 || !strings.Contains(out, "conflict") {
+					t.Fatalf("exit %d instead of 5\n%s\n%s", code, out, errOut)
 				}
 			})
 		}
@@ -113,8 +113,8 @@ func TestQaSagaLandExitCodesMitRepoToken(t *testing.T) {
 			commitFile(t, work, "t.txt", "t\n", "t")
 			git(t, work, "push", "-q", "saga", "agent/t")
 			code, out, errOut := qaSagaLand(t, work, tok, "-server", ts.URL, "-timeout", "1", "agent/t")
-			if code != 3 || !strings.Contains(out, "läuft noch") {
-				t.Fatalf("Exit %d statt 3\n%s\n%s", code, out, errOut)
+			if code != 3 || !strings.Contains(out, "still running") {
+				t.Fatalf("exit %d instead of 3\n%s\n%s", code, out, errOut)
 			}
 		})
 	}
@@ -159,19 +159,19 @@ func TestQaLandungFremderReposNichtLesbar(t *testing.T) {
 	getJSON(t, ts.URL+"/api/landings/"+lB.ID+"/wait?timeout=20", &rB)
 	idA, idB := rA.Landing.ID, rB.Landing.ID
 	if idA == "" || idB == "" || rB.Landing.Repo != "fremd" {
-		t.Fatalf("Landungen nicht angelegt: %+v / %+v", rA.Landing, rB.Landing)
+		t.Fatalf("landings not created: %+v / %+v", rA.Landing, rB.Landing)
 	}
 	tokA := qaRepoToken(t, s)
 
 	// Erlaubt: eigene Landung unter dem eigenen Repo.
 	if c, b := qaRaw(t, ts.URL, "/api/repos/probe/landings/"+idA+"/wait?timeout=0", tokA); c != 200 || !strings.Contains(b, `"repo":"probe"`) {
-		t.Fatalf("eigene Landung: %d %s", c, b)
+		t.Fatalf("own landing: %d %s", c, b)
 	}
 	// Unbekannte und fremde Landung unter dem eigenen Repo: gleiche Antwort (kein Orakel).
 	cU, bU := qaRaw(t, ts.URL, "/api/repos/probe/landings/l999999/wait?timeout=0", tokA)
 	cF, bF := qaRaw(t, ts.URL, "/api/repos/probe/landings/"+idB+"/wait?timeout=0", tokA)
 	if cF != 404 || cU != cF || bU != bF {
-		t.Errorf("fremde Landung unter eigenem Repo: %d %q, unbekannte: %d %q", cF, bF, cU, bU)
+		t.Errorf("foreign landing under own repo: %d %q, unknown: %d %q", cF, bF, cU, bU)
 	}
 	gesperrt := []string{
 		"/api/repos/fremd/landings/" + idB + "/wait?timeout=0",
@@ -196,12 +196,12 @@ func TestQaLandungFremderReposNichtLesbar(t *testing.T) {
 		// 200 mit HTML ist die Oberfläche (SPA), Weiterleitungen nennen nur den Pfad –
 		// gesperrt heißt: kein Landungs-JSON.
 		if strings.Contains(b, `"landing"`) || strings.Contains(b, `"repo":"fremd"`) || strings.Contains(b, "geheimer-zweig") {
-			t.Errorf("%s mit Repo-Token für probe: %d %s", p, c, b)
+			t.Errorf("%s with repo token for probe: %d %s", p, c, b)
 		}
 		if c >= 300 && c < 400 {
 			// Weiterleitung nachgehen wie ein Client – darf ebenfalls nichts liefern.
 			if c2, b2 := qaGetFollow(t, ts.URL+p, tokA); strings.Contains(b2, `"landing"`) || strings.Contains(b2, `"repo":"fremd"`) {
-				t.Errorf("%s nach Weiterleitung: %d %s", p, c2, b2)
+				t.Errorf("%s after redirect: %d %s", p, c2, b2)
 			}
 		}
 	}
@@ -210,29 +210,29 @@ func TestQaLandungFremderReposNichtLesbar(t *testing.T) {
 	for _, id := range []string{idA, idB} {
 		var r landRes
 		getJSON(t, ts.URL+"/api/landings/"+id+"/wait?timeout=0", &r)
-		if r.Landing.ID != id || r.Landing.Status != "gelandet" {
-			t.Errorf("alte Route mit vollem Token für %s: %+v", id, r.Landing)
+		if r.Landing.ID != id || r.Landing.Status != "landed" {
+			t.Errorf("old route with full token for %s: %+v", id, r.Landing)
 		}
 	}
 	var liste []Landing
 	getJSON(t, ts.URL+"/api/landings", &liste)
 	if len(liste) < 2 {
-		t.Errorf("Liste mit vollem Token: %d Einträge", len(liste))
+		t.Errorf("list with full token: %d entries", len(liste))
 	}
 	if c, _ := qaRaw(t, ts.URL, "/api/repos/fremd/landings/"+idB+"/wait?timeout=0", testToken); c != 200 {
-		t.Errorf("neue Route, volles Token, passendes Repo: %d", c)
+		t.Errorf("new route, full token, matching repo: %d", c)
 	}
 	if c, _ := qaRaw(t, ts.URL, "/api/repos/fremd/landings/"+idA+"/wait?timeout=0", testToken); c != 404 {
-		t.Errorf("neue Route, volles Token, falsches Repo: %d", c)
+		t.Errorf("new route, full token, wrong repo: %d", c)
 	}
 	// Ohne Token gar nichts.
 	if c, _ := qaRaw(t, ts.URL, "/api/repos/probe/landings/"+idA+"/wait?timeout=0", ""); c != 401 {
-		t.Errorf("ohne Token: %d", c)
+		t.Errorf("without token: %d", c)
 	}
 	// Nur-Lese-Token für probe: darf das Ergebnis sehen (GET).
-	tokL := tokenDazu(t, s, tokenEintrag{Name: "leser-qa", Rollen: []string{"lesen"}, Repos: []string{"probe"}, Maschine: true})
+	tokL := tokenDazu(t, s, tokenEintrag{Name: "leser-qa", Rollen: []string{"read"}, Repos: []string{"probe"}, Maschine: true})
 	if c, _ := qaRaw(t, ts.URL, "/api/repos/probe/landings/"+idA+"/wait?timeout=0", tokL); c != 200 {
-		t.Errorf("Lese-Token für probe: %d", c)
+		t.Errorf("read token for probe: %d", c)
 	}
 }
 
@@ -255,7 +255,7 @@ func qaFakeLandServer(t *testing.T, warte http.HandlerFunc) *httptest.Server {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" && r.URL.Path == "/api/repos/probe/land" {
 			w.WriteHeader(202)
-			io.WriteString(w, `{"id":"l7","repo":"probe","branch":"agent/x","sha":"0123456789abcdef","target":"main","status":"wartet"}`)
+			io.WriteString(w, `{"id":"l7","repo":"probe","branch":"agent/x","sha":"0123456789abcdef","target":"main","status":"waiting"}`)
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/wait") {
@@ -271,11 +271,11 @@ func qaFakeLandServer(t *testing.T, warte http.HandlerFunc) *httptest.Server {
 func qaSauber(t *testing.T, was, s string) {
 	t.Helper()
 	if !utf8.ValidString(s) {
-		t.Errorf("%s: kein gültiges UTF-8: %q", was, s)
+		t.Errorf("%s: not valid UTF-8: %q", was, s)
 	}
 	for _, c := range s {
 		if (c < 0x20 && c != '\n' && c != '\t') || c == 0x7f || (c >= 0x80 && c < 0xa0) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) {
-			t.Errorf("%s: Steuerzeichen %U in %q", was, c, s)
+			t.Errorf("%s: control character %U in %q", was, c, s)
 			return
 		}
 	}
@@ -315,10 +315,10 @@ func TestQaSagaLandMeldetKaputteAntwortVerstaendlich(t *testing.T) {
 			ts := qaFakeLandServer(t, f.h)
 			code, out, errOut := qaSagaLand(t, work, "saga_qa_unecht", "-server", ts.URL, "-repo", "probe", "-timeout", "2", "agent/x")
 			if code != 4 {
-				t.Errorf("Exit %d statt 4\n%s\n%s", code, out, errOut)
+				t.Errorf("exit %d instead of 4\n%s\n%s", code, out, errOut)
 			}
 			if !strings.Contains(errOut, f.status) || !strings.Contains(errOut, "l7") {
-				t.Errorf("Meldung ohne %q oder Landungs-ID: %q", f.status, errOut)
+				t.Errorf("message without %q or landing ID: %q", f.status, errOut)
 			}
 			t.Logf("stderr: %q", errOut)
 			qaSauber(t, "stderr", errOut)
@@ -333,7 +333,7 @@ func TestQaSagaLandMeldetKaputteAntwortVerstaendlich(t *testing.T) {
 		ln.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == "POST" {
 				w.WriteHeader(202)
-				io.WriteString(w, `{"id":"l7","repo":"probe","branch":"agent/x","sha":"0123456789abcdef","target":"main","status":"wartet"}`)
+				io.WriteString(w, `{"id":"l7","repo":"probe","branch":"agent/x","sha":"0123456789abcdef","target":"main","status":"waiting"}`)
 				return
 			}
 			if hj, ok := w.(http.Hijacker); ok {
@@ -350,8 +350,8 @@ func TestQaSagaLandMeldetKaputteAntwortVerstaendlich(t *testing.T) {
 		go func() { <-zu; ln.Listener.Close() }()
 		code, out, errOut := qaSagaLand(t, work, "saga_qa_unecht", "-server", ln.URL, "-repo", "probe", "-timeout", "3", "agent/x")
 		t.Logf("stderr: %q", errOut)
-		if code != 4 || !strings.Contains(errOut, "nicht erreichbar") || !strings.Contains(errOut, "l7") {
-			t.Errorf("Exit %d\n%s\n%s", code, out, errOut)
+		if code != 4 || !strings.Contains(errOut, "not reachable") || !strings.Contains(errOut, "l7") {
+			t.Errorf("exit %d\n%s\n%s", code, out, errOut)
 		}
 		qaSauber(t, "stderr", errOut)
 	})

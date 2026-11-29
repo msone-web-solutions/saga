@@ -13,7 +13,7 @@ import (
 func TestLDAPAnmeldung(t *testing.T) {
 	url := os.Getenv("SAGA_LDAP_TEST")
 	if url == "" {
-		t.Skip("SAGA_LDAP_TEST nicht gesetzt")
+		t.Skip("SAGA_LDAP_TEST not set")
 	}
 	s, _ := newTestServer(t, t.TempDir())
 	s.konten.ldap = &ldapKonfig{URL: url, Basis: "ou=users,dc=firma,dc=test", Filter: "(uid=%s)",
@@ -25,23 +25,23 @@ func TestLDAPAnmeldung(t *testing.T) {
 		name, pw string
 		code     int
 	}{{"anna", "falsch-falsch", 401}, {"anna", "", 401}, {"anna*", "annapw123", 401}, {"gibtsnicht", "x", 401}, {"anna", "annapw123", 200}} {
-		if code, _, _ := b.tun("POST", "/auth/anmelden", map[string]string{"name": fall.name, "passwort": fall.pw}, nil); code != fall.code {
-			t.Errorf("%s/%q: %d, erwartet %d", fall.name, fall.pw, code, fall.code)
+		if code, _, _ := b.tun("POST", "/auth/login", map[string]string{"name": fall.name, "password": fall.pw}, nil); code != fall.code {
+			t.Errorf("%s/%q: %d, expected %d", fall.name, fall.pw, code, fall.code)
 		}
 	}
 	n, ok := s.konten.nutzer.lies("anna")
 	if !ok || n.Quelle != "ldap" || n.PwHash != "" {
-		t.Fatalf("LDAP-Benutzer nicht übernommen: %+v", n)
+		t.Fatalf("LDAP user not taken over: %+v", n)
 	}
 	if code, _, _ := b.tun("GET", "/api/repos", nil, nil); code != 200 {
-		t.Fatalf("Sitzung nach LDAP-Anmeldung: %d", code)
+		t.Fatalf("session after LDAP login: %d", code)
 	}
-	if code, _, _ := b.tun("POST", "/auth/passwort", map[string]string{"alt": "annapw123", "neu": "neues-passwort-1"}, nil); code != 409 {
-		t.Fatalf("LDAP-Passwort in Saga änderbar: %d", code)
+	if code, _, _ := b.tun("POST", "/auth/password", map[string]string{"old": "annapw123", "new": "neues-passwort-1"}, nil); code != 409 {
+		t.Fatalf("LDAP password changeable in Saga: %d", code)
 	}
 	// Gruppe: wer nicht drin ist, kommt nicht rein.
 	s.konten.ldap.Gruppe = "cn=gibtsnicht,ou=users,dc=firma,dc=test"
-	if code, _, _ := neuerBrowser(t, ts.URL).tun("POST", "/auth/anmelden", map[string]string{"name": "bert", "passwort": "bertpw123"}, nil); code != 401 {
-		t.Fatalf("Anmeldung ohne Gruppe: %d", code)
+	if code, _, _ := neuerBrowser(t, ts.URL).tun("POST", "/auth/login", map[string]string{"name": "bert", "password": "bertpw123"}, nil); code != 401 {
+		t.Fatalf("login without group: %d", code)
 	}
 }

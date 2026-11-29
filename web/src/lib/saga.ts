@@ -1,16 +1,7 @@
-export const statusLabel: Record<string, string> = {
-    created: 'wartet auf Vorgänger',
-    manual: 'wartet auf Start',
-    queued: 'wartet',
-    running: 'läuft',
-    success: 'grün',
-    failed: 'rot',
-    canceled: 'abgebrochen',
-    superseded: 'überholt',
-    skipped: 'übersprungen',
-    gelandet: 'gelandet',
-    none: 'kein Lauf',
-};
+import { locale, statusText } from '@/lib/i18n';
+
+/** Status als Text in der gewählten Sprache (unbekannte Werte unverändert). */
+export const statusLabel = (status: string): string => statusText(status);
 
 export const statusClass: Record<string, string> = {
     created: 'text-muted-foreground',
@@ -22,7 +13,7 @@ export const statusClass: Record<string, string> = {
     canceled: 'text-muted-foreground',
     superseded: 'text-muted-foreground',
     skipped: 'text-muted-foreground',
-    gelandet: 'text-emerald-600 dark:text-emerald-400',
+    landed: 'text-emerald-600 dark:text-emerald-400',
     none: 'text-muted-foreground',
 };
 
@@ -31,15 +22,15 @@ export function ms(n: number): string {
         return `${Math.floor(n / 60000)} min ${Math.round((n % 60000) / 1000)} s`;
     }
 
-    return n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${n} ms`;
+    return n >= 1000 ? `${(n / 1000).toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s` : `${n} ms`;
 }
 
 export function clock(t: string): string {
-    return new Date(t).toLocaleTimeString('de-DE');
+    return new Date(t).toLocaleTimeString(locale());
 }
 
 export function when(t: string): string {
-    return new Date(t).toLocaleString('de-DE', {
+    return new Date(t).toLocaleString(locale(), {
         day: '2-digit',
         month: '2-digit',
         hour: '2-digit',

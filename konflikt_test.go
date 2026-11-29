@@ -21,20 +21,20 @@ func TestErbeSeitNurNachFrischemKonflikt(t *testing.T) {
 		s.landOrder = append(s.landOrder, id)
 	}
 	alt := jetzt.Add(-10 * time.Minute)
-	add("l1", "k", "konflikt", alt, fertig(time.Minute))
-	add("l2", "r", "rot", alt, fertig(time.Minute))
-	add("l3", "spaet", "konflikt", alt, fertig(2*time.Hour))
-	add("l4", "ewig", "konflikt", jetzt.Add(-3*time.Hour), fertig(time.Minute))
-	add("l5", "zweimal", "konflikt", alt, fertig(5*time.Minute))
-	add("l6", "zweimal", "gelandet", jetzt.Add(-time.Minute), fertig(0))
+	add("l1", "k", "conflict", alt, fertig(time.Minute))
+	add("l2", "r", "failed", alt, fertig(time.Minute))
+	add("l3", "spaet", "conflict", alt, fertig(2*time.Hour))
+	add("l4", "ewig", "conflict", jetzt.Add(-3*time.Hour), fertig(time.Minute))
+	add("l5", "zweimal", "conflict", alt, fertig(5*time.Minute))
+	add("l6", "zweimal", "landed", jetzt.Add(-time.Minute), fertig(0))
 
 	for branch, want := range map[string]time.Time{"k": alt, "r": jetzt, "spaet": jetzt, "ewig": jetzt, "zweimal": jetzt, "neu": jetzt} {
 		if got, _ := s.erbeSeit("probe", branch, jetzt); !got.Equal(want) {
-			t.Errorf("%s: Seit %v, erwartet %v", branch, got, want)
+			t.Errorf("%s: since %v, want %v", branch, got, want)
 		}
 	}
 	if got, _ := s.erbeSeit("anderes", "k", jetzt); !got.Equal(jetzt) {
-		t.Errorf("anderes Repo darf nichts erben: %v", got)
+		t.Errorf("another repo must not inherit anything: %v", got)
 	}
 }
 
@@ -54,10 +54,10 @@ func TestNachbesserungFaehrtVorJuengerenLandungen(t *testing.T) {
 	g := steuerRunner(t, ts.URL, func(j *Job) int { return 0 })
 	anmelden(t, ts, "a")
 	anmelden(t, ts, "k")
-	warteAuf(t, "a gelandet, k Konflikt", func() bool {
+	warteAuf(t, "a landed, k conflict", func() bool {
 		g.freigeben(t, ts.URL)
 		m := landungen(t, ts)
-		return m["a"].Status == "gelandet" && m["k"].Status == "konflikt"
+		return m["a"].Status == "landed" && m["k"].Status == "conflict"
 	})
 	ersteK := landungen(t, ts)["k"]
 
@@ -66,13 +66,13 @@ func TestNachbesserungFaehrtVorJuengerenLandungen(t *testing.T) {
 	commitFile(t, work, "d.txt", "d\n", "Agent d")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "d")
 	anmelden(t, ts, "d")
-	warteAuf(t, "d testet", func() bool { return landungen(t, ts)["d"].Status == "testet" })
+	warteAuf(t, "d testing", func() bool { return landungen(t, ts)["d"].Status == "testing" })
 
 	// k bessert nach: main mergen, Konflikt zugunsten von k lösen, neu anmelden.
 	git(t, work, "checkout", "-q", "k")
 	git(t, work, "fetch", "-q", ts.URL+"/git/probe.git", "main")
 	if _, err := gitTry(work, nil, "merge", "-q", "--no-edit", "FETCH_HEAD"); err == nil {
-		t.Fatal("Merge hätte kollidieren sollen")
+		t.Fatal("merge should have conflicted")
 	}
 	commitFile(t, work, "x.txt", "k\n", "Konflikt gelöst")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "k")
@@ -80,24 +80,24 @@ func TestNachbesserungFaehrtVorJuengerenLandungen(t *testing.T) {
 
 	warteAuf(t, "k vorn, d hinter k neu gebaut", func() bool {
 		m := landungen(t, ts)
-		return m["k"].Status == "testet" && m["d"].Status == "testet" && m["d"].Base == m["k"].Candidate
+		return m["k"].Status == "testing" && m["d"].Status == "testing" && m["d"].Base == m["k"].Candidate
 	})
 	if m := landungen(t, ts); !m["k"].Seit.Equal(ersteK.seit()) {
-		t.Fatalf("k hat die Wartezeit nicht geerbt: %v statt %v", m["k"].Seit, ersteK.seit())
+		t.Fatalf("k did not inherit the waiting time: %v instead of %v", m["k"].Seit, ersteK.seit())
 	}
-	warteAuf(t, "k und d gelandet", func() bool {
+	warteAuf(t, "k and d landed", func() bool {
 		g.freigeben(t, ts.URL)
 		m := landungen(t, ts)
-		return m["k"].Status == "gelandet" && m["d"].Status == "gelandet"
+		return m["k"].Status == "landed" && m["d"].Status == "landed"
 	})
 	dir := s.repoDir("probe")
 	if x := gitOutIn(dir, "show", "main:x.txt"); x != "k\n" {
-		t.Fatalf("x.txt auf main: %q", x)
+		t.Fatalf("x.txt on main: %q", x)
 	}
 	// Reihenfolge auf main: erst k, dann d (d wurde auf k gebaut).
 	m := landungen(t, ts)
 	if m["d"].Base != m["k"].Candidate || strings.TrimSpace(gitOutIn(dir, "rev-parse", "main")) != m["d"].Candidate {
-		t.Fatalf("erwartet main = d auf k: k=%s d-Basis=%s", short8(m["k"].Candidate), short8(m["d"].Base))
+		t.Fatalf("want main = d on k: k=%s d-base=%s", short8(m["k"].Candidate), short8(m["d"].Base))
 	}
 }
 
@@ -114,7 +114,7 @@ func TestLandZiehtMainNachUndNenntKonflikte(t *testing.T) {
 	git(t, work, "checkout", "-q", "-b", "a", "main")
 	commitFile(t, work, "x.txt", "a\n", "a ändert x")
 	git(t, work, "push", "-q", "saga", "a")
-	if r := land(t, ts, "a"); r.Landing.Status != "gelandet" {
+	if r := land(t, ts, "a"); r.Landing.Status != "landed" {
 		t.Fatalf("a: %+v", r.Landing)
 	}
 	git(t, work, "checkout", "-q", "-b", "k", "main")
@@ -130,23 +130,23 @@ func TestLandZiehtMainNachUndNenntKonflikte(t *testing.T) {
 		return string(out), c.ProcessState.ExitCode()
 	}
 	out, code := sagaLand()
-	if code != 5 || !strings.Contains(out, "Konflikt beim Mergen") || !strings.Contains(out, "x.txt") {
-		t.Fatalf("erwartet Exit 5 mit Konfliktliste, bekommen %d:\n%s", code, out)
+	if code != 5 || !strings.Contains(out, "conflicts merging") || !strings.Contains(out, "x.txt") {
+		t.Fatalf("want exit 5 with conflict list, got %d:\n%s", code, out)
 	}
 	if _, err := gitTry(work, nil, "rev-parse", "-q", "--verify", "MERGE_HEAD"); err != nil {
-		t.Fatal("Arbeitsordner steht nicht im Merge")
+		t.Fatal("work directory is not in a merge")
 	}
 	if !strings.Contains(out, "git push saga k") {
-		t.Fatalf("Anleitung ohne Push:\n%s", out)
+		t.Fatalf("instructions without push:\n%s", out)
 	}
 	commitFile(t, work, "x.txt", "a und k\n", "Konflikt gelöst")
 	git(t, work, "push", "-q", "saga", "k")
 	out, code = sagaLand()
-	if code != 0 || !strings.Contains(out, "gelandet") {
-		t.Fatalf("nach dem Auflösen erwartet gelandet, bekommen %d:\n%s", code, out)
+	if code != 0 || !strings.Contains(out, "landed") {
+		t.Fatalf("want landed after resolving, got %d:\n%s", code, out)
 	}
 	if x := gitOutIn(s.repoDir("probe"), "show", "main:x.txt"); x != "a und k\n" {
-		t.Fatalf("x.txt auf main: %q", x)
+		t.Fatalf("x.txt on main: %q", x)
 	}
 }
 
@@ -172,11 +172,11 @@ func TestLandZiehtNichtNachBeiUngesichertenAenderungen(t *testing.T) {
 	c.Dir = work
 	c.Env = append(os.Environ(), "SAGA_TEST_LAND=1", "SAGA_TEST_ARGS=-server "+ts.URL+" -timeout 20", "SAGA_TOKEN="+testToken)
 	out, _ := c.CombinedOutput()
-	if c.ProcessState.ExitCode() != 5 || !strings.Contains(string(out), "übersprungen") {
-		t.Fatalf("erwartet Exit 5 ohne Nachziehen:\n%s", out)
+	if c.ProcessState.ExitCode() != 5 || !strings.Contains(string(out), "sync skipped") {
+		t.Fatalf("want exit 5 without sync:\n%s", out)
 	}
 	if b, _ := os.ReadFile(work + "/x.txt"); string(b) != "halb fertig\n" {
-		t.Fatalf("Arbeitsordner verändert: %q", b)
+		t.Fatalf("work directory changed: %q", b)
 	}
 }
 
@@ -196,14 +196,14 @@ func TestUnionAusMainLoestAnhaengeKonflikte(t *testing.T) {
 		commitFile(t, work, "CHANGELOG", "eins\n"+b+"\n", b+" hängt an")
 		git(t, work, "push", "-q", url, b)
 	}
-	if r := land(t, ts, "a"); r.Landing.Status != "gelandet" {
+	if r := land(t, ts, "a"); r.Landing.Status != "landed" {
 		t.Fatalf("a: %+v", r.Landing)
 	}
-	if r := land(t, ts, "b"); r.Landing.Status != "gelandet" {
-		t.Fatalf("b trotz merge=union nicht gelandet: %+v", r.Landing)
+	if r := land(t, ts, "b"); r.Landing.Status != "landed" {
+		t.Fatalf("b not landed despite merge=union: %+v", r.Landing)
 	}
 	if x := gitOutIn(s.repoDir("probe"), "show", "main:CHANGELOG"); x != "eins\na\nb\n" {
-		t.Fatalf("CHANGELOG auf main: %q", x)
+		t.Fatalf("CHANGELOG on main: %q", x)
 	}
 	// c setzt sich union für andere.txt selbst – gilt nicht, weil die Regel aus main kommt.
 	for _, b := range []string{"c", "e"} {
@@ -214,11 +214,11 @@ func TestUnionAusMainLoestAnhaengeKonflikte(t *testing.T) {
 		commitFile(t, work, "andere.txt", "eins\n"+b+"\n", b+" hängt an")
 		git(t, work, "push", "-q", url, b)
 	}
-	if r := land(t, ts, "e"); r.Landing.Status != "gelandet" {
+	if r := land(t, ts, "e"); r.Landing.Status != "landed" {
 		t.Fatalf("e: %+v", r.Landing)
 	}
-	if r := land(t, ts, "c"); r.Landing.Status != "konflikt" {
-		t.Fatalf("c hätte mit seiner eigenen Regel nicht durchkommen dürfen: %+v", r.Landing)
+	if r := land(t, ts, "c"); r.Landing.Status != "conflict" {
+		t.Fatalf("c must not get through with its own rule: %+v", r.Landing)
 	}
 }
 
@@ -238,13 +238,13 @@ func TestVorfahrtHaeltJuengereAnDerselbenDatei(t *testing.T) {
 	g := steuerRunner(t, ts.URL, func(j *Job) int { return 0 })
 	anmelden(t, ts, "a")
 	anmelden(t, ts, "k")
-	warteAuf(t, "a gelandet, k Konflikt", func() bool {
+	warteAuf(t, "a landed, k conflict", func() bool {
 		g.freigeben(t, ts.URL)
 		m := landungen(t, ts)
-		return m["a"].Status == "gelandet" && m["k"].Status == "konflikt"
+		return m["a"].Status == "landed" && m["k"].Status == "conflict"
 	})
 	if m := landungen(t, ts); len(m["k"].KonfliktDateien) != 1 || m["k"].KonfliktDateien[0] != "x.txt" {
-		t.Fatalf("Konfliktdateien von k: %v", m["k"].KonfliktDateien)
+		t.Fatalf("conflict files of k: %v", m["k"].KonfliktDateien)
 	}
 
 	// d ändert x.txt an anderer Stelle (kein Textkonflikt), e eine andere Datei.
@@ -258,10 +258,10 @@ func TestVorfahrtHaeltJuengereAnDerselbenDatei(t *testing.T) {
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "e")
 	anmelden(t, ts, "d")
 	anmelden(t, ts, "e")
-	warteAuf(t, "e gelandet, d hält still", func() bool {
+	warteAuf(t, "e landed, d holds still", func() bool {
 		g.freigeben(t, ts.URL)
 		m := landungen(t, ts)
-		return m["e"].Status == "gelandet" && m["d"].Status == "wartet" && strings.Contains(m["d"].Note, "Vorfahrt für k")
+		return m["e"].Status == "landed" && m["d"].Status == "waiting" && strings.Contains(m["d"].Note, "priority for k")
 	})
 
 	// k bessert nach und landet; danach darf d.
@@ -271,12 +271,12 @@ func TestVorfahrtHaeltJuengereAnDerselbenDatei(t *testing.T) {
 	commitFile(t, work, "x.txt", "a und k\nzwei\ndrei\nvier\nfünf\nsechs\n", "Konflikt gelöst")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "k")
 	anmelden(t, ts, "k")
-	warteAuf(t, "k und d gelandet", func() bool {
+	warteAuf(t, "k and d landed", func() bool {
 		g.freigeben(t, ts.URL)
 		m := landungen(t, ts)
-		return m["k"].Status == "gelandet" && m["d"].Status == "gelandet"
+		return m["k"].Status == "landed" && m["d"].Status == "landed"
 	})
 	if x := gitOutIn(s.repoDir("probe"), "show", "main:x.txt"); x != "a und k\nzwei\ndrei\nvier\nfünf\nd\n" {
-		t.Fatalf("x.txt auf main: %q", x)
+		t.Fatalf("x.txt on main: %q", x)
 	}
 }

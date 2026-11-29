@@ -47,21 +47,21 @@ func TestQaTagVersetztUndAnnotiert(t *testing.T) {
 	}
 	git(t, work, "push", "-q", ts.URL+"/git/app.git", mainSHA+":refs/tags/v2")
 	if p := lauf("tags/v2", mainSHA); p.Unvertraut {
-		t.Fatal("Tag auf main gilt als unvertraut")
+		t.Fatal("tag on main counts as untrusted")
 	}
 	git(t, work, "push", "-q", "-f", ts.URL+"/git/app.git", boese+":refs/tags/v2")
 	if p := lauf("tags/v2", boese); !p.Unvertraut {
-		t.Fatal("versetzter Tag auf ungelandetem Code gilt als vertraut")
+		t.Fatal("moved tag on unlanded code counts as trusted")
 	}
 	git(t, work, "tag", "-a", "-m", "annotiert", "v3", boese)
 	git(t, work, "push", "-q", ts.URL+"/git/app.git", "refs/tags/v3")
 	if p := lauf("tags/v3", boese); !p.Unvertraut {
-		t.Fatal("annotierter Tag auf ungelandetem Code gilt als vertraut")
+		t.Fatal("annotated tag on unlanded code counts as trusted")
 	}
 	git(t, work, "tag", "-a", "-m", "annotiert", "v4", mainSHA)
 	git(t, work, "push", "-q", ts.URL+"/git/app.git", "refs/tags/v4")
 	if p := lauf("tags/v4", mainSHA); p.Unvertraut {
-		t.Fatal("annotierter Tag auf main gilt als unvertraut")
+		t.Fatal("annotated tag on main counts as untrusted")
 	}
 }
 
@@ -76,8 +76,8 @@ func TestQaFreigabeImBrowserNachPushMitToken(t *testing.T) {
 	anna, alt := neuesToken(), neuesToken()
 	l, _ := readTokens(data + "/tokens.json")
 	writeTokens(data+"/tokens.json", append(l,
-		tokenEintrag{Name: "anna-token", Rollen: []string{"schreiben"}, Hash: tokenHash(anna), Besitzer: "anna"},
-		tokenEintrag{Name: "alt", Rollen: []string{"schreiben"}, Hash: tokenHash(alt)}))
+		tokenEintrag{Name: "anna-token", Rollen: []string{"write"}, Hash: tokenHash(anna), Besitzer: "anna"},
+		tokenEintrag{Name: "alt", Rollen: []string{"write"}, Hash: tokenHash(alt)}))
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
 	pushKonfig(t, ts.URL, "app", "main", ".gitlab-ci.yml", "x: { image: alpine:3.22, script: echo x }\n")
@@ -85,8 +85,8 @@ func TestQaFreigabeImBrowserNachPushMitToken(t *testing.T) {
 	browserFuer := func(name string) *browser {
 		k := testKonto(t, data, name)
 		b := neuerBrowser(t, ts.URL)
-		if c, _, _ := b.tun("POST", "/auth/einrichten", map[string]string{"schluessel": k, "passwort": "ein-langes-passwort"}, nil); c != 200 {
-			t.Fatalf("einrichten %s: %d", name, c)
+		if c, _, _ := b.tun("POST", "/auth/setup", map[string]string{"key": k, "password": "ein-langes-passwort"}, nil); c != 200 {
+			t.Fatalf("setup %s: %d", name, c)
 		}
 		return b
 	}
@@ -97,26 +97,26 @@ func TestQaFreigabeImBrowserNachPushMitToken(t *testing.T) {
 	git(t, work, "checkout", "-q", "-b", "agent/v")
 	commitFile(t, work, "v.txt", "v\n", "von anna")
 	if out, err := qaPush(t, work, anna, "origin", "agent/v"); err != nil {
-		t.Fatalf("Push als anna: %v %s", err, out)
+		t.Fatalf("push as anna: %v %s", err, out)
 	}
 	git(t, work, "checkout", "-q", "-b", "agent/u", "main")
 	commitFile(t, work, "u.txt", "u\n", "mit Alt-Token")
 	if out, err := qaPush(t, work, alt, "origin", "agent/u"); err != nil {
-		t.Fatalf("Push mit Alt-Token: %v %s", err, out)
+		t.Fatalf("push with old token: %v %s", err, out)
 	}
 	for _, br := range []string{"agent/v", "agent/u"} {
-		if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs", testToken, `{"branch":"`+br+`","titel":"`+br+`"}`); c != 200 {
+		if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs", testToken, `{"branch":"`+br+`","title":"`+br+`"}`); c != 200 {
 			t.Fatalf("MR %s: %d %s", br, c, b)
 		}
 	}
-	if c, _, _ := annaB.tun("POST", "/api/repos/app/mrs/1/freigeben", map[string]string{}, nil); c != 403 {
-		t.Fatalf("anna gibt im Browser eigene Token-Commits frei: %d", c)
+	if c, _, _ := annaB.tun("POST", "/api/repos/app/mrs/1/approve", map[string]string{}, nil); c != 403 {
+		t.Fatalf("anna approves her own token commits in the browser: %d", c)
 	}
-	if c, _, _ := marcelB.tun("POST", "/api/repos/app/mrs/2/freigeben", map[string]string{}, nil); c != 403 {
-		t.Fatalf("Freigabe trotz Push mit unzugeordnetem Token: %d", c)
+	if c, _, _ := marcelB.tun("POST", "/api/repos/app/mrs/2/approve", map[string]string{}, nil); c != 403 {
+		t.Fatalf("approval despite push with unassigned token: %d", c)
 	}
-	if c, _, _ := marcelB.tun("POST", "/api/repos/app/mrs/1/freigeben", map[string]string{}, nil); c != 200 {
-		t.Fatalf("marcel kann annas MR nicht freigeben: %d", c)
+	if c, _, _ := marcelB.tun("POST", "/api/repos/app/mrs/1/approve", map[string]string{}, nil); c != 200 {
+		t.Fatalf("marcel cannot approve anna's MR: %d", c)
 	}
 }
 
@@ -159,23 +159,23 @@ func TestQaLDAPSitzungAusfallUndAustritt(t *testing.T) {
 	_, ts, c, data := qaLDAPServer(t)
 	k := testKonto(t, data, "lena")
 	b := neuerBrowser(t, ts.URL)
-	if code, _, _ := b.tun("POST", "/auth/einrichten", map[string]string{"schluessel": k, "passwort": "ein-langes-passwort"}, nil); code != 200 {
-		t.Fatalf("einrichten: %d", code)
+	if code, _, _ := b.tun("POST", "/auth/setup", map[string]string{"key": k, "password": "ein-langes-passwort"}, nil); code != 200 {
+		t.Fatalf("setup: %d", code)
 	}
-	l, _ := readNutzer(filepath.Join(data, "nutzer.json"))
+	l, _ := readNutzer(filepath.Join(data, "users.json"))
 	for i := range l {
 		if l[i].Name == "lena" {
 			l[i].Quelle = "ldap"
 		}
 	}
-	writeNutzer(filepath.Join(data, "nutzer.json"), l)
+	writeNutzer(filepath.Join(data, "users.json"), l)
 	for _, schritt := range []struct {
 		zustand string
 		code    int
 	}{{"drin", 200}, {"ausfall", 401}, {"drin", 200}, {"weg", 401}, {"drin", 401}} {
 		qaLDAPSetzen(c, "lena", schritt.zustand)
 		if code, _, _ := b.tun("GET", "/api/repos", nil, nil); code != schritt.code {
-			t.Fatalf("Verzeichnis %s: %d statt %d", schritt.zustand, code, schritt.code)
+			t.Fatalf("directory %s: %d instead of %d", schritt.zustand, code, schritt.code)
 		}
 	}
 }
@@ -199,18 +199,18 @@ func TestQaLDAPPasskeyNachAustritt(t *testing.T) {
 	credID := []byte("qa-passkey-0001")
 	b64 := base64.RawURLEncoding.EncodeToString
 	handle := zufall(32)
-	writeNutzer(filepath.Join(data, "nutzer.json"), []nutzer{{Name: "lena", Quelle: "ldap", Handle: handle, Erstellt: time.Now(),
+	writeNutzer(filepath.Join(data, "users.json"), []nutzer{{Name: "lena", Quelle: "ldap", Handle: handle, Erstellt: time.Now(),
 		Passkeys: []passkeyEintrag{{ID: b64(credID), Name: "qa", Erstellt: time.Now(),
 			Cred: webauthn.Credential{ID: credID, PublicKey: pk, AttestationType: "none", Flags: webauthn.CredentialFlags{UserPresent: true, UserVerified: true}}}}}})
 	zaehler := uint32(0)
 	anmelden := func() int {
 		t.Helper()
 		b := neuerBrowser(t, basis)
-		code, m, _ := b.tun("POST", "/auth/passkey/anmelden/start", nil, nil)
+		code, m, _ := b.tun("POST", "/auth/passkey/login/start", nil, nil)
 		if code != 200 {
 			t.Fatalf("start: %d %v", code, m)
 		}
-		challenge := m["optionen"].(map[string]any)["publicKey"].(map[string]any)["challenge"].(string)
+		challenge := m["options"].(map[string]any)["publicKey"].(map[string]any)["challenge"].(string)
 		cd, _ := json.Marshal(map[string]any{"type": "webauthn.get", "challenge": challenge, "origin": basis, "crossOrigin": false})
 		rp := sha256.Sum256([]byte("localhost"))
 		zaehler++
@@ -223,24 +223,24 @@ func TestQaLDAPPasskeyNachAustritt(t *testing.T) {
 			t.Fatal(err)
 		}
 		roh, _ := base64.RawURLEncoding.DecodeString(handle)
-		code, _, _ = b.tun("POST", "/auth/passkey/anmelden/ende", map[string]any{"id": b64(credID), "rawId": b64(credID), "type": "public-key",
+		code, _, _ = b.tun("POST", "/auth/passkey/login/finish", map[string]any{"id": b64(credID), "rawId": b64(credID), "type": "public-key",
 			"response": map[string]string{"clientDataJSON": b64(cd), "authenticatorData": b64(ad), "signature": b64(sig), "userHandle": b64(roh)}}, nil)
 		return code
 	}
 	qaLDAPSetzen(c, "lena", "drin")
 	if code := anmelden(); code != 200 {
-		t.Fatalf("Passkey-Anmeldung im Verzeichnis: %d (Gegenkontrolle des Test-Authenticators)", code)
+		t.Fatalf("passkey login in the directory: %d (cross-check of the test authenticator)", code)
 	}
 	qaLDAPSetzen(c, "lena", "weg")
 	if code := anmelden(); code != 401 {
-		t.Fatalf("Passkey-Anmeldung nach Austritt: %d", code)
+		t.Fatalf("passkey login after leaving: %d", code)
 	}
 }
 
 // Git über SSH: ein LDAP-Benutzer nach dem Austritt kommt nicht mehr an die Repos.
 func TestQaLDAPSSHNachAustritt(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
-		t.Skip("kein ssh")
+		t.Skip("no ssh")
 	}
 	s, ts, c, data := qaLDAPServer(t)
 	pushKonfig(t, ts.URL, "app", "main", ".gitlab-ci.yml", "x: { image: alpine:3.22, script: echo x }\n")
@@ -249,7 +249,7 @@ func TestQaLDAPSSHNachAustritt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeNutzer(filepath.Join(data, "nutzer.json"), []nutzer{{Name: "lena", Quelle: "ldap", Handle: zufall(32), Erstellt: time.Now(), SSHSchluessel: []sshSchluessel{k}}})
+	writeNutzer(filepath.Join(data, "users.json"), []nutzer{{Name: "lena", Quelle: "ldap", Handle: zufall(32), Erstellt: time.Now(), SSHSchluessel: []sshSchluessel{k}}})
 	addr, err := s.sshLauschen("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -263,11 +263,11 @@ func TestQaLDAPSSHNachAustritt(t *testing.T) {
 	}
 	qaLDAPSetzen(c, "lena", "drin")
 	if out, err := klonen(); err != nil {
-		t.Fatalf("Klonen im Verzeichnis: %v %s", err, out)
+		t.Fatalf("clone in the directory: %v %s", err, out)
 	}
 	qaLDAPSetzen(c, "lena", "weg")
-	if out, err := klonen(); err == nil || !strings.Contains(out, "gibt es nicht mehr") {
-		t.Fatalf("Klonen nach Austritt: %v %s", err, out)
+	if out, err := klonen(); err == nil || !strings.Contains(out, "no longer exists") {
+		t.Fatalf("clone after leaving: %v %s", err, out)
 	}
 }
 
@@ -310,7 +310,7 @@ func TestQaRunnerLebtUndNurBranchesUeberHTTP(t *testing.T) {
 	s.runners["zug"].LastSeen = alt
 	s.mu.Unlock()
 	lebt := func(tok string) {
-		req, _ := http.NewRequest("POST", ts.URL+"/runner/lebt?name=zug", nil)
+		req, _ := http.NewRequest("POST", ts.URL+"/runner/alive?name=zug", nil)
 		req.Header.Set("Authorization", "Bearer "+tok)
 		if resp, err := http.DefaultClient.Do(req); err == nil {
 			resp.Body.Close()
@@ -320,14 +320,14 @@ func TestQaRunnerLebtUndNurBranchesUeberHTTP(t *testing.T) {
 	s.mu.Lock()
 	if !s.runners["zug"].LastSeen.Equal(alt) {
 		s.mu.Unlock()
-		t.Fatal("Herzschlag mit fremdem Token angenommen")
+		t.Fatal("heartbeat with foreign token accepted")
 	}
 	s.mu.Unlock()
 	lebt(testToken)
 	s.mu.Lock()
 	if s.runners["zug"].LastSeen.Equal(alt) {
 		s.mu.Unlock()
-		t.Fatal("Herzschlag mit eigenem Token nicht angenommen (Gegenkontrolle)")
+		t.Fatal("heartbeat with own token not accepted (cross-check)")
 	}
 	s.mu.Unlock()
 
@@ -340,14 +340,14 @@ func TestQaRunnerLebtUndNurBranchesUeberHTTP(t *testing.T) {
 	delete(s.pipelines, p.ID)
 	s.mu.Unlock()
 	if ok {
-		t.Fatal("Runner mit Token -nur-branches bekäme main-Jobs")
+		t.Fatal("runner with token -branches-only would get main jobs")
 	}
 }
 
 // Neue Repos über SSH legt nur ein Admin an – auch mit einem Branch statt main.
 func TestQaSSHRepoAnlegenNurAdmin(t *testing.T) {
 	if _, err := exec.LookPath("ssh"); err != nil {
-		t.Skip("kein ssh")
+		t.Skip("no ssh")
 	}
 	data := t.TempDir()
 	s, err := newTestServer(t, data)
@@ -360,7 +360,7 @@ func TestQaSSHRepoAnlegenNurAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeNutzer(filepath.Join(data, "nutzer.json"), []nutzer{{Name: "lena", Handle: zufall(32), Erstellt: time.Now(), SSHSchluessel: []sshSchluessel{k}}})
+	writeNutzer(filepath.Join(data, "users.json"), []nutzer{{Name: "lena", Handle: zufall(32), Erstellt: time.Now(), SSHSchluessel: []sshSchluessel{k}}})
 	addr, err := s.sshLauschen("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -372,10 +372,10 @@ func TestQaSSHRepoAnlegenNurAdmin(t *testing.T) {
 	c := exec.Command("git", "push", "-q", "ssh://git@127.0.0.1/neu.git", "agent/x")
 	c.Dir = work
 	c.Env = append(os.Environ(), "GIT_SSH_COMMAND=ssh -i "+privat+" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -p "+port)
-	if out, err := c.CombinedOutput(); err == nil || !strings.Contains(string(out), "legt ein Admin an") {
-		t.Fatalf("Repo über SSH ohne admin angelegt: %v %s", err, out)
+	if out, err := c.CombinedOutput(); err == nil || !strings.Contains(string(out), "an admin creates new repos") {
+		t.Fatalf("repo created over SSH without admin: %v %s", err, out)
 	}
 	if _, err := os.Stat(s.repoDir("neu")); err == nil {
-		t.Fatal("Repo-Ordner trotz Ablehnung angelegt")
+		t.Fatal("repo directory created despite rejection")
 	}
 }

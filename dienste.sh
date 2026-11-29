@@ -1,11 +1,12 @@
 #!/bin/sh
-# Saga als launchd-Dienste des angemeldeten Nutzers: Server und Runner starten
-# mit der Anmeldung und werden neu gestartet, wenn sie abstürzen.
+# Saga as launchd services of the logged-in user: server and runner start
+# at login and are restarted when they crash.
 #
-#   ./dienste.sh installieren   Dienste anlegen und starten (legt fehlende Tokens an)
-#   ./dienste.sh neustart       nach einem neuen Build (go build -o saga .)
+#   ./dienste.sh install   create and start the services (creates missing tokens)
+#   ./dienste.sh restart   after a new build (go build -o saga .)
 #   ./dienste.sh status
-#   ./dienste.sh entfernen      Dienste stoppen und löschen (Daten bleiben)
+#   ./dienste.sh remove    stop and delete the services (data stays)
+# Old command names (installieren, neustart, entfernen) still work.
 set -eu
 
 ORDNER=$(cd "$(dirname "$0")" && pwd)
@@ -51,8 +52,8 @@ EOF
 
 laden() {
 	launchctl bootout "$DOMAIN/$1" 2>/dev/null || true
-	# bootout kehrt zurück, bevor der Dienst wirklich weg ist – direkt danach
-	# scheitert bootstrap mit „Input/output error“. Kurz warten und wiederholen.
+	# bootout returns before the service is really gone – right after it,
+	# bootstrap fails with "Input/output error". Wait briefly and retry.
 	for versuch in 1 2 3 4 5; do
 		sleep 1
 		launchctl bootstrap "$DOMAIN" "$AGENTS/$1.plist" 2>/dev/null && return 0
@@ -60,43 +61,51 @@ laden() {
 	launchctl bootstrap "$DOMAIN" "$AGENTS/$1.plist"
 }
 
-case "${1:-status}" in
-installieren)
-	[ -x "$ORDNER/saga" ] || { echo "Erst bauen: go build -o saga ." >&2; exit 1; }
+cmd=${1:-status}
+case "$cmd" in
+installieren) cmd=install ;;
+neustart) cmd=restart ;;
+entfernen) cmd=remove ;;
+esac
+[ "$cmd" = "${1:-status}" ] || echo "dienste.sh: \"$1\" is deprecated, use \"$cmd\"" >&2
+
+case "$cmd" in
+install)
+	[ -x "$ORDNER/saga" ] || { echo "build first: go build -o saga ." >&2; exit 1; }
 	mkdir -p "$AGENTS" "$LOGS"
 	mkdir -p "$KONFIG" && chmod 700 "$KONFIG"
-	# Runner-Token (Rolle runner) und persönliches Token (schreiben) – nur wenn noch keins da ist.
-	[ -s "$KONFIG/runner.token" ] || "$ORDNER/saga" token neu -data "$ORDNER/data" -name runner-mac -rollen runner -datei "$KONFIG/runner.token"
-	[ -s "$KONFIG/token" ] || "$ORDNER/saga" token neu -data "$ORDNER/data" -name marcel -rollen schreiben -maschine -datei "$KONFIG/token"
-	# Nur lokal (127.0.0.1), jeder Zugriff braucht ein Token.
-	plist cloud.msone.saga.server server -addr 127.0.0.1:7420 -data "$ORDNER/data" -hosts saga.test -repo-anlegen alle
-	plist cloud.msone.saga.runner runner -server http://127.0.0.1:7420 -name mac -slots 6 -warm 4 -work "$ORDNER/data/runner" -token-datei "$KONFIG/runner.token"
+	# Runner token (role runner) and personal token (write) – only if there is none yet.
+	[ -s "$KONFIG/runner.token" ] || "$ORDNER/saga" token new -data "$ORDNER/data" -name runner-mac -roles runner -file "$KONFIG/runner.token"
+	[ -s "$KONFIG/token" ] || "$ORDNER/saga" token new -data "$ORDNER/data" -name marcel -roles write -machine -file "$KONFIG/token"
+	# Local only (127.0.0.1), every request needs a token.
+	plist cloud.msone.saga.server server -addr 127.0.0.1:7420 -data "$ORDNER/data" -hosts saga.test -create-repos all
+	plist cloud.msone.saga.runner runner -server http://127.0.0.1:7420 -name mac -slots 6 -warm 4 -work "$ORDNER/data/runner" -token-file "$KONFIG/runner.token"
 	laden cloud.msone.saga.server
 	laden cloud.msone.saga.runner
-	echo "Saga läuft als Dienst. Logs: $LOGS"
+	echo "Saga is running as a service. Logs: $LOGS"
 	;;
-neustart)
+restart)
 	launchctl kickstart -k "$DOMAIN/cloud.msone.saga.server"
 	launchctl kickstart -k "$DOMAIN/cloud.msone.saga.runner"
 	;;
-entfernen)
+remove)
 	for l in cloud.msone.saga.runner cloud.msone.saga.server; do
 		launchctl bootout "$DOMAIN/$l" 2>/dev/null || true
 		rm -f "$AGENTS/$l.plist"
 	done
-	echo "Dienste entfernt, Daten in $ORDNER/data bleiben."
+	echo "Services removed, data in $ORDNER/data stays."
 	;;
 status)
 	for l in cloud.msone.saga.server cloud.msone.saga.runner; do
 		if launchctl print "$DOMAIN/$l" >/dev/null 2>&1; then
 			launchctl print "$DOMAIN/$l" | awk -v l="$l" '/^\tstate =/{s=$3} /^\tpid =/{p=$3} END{printf "%s: %s%s\n", l, s, (p ? " (pid " p ")" : "")}'
 		else
-			echo "$l: nicht eingerichtet"
+			echo "$l: not installed"
 		fi
 	done
 	;;
 *)
-	echo "Aufruf: $0 installieren|neustart|status|entfernen" >&2
+	echo "usage: $0 install|restart|status|remove" >&2
 	exit 2
 	;;
 esac

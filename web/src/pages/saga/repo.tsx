@@ -4,6 +4,7 @@ import { Umgebungen } from '@/components/saga/umgebungen';
 import { LaufUndZeitplaene } from '@/components/saga/zeitplaene';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useSagaLive } from '@/hooks/use-saga-live';
+import { t } from '@/lib/i18n';
 import { commitUrl, repoUrl, short, when } from '@/lib/saga';
 import type { Commit, Repo, SagaPage, Umgebung, Zeitplan } from '@/types/saga';
 
@@ -15,7 +16,7 @@ export default function RepoPage({ stream, down, repo, commits, umgebungen, zeit
     if (down || !repo || !commits) {
         return (
             <>
-                <Head title="Repo" />
+                <Head title={t('repo.head')} />
                 <SagaDown />
             </>
         );
@@ -29,17 +30,17 @@ export default function RepoPage({ stream, down, repo, commits, umgebungen, zeit
                     <div className="flex flex-wrap items-baseline gap-3">
                         <h1 className="text-lg font-semibold">{repo.name}</h1>
                         <Link href={`/repos/${encodeURIComponent(repo.name)}/code?ref=${encodeURIComponent(branch)}`} className="text-sm hover:underline">
-                            Code
+                            {t('repo.code')}
                         </Link>
                         <Link href={`/repos/${encodeURIComponent(repo.name)}/mrs`} className="text-sm hover:underline">
-                            Merge-Requests
+                            {t('repo.mrs')}
                         </Link>
                     </div>
                     <div className="flex items-center gap-4">
                         <LiveDot live={live} />
                         <Select value={branch} onValueChange={(v) => router.get(repoUrl(repo.name, v), {}, { preserveScroll: true })}>
-                            <SelectTrigger className="w-56" aria-label="Branch">
-                                <SelectValue placeholder="Branch" />
+                            <SelectTrigger className="w-56" aria-label={t('repo.branch')}>
+                                <SelectValue placeholder={t('repo.branch')} />
                             </SelectTrigger>
                             <SelectContent>
                                 {repo.branches.map((b) => (
@@ -56,9 +57,9 @@ export default function RepoPage({ stream, down, repo, commits, umgebungen, zeit
 
                 <LaufUndZeitplaene repo={repo.name} branch={branch} zeitplaene={zeitplaene ?? []} />
 
-                <Panel title={`Commits auf ${branch}`} aside={<span className="text-xs text-muted-foreground">{commits.length === 100 ? 'die letzten 100' : commits.length}</span>}>
+                <Panel title={t('repo.commits_on', { branch })} aside={<span className="text-xs text-muted-foreground">{commits.length === 100 ? t('repo.last_100') : commits.length}</span>}>
                     {commits.length === 0 ? (
-                        <Empty>Keine Commits auf diesem Branch.</Empty>
+                        <Empty>{t('repo.no_commits')}</Empty>
                     ) : (
                         commits.map((c) => (
                             <div key={c.sha} className="border-b px-4 py-3 last:border-b-0">
@@ -84,5 +85,3 @@ export default function RepoPage({ stream, down, repo, commits, umgebungen, zeit
         </>
     );
 }
-
-RepoPage.layout = { breadcrumbs: [{ title: 'Repos', href: '/repos' }, { title: 'Commits', href: '#' }] };

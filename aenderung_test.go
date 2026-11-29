@@ -29,7 +29,7 @@ func TestGlobWieGitLab(t *testing.T) {
 		{"a.b", "aXb", false},
 	} {
 		if got := globPasst(f.muster, f.pfad); got != f.passt {
-			t.Errorf("globPasst(%q, %q) = %v, erwartet %v", f.muster, f.pfad, got, f.passt)
+			t.Errorf("globPasst(%q, %q) = %v, want %v", f.muster, f.pfad, got, f.passt)
 		}
 	}
 }
@@ -73,7 +73,7 @@ php:
 	git(t, work, "push", "-q", ts.URL+"/git/app.git", "agent/a")
 	warteBis(t, "neuer Branch", func() bool { p, _ := letzterLauf(s, "app", "agent/a"); return p != nil && p.Status == "success" })
 	if got := namen("agent/a"); !slices.Equal(got, []string{"doku", "gegen-main", "immer"}) {
-		t.Fatalf("neuer Branch: %v", got)
+		t.Fatalf("new branch: %v", got)
 	}
 	// Zweiter Push ohne docs/ und ohne src/: nur immer; gegen-main bleibt (src/ unterscheidet sich von main).
 	commitFile(t, work, "x.txt", "x\n", "x")
@@ -83,7 +83,7 @@ php:
 		return p != nil && p.Status == "success" && len(p.JobIDs) < 3
 	})
 	if got := namen("agent/a"); !slices.Equal(got, []string{"gegen-main", "immer"}) {
-		t.Fatalf("Push ohne docs/: %v", got)
+		t.Fatalf("push without docs/: %v", got)
 	}
 	// Push mit docs/ und composer.json: doku und php dazu.
 	commitFile(t, work, "docs/x.md", "d\n", "doku")
@@ -94,7 +94,7 @@ php:
 		return p != nil && p.Status == "success" && len(p.JobIDs) == 4
 	})
 	if got := namen("agent/a"); !slices.Equal(got, []string{"doku", "gegen-main", "immer", "php"}) {
-		t.Fatalf("Push mit docs/ und composer.json: %v", got)
+		t.Fatalf("push with docs/ and composer.json: %v", got)
 	}
 	_ = r
 }
@@ -119,7 +119,7 @@ func TestExistsImZugMitMain(t *testing.T) {
 	pl.aend.baumDazu(s.repoDir("app"), basis, pl.konf)
 	jobs, _ := pl.konf.auswahl(laufKontext{Repo: "app", Ref: "land/agent/x", SHA: cand, Quelle: "merge_train", Aend: pl.aend}, nil)
 	if len(jobs) != 1 {
-		t.Fatalf("Test aus main im Zug ausgelassen: %d Jobs", len(jobs))
+		t.Fatalf("test from main skipped in the train: %d jobs", len(jobs))
 	}
 }
 
@@ -127,10 +127,10 @@ func TestUngueltigeMusterWerdenAbgelehnt(t *testing.T) {
 	for _, m := range []string{"[z-a]", "[]"} {
 		konf := "x:\n  image: alpine:3.22\n  script: x\n  rules: [{ changes: [\"" + m + "\"] }]\n"
 		if _, err := leseKonfig([]byte(konf), "gitlab"); err == nil {
-			t.Errorf("Muster %q angenommen", m)
+			t.Errorf("pattern %q accepted", m)
 		}
 	}
 	if _, err := leseKonfig([]byte("x:\n  image: alpine:3.22\n  script: x\n  rules: [{ exists: [\"**/*.go\"] }]\n"), "gitlab"); err != nil {
-		t.Errorf("gültiges Muster abgelehnt: %v", err)
+		t.Errorf("valid pattern rejected: %v", err)
 	}
 }

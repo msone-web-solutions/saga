@@ -60,7 +60,7 @@ func TestMain(m *testing.M) {
 	// Nie den echten Schlüssel unter ~/.config/saga lesen oder anlegen.
 	schluesselOrdner, _ := os.MkdirTemp("", "saga-test-schluessel-")
 	defer os.RemoveAll(schluesselOrdner)
-	os.Setenv("SAGA_GEHEIM_SCHLUESSEL", filepath.Join(schluesselOrdner, "geheim.key"))
+	os.Setenv("SAGA_SECRET_KEY", filepath.Join(schluesselOrdner, "secret.key"))
 	stoerungsPause = 20 * time.Millisecond // 20, 40, 80, 160 ms statt Sekunden
 	code := m.Run()
 	os.RemoveAll(schluesselOrdner)
@@ -71,7 +71,7 @@ func newTestServer(t *testing.T, data string) (*Server, error) {
 	t.Helper()
 	if _, err := os.Stat(filepath.Join(data, "tokens.json")); err != nil {
 		if err := writeTokens(filepath.Join(data, "tokens.json"), []tokenEintrag{
-			{Name: "test", Rollen: []string{"lesen", "schreiben", "runner"}, Hash: tokenHash(testToken), Maschine: true},
+			{Name: "test", Rollen: []string{"read", "write", "runner"}, Hash: tokenHash(testToken), Maschine: true},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -154,16 +154,16 @@ func TestPushErzeugtLaufUndCommitAnsicht(t *testing.T) {
 	var st stateView
 	getJSON(t, ts.URL+"/api/state", &st)
 	if len(st.Pipelines) != 1 || st.Pipelines[0].SHA != sha || st.Pipelines[0].Status != "running" {
-		t.Fatalf("erwartet einen laufenden Lauf für %s, bekommen %+v", sha, st.Pipelines)
+		t.Fatalf("expected a running pipeline for %s, got %+v", sha, st.Pipelines)
 	}
 	if len(st.Pipelines[0].Jobs) != 2 || st.Queued != 2 {
-		t.Fatalf("erwartet 2 wartende Jobs, bekommen %+v (queued %d)", st.Pipelines[0].Jobs, st.Queued)
+		t.Fatalf("expected 2 queued jobs, got %+v (queued %d)", st.Pipelines[0].Jobs, st.Queued)
 	}
 
 	var repos []repoView
 	getJSON(t, ts.URL+"/api/repos", &repos)
 	if len(repos) != 1 || repos[0].Name != "probe" || repos[0].Commits != 1 || repos[0].Branches[0].SHA != sha {
-		t.Fatalf("Repo-Liste falsch: %+v", repos)
+		t.Fatalf("repo list wrong: %+v", repos)
 	}
 
 	var commits []struct {
@@ -175,7 +175,7 @@ func TestPushErzeugtLaufUndCommitAnsicht(t *testing.T) {
 	}
 	getJSON(t, ts.URL+"/api/repos/probe/commits?ref=work", &commits)
 	if len(commits) != 1 || commits[0].Subject != "Erster Stand" || commits[0].Pipeline == nil {
-		t.Fatalf("Commit-Liste falsch: %+v", commits)
+		t.Fatalf("commit list wrong: %+v", commits)
 	}
 
 	resp, err := http.Get(ts.URL + "/api/repos/probe/commits/" + sha)
@@ -185,7 +185,7 @@ func TestPushErzeugtLaufUndCommitAnsicht(t *testing.T) {
 	diff, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if !strings.Contains(string(diff), "+jobs:") || !strings.Contains(string(diff), "Erster Stand") {
-		t.Fatalf("Diff unvollständig:\n%s", diff)
+		t.Fatalf("diff incomplete:\n%s", diff)
 	}
 }
 
@@ -208,14 +208,14 @@ func TestNeuerPushUeberholtAltenLauf(t *testing.T) {
 	var st stateView
 	getJSON(t, ts.URL+"/api/state", &st)
 	if len(st.Pipelines) != 2 {
-		t.Fatalf("erwartet 2 Läufe, bekommen %d", len(st.Pipelines))
+		t.Fatalf("expected 2 pipelines, got %d", len(st.Pipelines))
 	}
 	// Neuester zuerst.
 	if st.Pipelines[0].Status != "running" || st.Pipelines[1].Status != "superseded" {
-		t.Fatalf("erwartet running/superseded, bekommen %s/%s", st.Pipelines[0].Status, st.Pipelines[1].Status)
+		t.Fatalf("expected running/superseded, got %s/%s", st.Pipelines[0].Status, st.Pipelines[1].Status)
 	}
 	if st.Pipelines[1].Jobs[0].Status != "canceled" {
-		t.Fatalf("alter Job nicht abgebrochen: %s", st.Pipelines[1].Jobs[0].Status)
+		t.Fatalf("old job not canceled: %s", st.Pipelines[1].Jobs[0].Status)
 	}
 }
 
@@ -236,7 +236,7 @@ func TestPushOhneKonfigurationWirdUebersprungen(t *testing.T) {
 	var st stateView
 	getJSON(t, ts.URL+"/api/state", &st)
 	if len(st.Pipelines) != 1 || st.Pipelines[0].Status != "skipped" || st.Pipelines[0].Note == "" {
-		t.Fatalf("erwartet übersprungenen Lauf mit Hinweis, bekommen %+v", st.Pipelines)
+		t.Fatalf("expected skipped pipeline with note, got %+v", st.Pipelines)
 	}
 }
 
@@ -254,7 +254,7 @@ func TestUngueltigeNamenWerdenAbgelehnt(t *testing.T) {
 		}
 		resp.Body.Close()
 		if resp.StatusCode == 200 {
-			t.Errorf("%s: erwartet Ablehnung, bekommen 200", p)
+			t.Errorf("%s: expected rejection, got 200", p)
 		}
 	}
 }
@@ -285,7 +285,7 @@ func TestGrosserPushKommtAn(t *testing.T) {
 	var repos []repoView
 	getJSON(t, ts.URL+"/api/repos", &repos)
 	if len(repos) != 1 || repos[0].Branches[0].SHA != sha {
-		t.Fatalf("großer Push nicht angekommen: %+v", repos)
+		t.Fatalf("large push did not arrive: %+v", repos)
 	}
 }
 
@@ -343,17 +343,17 @@ func TestWaitLiefertErgebnisUndLogEnde(t *testing.T) {
 	}()
 	select {
 	case <-done:
-		t.Fatal("wait kam zurück, bevor der Job fertig war")
+		t.Fatal("wait returned before the job was done")
 	case <-time.After(300 * time.Millisecond):
 	}
 	defer fakeRunner(t, ts.URL, 1)()
 	select {
 	case res := <-done:
 		if res.Pipeline.Status != "failed" || len(res.Jobs) != 1 || !strings.Contains(res.Jobs[0].LogTail, "FEHLER: kaputt") {
-			t.Fatalf("erwartet failed mit Log-Ende, bekommen %+v / %+v", res.Pipeline, res.Jobs)
+			t.Fatalf("expected failed with log tail, got %+v / %+v", res.Pipeline, res.Jobs)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("wait kam nicht zurück")
+		t.Fatal("wait did not return")
 	}
 
 	// Unbekannter Commit: nach kurzer Geduld 404. Ablaufende Wartezeit: timed_out.
@@ -363,7 +363,7 @@ func TestWaitLiefertErgebnisUndLogEnde(t *testing.T) {
 	}
 	resp.Body.Close()
 	if resp.StatusCode != 404 {
-		t.Fatalf("unbekannter Commit: erwartet 404, bekommen %s", resp.Status)
+		t.Fatalf("unknown commit: expected 404, got %s", resp.Status)
 	}
 }
 
@@ -391,16 +391,16 @@ func TestWaitMeldetUeberholtenLauf(t *testing.T) {
 	select {
 	case res := <-done:
 		if res.Pipeline.Status != "superseded" {
-			t.Fatalf("erwartet superseded, bekommen %s", res.Pipeline.Status)
+			t.Fatalf("expected superseded, got %s", res.Pipeline.Status)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("wait kam nicht zurück")
+		t.Fatal("wait did not return")
 	}
 	// Wartezeit 1 s auf den noch laufenden zweiten Lauf: timed_out.
 	var res waitResult
 	getJSON(t, ts.URL+"/api/repos/probe/commits/"+sha2+"/wait?timeout=1", &res)
 	if !res.TimedOut || res.Pipeline.Status != "running" {
-		t.Fatalf("erwartet timed_out bei laufendem Lauf, bekommen %+v", res)
+		t.Fatalf("expected timed_out for a running pipeline, got %+v", res)
 	}
 }
 
@@ -409,11 +409,11 @@ func TestFehlerzeilenAusDemLog(t *testing.T) {
 	got := failureLines(log, 60)
 	for _, want := range []string{"⨯ canonical form", "FAILED  Tests", "Failed asserting", "-'pkg:npm/foo'", "+'pkg:npm/Foo'", "PurlTest.php:70", "Tests:    6 failed", "--- FAIL: TestX", "saga_test.go:12: kaputt", "error TS2307"} {
 		if !strings.Contains(strings.Join(got, "\n"), want) {
-			t.Errorf("fehlt: %q in\n%s", want, strings.Join(got, "\n"))
+			t.Errorf("missing: %q in\n%s", want, strings.Join(got, "\n"))
 		}
 	}
 	if strings.Contains(strings.Join(got, "\n"), "Rauschen") || strings.Contains(strings.Join(got, "\n"), "parse ok") {
-		t.Errorf("unauffällige Zeilen dürfen nicht dabei sein:\n%s", strings.Join(got, "\n"))
+		t.Errorf("unremarkable lines must not be included:\n%s", strings.Join(got, "\n"))
 	}
 }
 
@@ -460,28 +460,28 @@ func TestNachzueglerEinesAltenVersuchsWirdIgnoriert(t *testing.T) {
 	second, j2 := connect()
 	defer second.Body.Close()
 	if j1.ID != j2.ID || j1.Attempt != 1 || j2.Attempt != 2 {
-		t.Fatalf("erwartet denselben Job als Versuch 1 und 2, bekommen %s/%d und %s/%d", j1.ID, j1.Attempt, j2.ID, j2.Attempt)
+		t.Fatalf("expected the same job as attempt 1 and 2, got %s/%d and %s/%d", j1.ID, j1.Attempt, j2.ID, j2.Attempt)
 	}
 	post("/runner/jobs/"+j1.ID+"/log?attempt=1", "alter Versuch\n")
 	post("/runner/jobs/"+j1.ID+"/done", `{"runner":"r","attempt":1,"exit":1}`)
 	var st stateView
 	getJSON(t, ts.URL+"/api/state", &st)
 	if st.Pipelines[0].Jobs[0].Status != "running" {
-		t.Fatalf("Nachzügler hat den Job beendet: %s", st.Pipelines[0].Jobs[0].Status)
+		t.Fatalf("straggler finished the job: %s", st.Pipelines[0].Jobs[0].Status)
 	}
 	s.mu.Lock()
 	busy := s.runners["r"].Busy
 	s.mu.Unlock()
 	if busy != 1 {
-		t.Fatalf("Platzzählung verfälscht: busy=%d", busy)
+		t.Fatalf("slot count corrupted: busy=%d", busy)
 	}
 	post("/runner/jobs/"+j2.ID+"/done", `{"runner":"r","attempt":2,"exit":0}`)
 	getJSON(t, ts.URL+"/api/state", &st)
 	if st.Pipelines[0].Status != "success" {
-		t.Fatalf("erwartet success, bekommen %s", st.Pipelines[0].Status)
+		t.Fatalf("expected success, got %s", st.Pipelines[0].Status)
 	}
 	if b, _ := os.ReadFile(s.logPath(j1.ID)); strings.Contains(string(b), "alter Versuch") {
-		t.Fatal("Log des alten Versuchs wurde angenommen")
+		t.Fatal("log of the old attempt was accepted")
 	}
 }
 
@@ -510,10 +510,10 @@ func TestNeustartHoltFehlendeLaeufeNach(t *testing.T) {
 	var st stateView
 	getJSON(t, ts2.URL+"/api/state", &st)
 	if len(st.Pipelines) != 1 || st.Pipelines[0].SHA != sha || st.Pipelines[0].Status != "running" {
-		t.Fatalf("erwartet nachgeholten Lauf für %s, bekommen %+v", sha, st.Pipelines)
+		t.Fatalf("expected recovered pipeline for %s, got %+v", sha, st.Pipelines)
 	}
 	if m, _ := filepath.Glob(filepath.Join(data, "state.json.kaputt-*")); len(m) != 1 {
-		t.Fatalf("kaputte Zustandsdatei nicht aufgehoben: %v", m)
+		t.Fatalf("broken state file not kept: %v", m)
 	}
 }
 
@@ -585,9 +585,76 @@ func TestKennzahlenZaehlenLaeufe(t *testing.T) {
 		sum += b.Pushes
 	}
 	if len(m.Buckets) != 60 || sum != 2 || m.Totals["pushes"] != 2 || m.Totals["success"] != 1 || m.Totals["superseded"] != 1 {
-		t.Fatalf("Kennzahlen falsch: Summe %d, totals %+v", sum, m.Totals)
+		t.Fatalf("metrics wrong: sum %d, totals %+v", sum, m.Totals)
 	}
 	if len(m.Heads) != 1 || m.Heads[0].Status != "success" || len(m.Recent) != 2 || m.Recent[0].Message != "Zwei" {
-		t.Fatalf("Stände oder letzte Läufe falsch: %+v / %d", m.Heads, len(m.Recent))
+		t.Fatalf("heads or recent pipelines wrong: %+v / %d", m.Heads, len(m.Recent))
+	}
+}
+
+// Ein Runner von vor der Umstellung auf Englisch (lebt=1, ohne_tags=, alte Pfade)
+// verbindet sich weiter und bekommt die Nachrichten mit den alten Feldnamen.
+func TestAlterRunnerBekommtAlteFeldnamen(t *testing.T) {
+	s, err := newTestServer(t, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.handler())
+	defer ts.Close()
+	defer s.Close()
+	resp, err := http.Get(ts.URL + "/runner/connect?name=alt&slots=1&lebt=1&ohne_tags=1&docker=privilegiert")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	zeilen := make(chan string, 16)
+	go func() {
+		b := make([]byte, 0, 1<<16)
+		puffer := make([]byte, 4096)
+		for {
+			n, err := resp.Body.Read(puffer)
+			b = append(b, puffer[:n]...)
+			for {
+				i := strings.IndexByte(string(b), '\n')
+				if i < 0 {
+					break
+				}
+				zeilen <- string(b[:i])
+				b = b[i+1:]
+			}
+			if err != nil {
+				close(zeilen)
+				return
+			}
+		}
+	}()
+	if r, err := http.Post(ts.URL+"/runner/lebt?name=alt", "application/json", nil); err != nil || r.StatusCode != http.StatusNoContent {
+		t.Fatalf("old alive path: %v %v", r, err)
+	}
+	pushKonfig(t, ts.URL, "app", "main", ".gitlab-ci.yml", "a: { image: alpine:3.22, script: x }\n")
+	ende := time.After(10 * time.Second)
+	for {
+		select {
+		case z, ok := <-zeilen:
+			if !ok {
+				t.Fatal("connection closed before a job arrived")
+			}
+			if !strings.Contains(z, `"type":"job"`) {
+				continue
+			}
+			if !strings.Contains(z, `"schein":`) || !strings.Contains(z, `"netz":true`) || strings.Contains(z, `"ticket"`) || strings.Contains(z, `"network"`) {
+				t.Fatalf("old runner got new field names: %s", z)
+			}
+			s.mu.Lock()
+			ri := s.runners["alt"]
+			ok = ri != nil && ri.herzschlag && ri.OhneTags && ri.Docker == "privileged"
+			s.mu.Unlock()
+			if !ok {
+				t.Fatalf("old runner parameters not understood: %+v", ri)
+			}
+			return
+		case <-ende:
+			t.Fatal("no job for the old runner")
+		}
 	}
 }

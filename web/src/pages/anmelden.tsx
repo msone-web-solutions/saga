@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { senden } from '@/lib/api';
+import { t } from '@/lib/i18n';
 import { Head, router, teileSetzen } from '@/lib/inertia';
 import { passkeyPruefen, passkeysMoeglich } from '@/lib/passkey';
 
@@ -14,7 +15,8 @@ type Ich = { user: never; csrf: string };
 
 function weiter(d: Ich) {
     teileSetzen({ auth: { user: d.user }, csrf: d.csrf });
-    const ziel = new URLSearchParams(window.location.search).get('ziel') ?? '/';
+    const such = new URLSearchParams(window.location.search);
+    const ziel = such.get('next') ?? such.get('ziel') ?? '/';
     router.visit(ziel.startsWith('/') && !ziel.startsWith('//') ? ziel : '/', { replace: true });
 }
 
@@ -28,57 +30,57 @@ export default function Anmelden() {
         e.preventDefault();
         setLaeuft(true);
         setFehler('');
-        const r = await senden<Ich & { fehler?: string }>('/auth/anmelden', { name, passwort });
+        const r = await senden<Ich & { error?: string }>('/auth/login', { name, password: passwort });
         setLaeuft(false);
         if (r.ok) {
             weiter(r.daten);
         } else {
-            setFehler(r.daten.fehler ?? 'Anmeldung fehlgeschlagen.');
+            setFehler(r.daten.error ?? t('login.failed'));
         }
     };
 
     const mitPasskey = async () => {
         setFehler('');
         try {
-            const start = await senden<{ optionen: never; fehler?: string }>('/auth/passkey/anmelden/start');
-            if (!start.ok) throw new Error(start.daten.fehler);
-            const antwort = await passkeyPruefen(start.daten.optionen);
-            const r = await senden<Ich & { fehler?: string }>('/auth/passkey/anmelden/ende', antwort);
-            if (!r.ok) throw new Error(r.daten.fehler);
+            const start = await senden<{ options: never; error?: string }>('/auth/passkey/login/start');
+            if (!start.ok) throw new Error(start.daten.error);
+            const antwort = await passkeyPruefen(start.daten.options);
+            const r = await senden<Ich & { error?: string }>('/auth/passkey/login/finish', antwort);
+            if (!r.ok) throw new Error(r.daten.error);
             weiter(r.daten);
         } catch (e) {
             const n = (e as Error).name;
-            setFehler(n === 'NotAllowedError' ? 'Passkey-Anmeldung abgebrochen.' : (e as Error).message || 'Passkey-Anmeldung fehlgeschlagen.');
+            setFehler(n === 'NotAllowedError' ? t('login.passkey_canceled') : (e as Error).message || t('login.passkey_failed'));
         }
     };
 
     return (
-        <AuthRahmen titel="Bei Saga anmelden">
-            <Head title="Anmelden" />
+        <AuthRahmen titel={t('login.title')}>
+            <Head title={t('login.head')} />
             {passkeysMoeglich() && (
                 <>
                     <Button type="button" size="lg" onClick={mitPasskey}>
-                        <KeyRound /> Mit Passkey anmelden
+                        <KeyRound /> {t('login.passkey')}
                     </Button>
                     <div className="flex items-center gap-3 text-xs text-muted-foreground">
                         <span className="h-px flex-1 bg-border" />
-                        oder mit Passwort
+                        {t('login.or_password')}
                         <span className="h-px flex-1 bg-border" />
                     </div>
                 </>
             )}
             <form onSubmit={mitPasswort} className="flex flex-col gap-4">
                 <div className="grid gap-2">
-                    <Label htmlFor="name">Benutzername</Label>
+                    <Label htmlFor="name">{t('login.username')}</Label>
                     <Input id="name" autoComplete="username webauthn" required value={name} onChange={(e) => setName(e.target.value)} />
                 </div>
                 <div className="grid gap-2">
-                    <Label htmlFor="passwort">Passwort</Label>
+                    <Label htmlFor="passwort">{t('login.password')}</Label>
                     <PasswordInput id="passwort" autoComplete="current-password" required value={passwort} onChange={(e) => setPasswort(e.target.value)} />
                 </div>
                 {fehler && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{fehler}</p>}
                 <Button type="submit" variant="outline" disabled={laeuft}>
-                    Anmelden
+                    {t('login.submit')}
                 </Button>
             </form>
         </AuthRahmen>

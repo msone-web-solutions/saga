@@ -12,14 +12,15 @@ import {
     SidebarMenuButton,
     SidebarMenuItem,
 } from '@/components/ui/sidebar';
+import { t } from '@/lib/i18n';
 import { dashboard } from '@/routes';
 import type { NavItem } from '@/types';
 
-const mainNavItems: NavItem[] = [
-    { title: 'Leitstand', href: dashboard(), icon: Activity },
-    { title: 'Repos', href: '/repos', icon: FolderGit2 },
-    { title: 'Läufe', href: '/runs', icon: ListChecks },
-    { title: 'Runner', href: '/runner', icon: Cpu },
+const mainNavItems = (): NavItem[] => [
+    { title: t('nav.dashboard'), href: dashboard(), icon: Activity },
+    { title: t('nav.repos'), href: '/repos', icon: FolderGit2 },
+    { title: t('nav.pipelines'), href: '/runs', icon: ListChecks },
+    { title: t('nav.runner'), href: '/runner', icon: Cpu },
 ];
 
 export function AppSidebar() {
@@ -38,7 +39,7 @@ export function AppSidebar() {
             </SidebarHeader>
 
             <SidebarContent>
-                <NavMain items={mainNavItems} />
+                <NavMain items={mainNavItems()} />
             </SidebarContent>
 
             <SidebarFooter>

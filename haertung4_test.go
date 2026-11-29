@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-const gruenGeschuetzt = "geschuetzt: [tests/, deploy.sh]\n" + gruen
+const gruenGeschuetzt = "protected: [tests/, deploy.sh]\n" + gruen
 
 // landeMit meldet eine Landung mit einem bestimmten Token an und wartet auf das Ergebnis.
 func landeMit(t *testing.T, ts *httptest.Server, tok, branch string) Landing {
@@ -27,7 +27,7 @@ func landeMit(t *testing.T, ts *httptest.Server, tok, branch string) Landing {
 	json.NewDecoder(resp.Body).Decode(&l)
 	resp.Body.Close()
 	var res landRes
-	warteAuf(t, "Landung "+branch+" entschieden", func() bool {
+	warteAuf(t, "landing "+branch+" decided", func() bool {
 		getJSON(t, ts.URL+"/api/landings/"+l.ID+"/wait?timeout=1", &res)
 		return !res.Landing.offen()
 	})
@@ -39,8 +39,8 @@ func landeMit(t *testing.T, ts *httptest.Server, tok, branch string) Landing {
 func TestGeschuetztePfade(t *testing.T) {
 	s, ts, work := setup(t)
 	defer fakeRunner(t, ts.URL, 0)()
-	agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"schreiben"}})
-	chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"schreiben", "admin"}})
+	agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"write"}})
+	chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"write", "admin"}})
 	commitFile(t, work, ".saga.yml", gruenGeschuetzt, "Start")
 	os.MkdirAll(filepath.Join(work, "tests"), 0o755)
 	commitFile(t, work, "tests/a_test.sh", "exit 1\n", "Test")
@@ -66,16 +66,16 @@ func TestGeschuetztePfade(t *testing.T) {
 		commitFile(t, work, f.datei, inhalt, f.branch)
 		git(t, work, "push", "-q", ts.URL+"/git/probe.git", f.branch)
 		l := landeMit(t, ts, agent, f.branch)
-		if f.geschuetzt && (l.Status != "abgelehnt" || !strings.Contains(l.Note, "geschützte Pfade")) {
-			t.Errorf("%s: Agent durfte geschützten Pfad ändern: %s %s", f.branch, l.Status, l.Note)
+		if f.geschuetzt && (l.Status != "rejected" || !strings.Contains(l.Note, "protected paths")) {
+			t.Errorf("%s: agent was allowed to change a protected path: %s %s", f.branch, l.Status, l.Note)
 		}
-		if !f.geschuetzt && l.Status != "gelandet" {
-			t.Errorf("%s: sollte landen, ist %s %s", f.branch, l.Status, l.Note)
+		if !f.geschuetzt && l.Status != "landed" {
+			t.Errorf("%s: should land, is %s %s", f.branch, l.Status, l.Note)
 		}
 	}
 	// Mit admin-Token geht es.
-	if l := landeMit(t, ts, chef, "test-weg"); l.Status != "gelandet" {
-		t.Errorf("admin darf geschützte Pfade landen, ist %s %s", l.Status, l.Note)
+	if l := landeMit(t, ts, chef, "test-weg"); l.Status != "landed" {
+		t.Errorf("admin may land protected paths, is %s %s", l.Status, l.Note)
 	}
 }
 
@@ -83,7 +83,7 @@ func TestGeschuetzteTreffer(t *testing.T) {
 	got := geschuetzteTreffer([]string{"tests/", "deploy.sh", "*.lock", "./ci"}, []string{"tests/x", "testsuite", "deploy.sh", "a.lock", "ci/run", "src/deploy.sh"})
 	want := "tests/x,deploy.sh,a.lock,ci/run"
 	if strings.Join(got, ",") != want {
-		t.Fatalf("bekommen %v, erwartet %s", got, want)
+		t.Fatalf("got %v, want %s", got, want)
 	}
 }
 
@@ -96,7 +96,7 @@ func TestLandenNurMitJSON(t *testing.T) {
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnsupportedMediaType {
-		t.Fatalf("erwartet 415, bekommen %d", resp.StatusCode)
+		t.Fatalf("want 415, got %d", resp.StatusCode)
 	}
 }
 
@@ -114,7 +114,7 @@ func TestGitPfadtricks(t *testing.T) {
 		}
 		resp.Body.Close()
 		if resp.StatusCode != 404 {
-			t.Errorf("%s: erwartet 404, bekommen %d", p, resp.StatusCode)
+			t.Errorf("%s: want 404, got %d", p, resp.StatusCode)
 		}
 	}
 }
@@ -140,10 +140,10 @@ func TestIDsSpringenNachNeustart(t *testing.T) {
 	s2.mu.Lock()
 	defer s2.mu.Unlock()
 	if n := s2.newID("p"); n <= vorher || len(n) < len("p1000") {
-		t.Fatalf("Nummer nach Neustart %s, vorher %s – muss vorspringen", n, vorher)
+		t.Fatalf("ID after restart %s, before %s – must jump ahead", n, vorher)
 	}
 	if s2.seq < seq+idSprung {
-		t.Fatalf("Ereignisnummer nach Neustart %d, vorher %d", s2.seq, seq)
+		t.Fatalf("event number after restart %d, before %d", s2.seq, seq)
 	}
 }
 
@@ -162,15 +162,15 @@ func TestWarteAbrufWiederholt(t *testing.T) {
 	t0 := time.Now()
 	body, status, err := warteAbruf("test", func(rest int) string { return ts.URL }, 20)
 	if err != nil || status != 200 || string(body) != `{"ok":true}` {
-		t.Fatalf("bekommen %q %d %v", body, status, err)
+		t.Fatalf("got %q %d %v", body, status, err)
 	}
 	if versuche != 3 || time.Since(t0) > 10*time.Second {
-		t.Fatalf("%d Versuche in %s", versuche, time.Since(t0))
+		t.Fatalf("%d attempts in %s", versuche, time.Since(t0))
 	}
 	// 4xx wird nicht wiederholt.
 	ts404 := httptest.NewServer(http.NotFoundHandler())
 	defer ts404.Close()
 	if _, status, err := warteAbruf("test", func(int) string { return ts404.URL }, 5); err != nil || status != 404 {
-		t.Fatalf("404 sollte sofort zurückkommen: %d %v", status, err)
+		t.Fatalf("404 should return immediately: %d %v", status, err)
 	}
 }

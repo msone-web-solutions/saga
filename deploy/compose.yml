@@ -1,27 +1,28 @@
 # docker compose -f deploy/compose.yml up -d
-# Vorher: deploy/geheim.key anlegen (head -c 32 /dev/urandom | base64 > deploy/geheim.key) und getrennt sichern.
+# First: create deploy/secret.key (head -c 32 /dev/urandom | base64 > deploy/secret.key) and back it up separately.
+# Upgrading from an older setup: mv deploy/geheim.key deploy/secret.key (same key, new name).
 services:
   saga:
     build: { context: .., dockerfile: deploy/Dockerfile }
     image: saga:latest
     restart: unless-stopped
-    # -proxy: nur das Gateway dieses Compose-Netzes (der Proxy auf dem Rechner), nicht alle Container.
-    command: ["-hosts", "saga.firma.de", "-ssh", ":2222", "-proxy", "172.30.42.1/32"]
+    # -proxy: only the gateway of this compose network (the proxy on the host), not all containers.
+    command: ["-hosts", "saga.example.com", "-ssh", ":2222", "-proxy", "172.30.42.1/32"]
     networks: [saga]
     ports:
-      - "127.0.0.1:7420:7420"   # nur für den Proxy auf dem Rechner
-      # Git über SSH: an die VPN-Adresse des Rechners binden, nicht an alle Schnittstellen.
-      - "${SAGA_SSH_ADRESSE:?VPN-Adresse des Rechners setzen, z. B. 10.8.0.5}:2222:2222"
+      - "127.0.0.1:7420:7420"   # only for the proxy on the host
+      # Git over SSH: bind to the host's VPN address, not to all interfaces.
+      - "${SAGA_SSH_ADDRESS:?set the host VPN address, e.g. 10.8.0.5}:2222:2222"
     volumes:
-      - saga-daten:/var/lib/saga
-    secrets: [saga_geheim]
+      - saga-daten:/var/lib/saga   # volume name kept: existing data stays
+    secrets: [saga_secret]
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
 secrets:
-  saga_geheim:
-    file: ./geheim.key
+  saga_secret:
+    file: ./secret.key
 networks:
   saga:
     ipam:

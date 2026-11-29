@@ -34,11 +34,11 @@ func TestQaInterneAdressenTabelle(t *testing.T) {
 		"8.8.8.8": true, "172.32.0.1": true, "100.128.0.1": true, "2606:4700:4700::1111": true,
 	} {
 		if got := adresseErlaubtMit(net.ParseIP(ip), nil); got != ok {
-			t.Errorf("%s: erlaubt=%v, erwartet %v", ip, got, ok)
+			t.Errorf("%s: allowed=%v, expected %v", ip, got, ok)
 		}
 	}
 	if adresseErlaubtMit(nil, nil) {
-		t.Error("nil-Adresse erlaubt")
+		t.Error("nil address allowed")
 	}
 }
 
@@ -54,31 +54,31 @@ func TestQaSSRFOhneInterneZiele(t *testing.T) {
 	qaOhneInterneZiele(t)
 
 	for _, u := range []string{"https://127.0.0.1:" + port + "/x", "https://localhost:" + port + "/x", "https://169.254.169.254/latest/meta-data", "https://[::1]:" + port + "/x"} {
-		if c, b := anfrage(t, "POST", ts.URL+"/api/repos/quelle/anbindung/webhooks", admin, `{"url":"`+u+`"}`); c != 422 {
-			t.Errorf("Webhook auf %s: %d %s", u, c, b)
+		if c, b := anfrage(t, "POST", ts.URL+"/api/repos/quelle/integrations/webhooks", admin, `{"url":"`+u+`"}`); c != 422 {
+			t.Errorf("webhook to %s: %d %s", u, c, b)
 		}
-		if c, b := anfrage(t, "POST", ts.URL+"/api/repos/quelle/anbindung/spiegel", admin, `{"url":"`+u+`"}`); c != 422 {
-			t.Errorf("Spiegel auf %s: %d %s", u, c, b)
+		if c, b := anfrage(t, "POST", ts.URL+"/api/repos/quelle/integrations/mirrors", admin, `{"url":"`+u+`"}`); c != 422 {
+			t.Errorf("mirror to %s: %d %s", u, c, b)
 		}
 	}
-	auftrag := `{"name":"kopie","url":"` + ts.URL + `/git/quelle.git","token":"` + admin + `","benutzer":"x"}`
+	auftrag := `{"name":"kopie","url":"` + ts.URL + `/git/quelle.git","token":"` + admin + `","user":"x"}`
 	if c, b := anfrage(t, "POST", ts.URL+"/api/import", admin, auftrag); c == 200 {
-		t.Fatalf("Import von Loopback ohne -intern-ziele angenommen: %s", b)
+		t.Fatalf("import from loopback accepted without -internal-targets: %s", b)
 	}
 	// Zustellung: Verbindung zu Loopback scheitert beim Verbinden (DNS-Rebinding nützt nichts).
 	resp, err := webhookClient.Get(ziel.URL)
 	if err == nil {
 		resp.Body.Close()
-		t.Fatal("webhookClient verbindet zu 127.0.0.1")
+		t.Fatal("webhookClient connects to 127.0.0.1")
 	}
 	if treffer.Load() != 0 {
-		t.Fatalf("Ziel wurde %d-mal erreicht", treffer.Load())
+		t.Fatalf("target was reached %d times", treffer.Load())
 	}
 	// Mit -intern-ziele für genau dieses Netz geht es wieder.
 	interneZiele, _ = netzListe("127.0.0.1")
 	resp, err = webhookClient.Get(ziel.URL)
 	if err != nil {
-		t.Fatalf("mit -intern-ziele 127.0.0.1: %v", err)
+		t.Fatalf("with -internal-targets 127.0.0.1: %v", err)
 	}
 	resp.Body.Close()
 	webhookClient.CloseIdleConnections() // sonst nutzt der Client die offene Verbindung weiter
@@ -110,10 +110,10 @@ func TestQaGitZielFestgenagelt(t *testing.T) {
 	c.Env = append(append(c.Environ(), "GIT_TERMINAL_PROMPT=0"), gitKonfigEnv(konf)...)
 	c.CombinedOutput()
 	if got := pfade.Load().(string); !strings.Contains(got, "saga-qa-rebind.invalid") {
-		t.Fatalf("git hat curloptResolve nicht beachtet: %q", got)
+		t.Fatalf("git ignored curloptResolve: %q", got)
 	}
 	if got := pfade.Load().(string); strings.Contains(got, "/woanders") {
-		t.Fatalf("git ist der Weiterleitung gefolgt: %q", got)
+		t.Fatalf("git followed the redirect: %q", got)
 	}
 	// gitZiel nagelt http(s) fest, nicht ssh; file:// und fremde Schemata sind gesperrt.
 	k, err := gitZiel(context.Background(), ziel.URL+"/x.git")
@@ -121,11 +121,11 @@ func TestQaGitZielFestgenagelt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(strings.Join(gitKonfigEnv(k), " "), "http.curloptResolve") {
-		t.Fatalf("keine Festlegung: %v", k)
+		t.Fatalf("no pinning: %v", k)
 	}
 	for _, roh := range []string{"file:///etc/passwd", "ext::sh -c id", "git://127.0.0.1/x", "ftp://example.org/x"} {
 		if _, err := gitZiel(context.Background(), roh); err == nil && !spiegelDateiErlaubt {
-			t.Errorf("%s angenommen", roh)
+			t.Errorf("%s accepted", roh)
 		}
 	}
 }
@@ -143,11 +143,11 @@ func TestQaImportInternesZielGibt422(t *testing.T) {
 		"https://localhost/x",
 	} {
 		if c, b := anfrage(t, "POST", ts.URL+"/api/import", admin, `{"name":"imp","url":"`+u+`"}`); c != 422 {
-			t.Errorf("Import von %s: %d %s", u, c, b)
+			t.Errorf("import from %s: %d %s", u, c, b)
 		}
 	}
 	if _, err := os.Stat(s.repoDir("imp")); err == nil {
-		t.Fatal("Repo-Ordner trotz Ablehnung angelegt")
+		t.Fatal("repo directory created despite rejection")
 	}
 }
 
@@ -159,7 +159,7 @@ func TestQaSSHHostErlaubnisliste(t *testing.T) {
 		"a b": false, "a;b": false, "": false, "a\nb": false,
 	} {
 		if hostName.MatchString(h) != ok {
-			t.Errorf("hostName(%q) = %v, erwartet %v", h, !ok, ok)
+			t.Errorf("hostName(%q) = %v, expected %v", h, !ok, ok)
 		}
 	}
 }

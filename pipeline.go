@@ -54,7 +54,7 @@ type Dienst struct {
 	Alias      []string          `json:"alias"`
 	Command    []string          `json:"command,omitempty"`
 	Entrypoint []string          `json:"entrypoint,omitempty"`
-	Variablen  map[string]string `json:"variablen,omitempty"`
+	Variablen  map[string]string `json:"variables,omitempty"`
 }
 
 // dienstAlias: wie GitLab – Name ohne Tag, „/“ wird zu „__“ und „-“.
@@ -94,7 +94,8 @@ var standardStufen = []string{".pre", "build", "test", "deploy", ".post"}
 
 // gitlabReserviert: Schlüssel der obersten Ebene, die keine Jobs sind.
 var gitlabReserviert = map[string]bool{"stages": true, "variables": true, "default": true, "workflow": true,
-	"include": true, "image": true, "services": true, "before_script": true, "after_script": true, "cache": true, "pages": false}
+	"include": true, "image": true, "services": true, "before_script": true, "after_script": true, "cache": true, "pages": false,
+	"protected": true, "geschuetzt": true} // Saga CI: geschützte Pfade (geschuetzt: alter Name)
 
 // leseKonfig wandelt den Inhalt einer .saga-ci.yml, .saga.yml oder .gitlab-ci.yml um.
 func leseKonfig(raw []byte, format string) (*konfig, error) { return leseKonfigMit(raw, format, nil) }
@@ -103,7 +104,7 @@ func leseKonfig(raw []byte, format string) (*konfig, error) { return leseKonfigM
 func leseKonfigMit(raw []byte, format string, holen func(pfad string) ([]byte, error)) (*konfig, error) {
 	var top map[string]any
 	if err := yaml.Unmarshal(raw, &top); err != nil {
-		return nil, fmt.Errorf("nicht lesbar: %v", err)
+		return nil, fmt.Errorf("cannot be parsed: %v", err)
 	}
 	if top == nil {
 		top = map[string]any{}
@@ -119,7 +120,11 @@ func leseKonfigMit(raw []byte, format string, holen func(pfad string) ([]byte, e
 	}
 	k.Stages = alsListe(top["stages"])
 	k.Variables = alsVariablen(top["variables"])
+	// protected (früher geschuetzt): das neue Feld gewinnt, wenn beide stehen.
 	k.Geschuetzt = alsListe(top["geschuetzt"])
+	if v, ok := top["protected"]; ok {
+		k.Geschuetzt = alsListe(v)
+	}
 
 	var roh map[string]map[string]any
 	defaults := map[string]any{}
@@ -150,7 +155,7 @@ func leseKonfigMit(raw []byte, format string, holen func(pfad string) ([]byte, e
 		}
 		for _, s := range []string{"cache", "workflow"} {
 			if _, ok := top[s]; ok {
-				k.Hinweise = append(k.Hinweise, s+" wird von Saga nicht unterstützt und ignoriert")
+				k.Hinweise = append(k.Hinweise, s+" is not supported by Saga and is ignored")
 			}
 		}
 		roh = map[string]map[string]any{}
@@ -169,7 +174,7 @@ func leseKonfigMit(raw []byte, format string, holen func(pfad string) ([]byte, e
 		for n, m := range roh {
 			aufgeloest, err := aufloesen(m, roh, vorlagen, 0)
 			if err != nil {
-				return nil, fmt.Errorf("Job %s: %v", n, err)
+				return nil, fmt.Errorf("job %s: %v", n, err)
 			}
 			roh[n] = aufgeloest
 		}
@@ -181,11 +186,11 @@ func leseKonfigMit(raw []byte, format string, holen func(pfad string) ([]byte, e
 	}
 	for n, m := range roh {
 		if !jobName.MatchString(n) {
-			return nil, fmt.Errorf("ungültiger Jobname %q", n)
+			return nil, fmt.Errorf("invalid job name %q", n)
 		}
 		d, err := k.jobAus(n, m, defaults)
 		if err != nil {
-			return nil, fmt.Errorf("Job %s: %v", n, err)
+			return nil, fmt.Errorf("job %s: %v", n, err)
 		}
 		k.Jobs[n] = d
 	}
@@ -202,7 +207,7 @@ func (k *konfig) einbinden(top map[string]any, holen func(string) ([]byte, error
 		return rest, nil
 	}
 	if tiefe >= 5 {
-		return nil, fmt.Errorf("include zu tief verschachtelt (höchstens 5 Ebenen)")
+		return nil, fmt.Errorf("include nested too deeply (at most 5 levels)")
 	}
 	basis := map[string]any{}
 	for _, e := range eintraege {
@@ -210,7 +215,7 @@ func (k *konfig) einbinden(top map[string]any, holen func(string) ([]byte, error
 		switch x := e.(type) {
 		case string:
 			if strings.HasPrefix(x, "http://") || strings.HasPrefix(x, "https://") {
-				k.Hinweise = append(k.Hinweise, "include remote wird nicht unterstützt: "+x)
+				k.Hinweise = append(k.Hinweise, "include remote is not supported: "+x)
 				continue
 			}
 			pfad = x
@@ -218,12 +223,12 @@ func (k *konfig) einbinden(top map[string]any, holen func(string) ([]byte, error
 			if l, ok := x["local"].(string); ok {
 				pfad = l
 				if x["rules"] != nil || x["inputs"] != nil {
-					k.Hinweise = append(k.Hinweise, "include:local mit rules/inputs: Bedingung wird nicht ausgewertet ("+l+")")
+					k.Hinweise = append(k.Hinweise, "include:local with rules/inputs: condition is not evaluated ("+l+")")
 				}
 			} else {
 				for _, art := range []string{"remote", "template", "project", "component"} {
 					if x[art] != nil {
-						k.Hinweise = append(k.Hinweise, fmt.Sprintf("include %s wird nicht unterstützt (%v)", art, x[art]))
+						k.Hinweise = append(k.Hinweise, fmt.Sprintf("include %s is not supported (%v)", art, x[art]))
 					}
 				}
 				continue
@@ -233,26 +238,26 @@ func (k *konfig) einbinden(top map[string]any, holen func(string) ([]byte, error
 		}
 		pfad = strings.TrimPrefix(pfad, "/")
 		if pfad == "" || strings.Contains(pfad, "..") || strings.ContainsAny(pfad, "*?[") || !artefaktPfad.MatchString(pfad) {
-			return nil, fmt.Errorf("include %q ist nicht erlaubt (nur Dateien aus dem Repo, ohne .. und Platzhalter)", pfad)
+			return nil, fmt.Errorf("include %q is not allowed (only files from the repo, without .. and wildcards)", pfad)
 		}
 		if holen == nil {
-			return nil, fmt.Errorf("include %q: Dateien können hier nicht gelesen werden", pfad)
+			return nil, fmt.Errorf("include %q: files cannot be read here", pfad)
 		}
 		*zaehler++
 		k.Dateien = append(k.Dateien, pfad)
 		if *zaehler > 20 {
-			return nil, fmt.Errorf("mehr als 20 eingebundene Dateien")
+			return nil, fmt.Errorf("more than 20 included files")
 		}
 		roh, err := holen(pfad)
 		if err != nil {
-			return nil, fmt.Errorf("include %q fehlt im Commit", pfad)
+			return nil, fmt.Errorf("include %q is missing in the commit", pfad)
 		}
 		if len(roh) > 64<<10 {
-			return nil, fmt.Errorf("include %q größer als 64 KB", pfad)
+			return nil, fmt.Errorf("include %q is larger than 64 KB", pfad)
 		}
 		var teil map[string]any
 		if err := yaml.Unmarshal(roh, &teil); err != nil {
-			return nil, fmt.Errorf("include %q nicht lesbar: %v", pfad, err)
+			return nil, fmt.Errorf("include %q cannot be parsed: %v", pfad, err)
 		}
 		teil, err = k.einbinden(teil, holen, tiefe+1, zaehler)
 		if err != nil {
@@ -273,10 +278,10 @@ func aufloesen(m map[string]any, jobs, vorlagen map[string]map[string]any, tiefe
 // sonst wächst sie mit der Breite der extends-Listen exponentiell.
 func aufloesenMit(m map[string]any, jobs, vorlagen map[string]map[string]any, tiefe int, memo map[string]map[string]any, schritte *int) (map[string]any, error) {
 	if tiefe > 10 {
-		return nil, fmt.Errorf("extends zu tief verschachtelt (Kreis?)")
+		return nil, fmt.Errorf("extends nested too deeply (cycle?)")
 	}
 	if *schritte++; *schritte > 2000 {
-		return nil, fmt.Errorf("extends: zu viele Vorlagen")
+		return nil, fmt.Errorf("extends: too many templates")
 	}
 	basen := alsListe(m["extends"])
 	if len(basen) == 0 {
@@ -289,7 +294,7 @@ func aufloesenMit(m map[string]any, jobs, vorlagen map[string]map[string]any, ti
 			v, ok = jobs[b]
 		}
 		if !ok {
-			return nil, fmt.Errorf("extends: %s gibt es nicht", b)
+			return nil, fmt.Errorf("extends: %s does not exist", b)
 		}
 		fertig, bekannt := memo[b]
 		if !bekannt {
@@ -351,13 +356,13 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 	}
 	if v, ok := wert("after_script"); ok {
 		nachher = alsListe(v)
-		k.Hinweise = append(k.Hinweise, fmt.Sprintf("%s: after_script läuft nur, wenn script grün war", name))
+		k.Hinweise = append(k.Hinweise, fmt.Sprintf("%s: after_script only runs if script passed", name))
 	}
 	if len(haupt) == 0 && !(m["trigger"] != nil) {
-		return nil, fmt.Errorf("script fehlt")
+		return nil, fmt.Errorf("script is missing")
 	}
 	if m["trigger"] != nil {
-		return nil, fmt.Errorf("trigger (Kind-Pipelines) unterstützt Saga nicht")
+		return nil, fmt.Errorf("Saga does not support trigger (child pipelines)")
 	}
 	d.Script = append(append(vorher, haupt...), nachher...)
 	if v, ok := m["setup"].(map[string]any); ok {
@@ -372,7 +377,11 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 	}
 	// Netz: .saga.yml schottet ab, wenn nichts steht; GitLab-Jobs erwarten Netz (über den Ausgangs-Proxy).
 	d.Netz = k.Format == "gitlab"
+	// network (früher netz): das neue Feld gewinnt, wenn beide stehen.
 	if v, ok := m["netz"].(bool); ok {
+		d.Netz = v
+	}
+	if v, ok := m["network"].(bool); ok {
 		d.Netz = v
 	}
 	if v, ok := m["stage"].(string); ok {
@@ -389,7 +398,7 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 					d.Needs = append(d.Needs, j)
 				}
 				if y["pipeline"] != nil || y["project"] != nil {
-					return nil, fmt.Errorf("needs aus anderen Pipelines oder Projekten unterstützt Saga nicht")
+					return nil, fmt.Errorf("Saga does not support needs from other pipelines or projects")
 				}
 			}
 		}
@@ -414,7 +423,7 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 		for _, x := range alsRoheListe(v) {
 			rm, ok := x.(map[string]any)
 			if !ok {
-				return nil, fmt.Errorf("rules: Eintrag ist keine Zuordnung")
+				return nil, fmt.Errorf("rules: entry is not a mapping")
 			}
 			r := regel{Variables: alsVariablen(rm["variables"])}
 			r.If, _ = rm["if"].(string)
@@ -428,15 +437,15 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 				r.Changes = alsListe(c["paths"])
 				r.CompareTo, _ = c["compare_to"].(string)
 				if r.CompareTo != "" && (strings.HasPrefix(r.CompareTo, "-") || strings.Contains(r.CompareTo, "..") || !refName.MatchString(strings.TrimPrefix(r.CompareTo, "refs/heads/"))) {
-					return nil, fmt.Errorf("rules:changes:compare_to %q ungültig", r.CompareTo)
+					return nil, fmt.Errorf("rules:changes:compare_to %q is invalid", r.CompareTo)
 				}
 				if len(r.Changes) == 0 {
-					return nil, fmt.Errorf("rules:changes braucht paths")
+					return nil, fmt.Errorf("rules:changes needs paths")
 				}
 			default:
 				r.Changes = alsListe(c)
 				if len(r.Changes) == 0 {
-					return nil, fmt.Errorf("rules:changes ist leer")
+					return nil, fmt.Errorf("rules:changes is empty")
 				}
 			}
 			switch e := rm["exists"].(type) {
@@ -447,7 +456,7 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 				r.Exists = alsListe(e)
 			}
 			if rm["exists"] != nil && len(r.Exists) == 0 {
-				return nil, fmt.Errorf("rules:exists ist leer")
+				return nil, fmt.Errorf("rules:exists is empty")
 			}
 			for _, m := range append(slices.Clone(r.Changes), r.Exists...) {
 				if err := globGueltig(m); err != nil {
@@ -455,7 +464,7 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 				}
 			}
 			if len(r.Changes) > 50 || len(r.Exists) > 50 {
-				return nil, fmt.Errorf("rules: höchstens 50 Muster je changes/exists")
+				return nil, fmt.Errorf("rules: at most 50 patterns per changes/exists")
 			}
 			d.Rules = append(d.Rules, r)
 		}
@@ -466,7 +475,7 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 		case map[string]any:
 			*ziel = alsListe(x["refs"])
 			if x["variables"] != nil || x["changes"] != nil {
-				k.Hinweise = append(k.Hinweise, fmt.Sprintf("%s: %s:variables/changes wird nicht ausgewertet", name, feld))
+				k.Hinweise = append(k.Hinweise, fmt.Sprintf("%s: %s:variables/changes is not evaluated", name, feld))
 			}
 		default:
 			*ziel = alsListe(x)
@@ -481,7 +490,7 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 			} else if t, err := alsSekunden(e); err == nil {
 				d.ArtefakteFrist = t
 			} else {
-				return nil, fmt.Errorf("artifacts.expire_in %q nicht lesbar", e)
+				return nil, fmt.Errorf("artifacts.expire_in %q cannot be parsed", e)
 			}
 		}
 		if w, ok := v["when"].(string); ok {
@@ -489,11 +498,11 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 		}
 		for _, p := range d.Artefakte {
 			if !artefaktPfad.MatchString(p) || strings.Contains(p, "..") || strings.HasPrefix(p, "/") {
-				return nil, fmt.Errorf("artifacts.paths: %q ist nicht erlaubt (nur relative Pfade aus Buchstaben, Ziffern, . _ - / *)", p)
+				return nil, fmt.Errorf("artifacts.paths: %q is not allowed (only relative paths of letters, digits, . _ - / *)", p)
 			}
 		}
 		if v["reports"] != nil {
-			k.Hinweise = append(k.Hinweise, name+": artifacts:reports wird nicht ausgewertet")
+			k.Hinweise = append(k.Hinweise, name+": artifacts:reports is not evaluated")
 		}
 	}
 	if v, ok := wert("tags"); ok {
@@ -525,22 +534,22 @@ func (k *konfig) jobAus(name string, m, defaults map[string]any) (*jobDef, error
 				dn.Variablen = alsVariablen(y["variables"])
 			}
 			if dn.Image == "" {
-				return nil, fmt.Errorf("services: Eintrag ohne name")
+				return nil, fmt.Errorf("services: entry without name")
 			}
 			dn.Alias = append(dn.Alias, dienstAlias(dn.Image)...)
 			for _, a := range dn.Alias {
 				if !geheimNameLocker.MatchString(a) {
-					return nil, fmt.Errorf("services: Alias %q ungültig", a)
+					return nil, fmt.Errorf("services: alias %q is invalid", a)
 				}
 			}
 			d.Dienste = append(d.Dienste, dn)
 		}
 		if len(d.Dienste) > 5 {
-			return nil, fmt.Errorf("höchstens 5 services je Job")
+			return nil, fmt.Errorf("at most 5 services per job")
 		}
 	}
 	if _, ok := m["cache"]; ok {
-		k.Hinweise = append(k.Hinweise, name+": cache wird ignoriert (Saga nutzt setup)")
+		k.Hinweise = append(k.Hinweise, name+": cache is ignored (Saga uses setup)")
 	}
 	return d, nil
 }
@@ -553,33 +562,33 @@ var artefaktPfad = regexp.MustCompile(`^[A-Za-z0-9._/*-]{1,200}$`)
 
 func (k *konfig) pruefen() error {
 	if len(k.Jobs) == 0 {
-		return fmt.Errorf("keine Jobs")
+		return fmt.Errorf("no jobs")
 	}
 	if len(k.Jobs) > maxJobs {
-		return fmt.Errorf("%d Jobs – höchstens %d", len(k.Jobs), maxJobs)
+		return fmt.Errorf("%d jobs – at most %d", len(k.Jobs), maxJobs)
 	}
 	for _, d := range k.Jobs {
 		if !slices.Contains(k.Stages, d.Stage) {
-			return fmt.Errorf("Job %s: Stufe %q steht nicht in stages", d.Name, d.Stage)
+			return fmt.Errorf("job %s: stage %q is not listed in stages", d.Name, d.Stage)
 		}
 		for _, n := range append(slices.Clone(d.Needs), d.Abhaengig...) {
 			if k.Jobs[n] == nil {
-				return fmt.Errorf("Job %s: braucht %q, den es nicht gibt", d.Name, n)
+				return fmt.Errorf("job %s: needs %q, which does not exist", d.Name, n)
 			}
 		}
 		switch d.When {
 		case "on_success", "on_failure", "always", "manual", "never":
 		case "delayed":
 			d.When = "on_success"
-			k.Hinweise = append(k.Hinweise, d.Name+": when: delayed läuft ohne Verzögerung")
+			k.Hinweise = append(k.Hinweise, d.Name+": when: delayed runs without delay")
 		default:
-			return fmt.Errorf("Job %s: when %q unbekannt", d.Name, d.When)
+			return fmt.Errorf("job %s: unknown when %q", d.Name, d.When)
 		}
 		if d.Isolation != "" && d.Isolation != "vm" && d.Isolation != "container" {
-			return fmt.Errorf("Job %s: isolation %q unbekannt (container oder vm)", d.Name, d.Isolation)
+			return fmt.Errorf("job %s: unknown isolation %q (container or vm)", d.Name, d.Isolation)
 		}
 		if d.Setup != nil && len(d.Setup.Files) > maxSetupDateien {
-			return fmt.Errorf("setup.files mit %d Dateien – höchstens %d", len(d.Setup.Files), maxSetupDateien)
+			return fmt.Errorf("setup.files with %d files – at most %d", len(d.Setup.Files), maxSetupDateien)
 		}
 	}
 	// Kreise in needs
@@ -603,7 +612,7 @@ func (k *konfig) pruefen() error {
 	}
 	for n := range k.Jobs {
 		if tief(n) {
-			return fmt.Errorf("needs bilden einen Kreis (bei %s)", n)
+			return fmt.Errorf("needs form a cycle (at %s)", n)
 		}
 	}
 	return nil
@@ -637,7 +646,8 @@ func (c laufKontext) variablen() map[string]string {
 	if branch, ok := strings.CutPrefix(c.Ref, "land/"); ok {
 		v["CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"] = branch
 		v["CI_MERGE_REQUEST_TARGET_BRANCH_NAME"] = landTarget
-		v["SAGA_LANDUNG"] = "1"
+		v["SAGA_LANDING"] = "1"
+		v["SAGA_LANDUNG"] = "1" // alter Name, Übergang
 	}
 	return v
 }
@@ -781,7 +791,7 @@ func werteAus(expr string, vars map[string]string) (bool, error) {
 	}
 	p.leer()
 	if p.i < len(p.s) {
-		return false, fmt.Errorf("unerwartet: %q", p.s[p.i:])
+		return false, fmt.Errorf("unexpected: %q", p.s[p.i:])
 	}
 	return v, nil
 }
@@ -850,7 +860,7 @@ func (p *ausdruck) einzeln() (bool, error) {
 			return false, err
 		}
 		if !p.hat(")") {
-			return false, fmt.Errorf("schließende Klammer fehlt")
+			return false, fmt.Errorf("missing closing parenthesis")
 		}
 		return v, nil
 	}
@@ -870,7 +880,7 @@ func (p *ausdruck) einzeln() (bool, error) {
 		case "==", "!=":
 			gleich := a.null == b.null && (a.null || a.text == b.text)
 			if a.regex != nil || b.regex != nil {
-				return false, fmt.Errorf("Regex nur mit =~ oder !~")
+				return false, fmt.Errorf("regex only with =~ or !~")
 			}
 			return gleich == (op == "=="), nil
 		default:
@@ -884,7 +894,7 @@ func (p *ausdruck) einzeln() (bool, error) {
 				}
 			}
 			if re == nil {
-				return false, fmt.Errorf("rechts von %s steht kein /Regex/", op)
+				return false, fmt.Errorf("no /regex/ to the right of %s", op)
 			}
 			passt := !a.null && re.MatchString(a.text)
 			return passt == (op == "=~"), nil
@@ -896,7 +906,7 @@ func (p *ausdruck) einzeln() (bool, error) {
 func (p *ausdruck) wert() (operand, error) {
 	p.leer()
 	if p.i >= len(p.s) {
-		return operand{}, fmt.Errorf("Ausdruck endet zu früh")
+		return operand{}, fmt.Errorf("expression ends too early")
 	}
 	switch c := p.s[p.i]; {
 	case c == '$':
@@ -912,19 +922,19 @@ func (p *ausdruck) wert() (operand, error) {
 		name := p.s[start:p.i]
 		if klammer {
 			if p.i >= len(p.s) || p.s[p.i] != '}' {
-				return operand{}, fmt.Errorf("} fehlt")
+				return operand{}, fmt.Errorf("missing }")
 			}
 			p.i++
 		}
 		if name == "" {
-			return operand{}, fmt.Errorf("Variablenname fehlt")
+			return operand{}, fmt.Errorf("missing variable name")
 		}
 		v, ok := p.vars[name]
 		return operand{text: v, null: !ok}, nil
 	case c == '"' || c == '\'':
 		end := strings.IndexByte(p.s[p.i+1:], c)
 		if end < 0 {
-			return operand{}, fmt.Errorf("Anführungszeichen nicht geschlossen")
+			return operand{}, fmt.Errorf("unclosed quote")
 		}
 		t := p.s[p.i+1 : p.i+1+end]
 		p.i += end + 2
@@ -940,7 +950,7 @@ func (p *ausdruck) wert() (operand, error) {
 			end += n + 1
 		}
 		if end < 0 {
-			return operand{}, fmt.Errorf("Regex nicht geschlossen")
+			return operand{}, fmt.Errorf("unclosed regex")
 		}
 		roh := p.s[p.i : p.i+end+2]
 		p.i += end + 2
@@ -957,13 +967,13 @@ func (p *ausdruck) wert() (operand, error) {
 		p.i += 4
 		return operand{null: true}, nil
 	}
-	return operand{}, fmt.Errorf("unerwartet: %q", p.s[p.i:])
+	return operand{}, fmt.Errorf("unexpected: %q", p.s[p.i:])
 }
 
 func regexAus(roh string) (*regexp.Regexp, error) {
 	ende := strings.LastIndexByte(roh, '/')
 	if ende <= 0 {
-		return nil, fmt.Errorf("Regex ungültig")
+		return nil, fmt.Errorf("invalid regex")
 	}
 	muster, flags := roh[1:ende], roh[ende+1:]
 	muster = strings.ReplaceAll(muster, `\/`, "/")
@@ -1047,11 +1057,11 @@ func alsSekunden(v any) (int, error) {
 			}
 		}
 		if gesamt == 0 {
-			return 0, fmt.Errorf("timeout %q nicht lesbar", x)
+			return 0, fmt.Errorf("timeout %q cannot be parsed", x)
 		}
 		return gesamt, nil
 	}
-	return 0, fmt.Errorf("timeout nicht lesbar")
+	return 0, fmt.Errorf("timeout cannot be parsed")
 }
 
 // stufenIndex: Position der Stufe in stages.

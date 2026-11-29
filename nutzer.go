@@ -38,7 +38,8 @@ import (
 // Passwort läuft je über die Befehlszeile oder ein Log.
 
 const (
-	sitzungCookie   = "saga_sitzung"
+	sitzungCookie   = "saga_session"
+	altCookie       = "saga_sitzung" // Name vor der Umstellung: laufende Sitzungen gelten weiter
 	zeremonieCookie = "saga_passkey"
 	sitzungLeerlauf = 12 * time.Hour
 	sitzungHoechst  = 7 * 24 * time.Hour
@@ -50,23 +51,23 @@ const (
 type passkeyEintrag struct {
 	ID       string              `json:"id"` // base64url der Credential-ID
 	Name     string              `json:"name"`
-	Erstellt time.Time           `json:"erstellt"`
-	Zuletzt  *time.Time          `json:"zuletzt,omitempty"`
+	Erstellt time.Time           `json:"created"`
+	Zuletzt  *time.Time          `json:"last_used,omitempty"`
 	Cred     webauthn.Credential `json:"cred"`
 }
 
 type nutzer struct {
 	Name          string           `json:"name"`
 	Admin         bool             `json:"admin,omitempty"`
-	Erstellt      time.Time        `json:"erstellt"`
+	Erstellt      time.Time        `json:"created"`
 	PwHash        string           `json:"pw_hash,omitempty"`
-	PwStand       int              `json:"pw_stand"` // steigt bei jedem Passwortwechsel: alte Sitzungen enden
-	Handle        string           `json:"handle"`   // WebAuthn-User-Handle (zufällig, base64url)
+	PwStand       int              `json:"pw_version"` // steigt bei jedem Passwortwechsel: alte Sitzungen enden
+	Handle        string           `json:"handle"`     // WebAuthn-User-Handle (zufällig, base64url)
 	Passkeys      []passkeyEintrag `json:"passkeys,omitempty"`
-	SSHSchluessel []sshSchluessel  `json:"ssh_schluessel,omitempty"`
-	Quelle        string           `json:"quelle,omitempty"` // leer: lokal; ldap: Passwort prüft das Verzeichnis
-	EinrichtSHA   string           `json:"einricht_sha,omitempty"`
-	EinrichtBis   time.Time        `json:"einricht_bis,omitzero"`
+	SSHSchluessel []sshSchluessel  `json:"ssh_keys,omitempty"`
+	Quelle        string           `json:"source,omitempty"` // leer: lokal; ldap: Passwort prüft das Verzeichnis
+	EinrichtSHA   string           `json:"setup_sha,omitempty"`
+	EinrichtBis   time.Time        `json:"setup_until,omitzero"`
 }
 
 // waNutzer erfüllt webauthn.User.
@@ -97,7 +98,7 @@ type nutzerStore struct {
 }
 
 func readNutzer(path string) ([]nutzer, error) {
-	b, err := os.ReadFile(path)
+	b, err := leseDaten(path) // auch nutzer.json mit alten Schlüsseln; go-webauthn-Daten (cred) bleiben unberührt
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -106,7 +107,7 @@ func readNutzer(path string) ([]nutzer, error) {
 	}
 	var l []nutzer
 	if err := json.Unmarshal(b, &l); err != nil {
-		return nil, fmt.Errorf("%s nicht lesbar: %v", path, err)
+		return nil, fmt.Errorf("%s: cannot read: %v", path, err)
 	}
 	return l, nil
 }
@@ -137,7 +138,7 @@ func (t *nutzerStore) frisch() {
 	}
 	l, err := readNutzer(t.path)
 	if err != nil {
-		log.Printf("nutzer: %v – niemand kann sich anmelden", err)
+		log.Printf("users: %v – nobody can log in", err)
 		l = []nutzer{}
 	}
 	t.liste, t.mtime, t.size = l, fi.ModTime(), fi.Size()
@@ -189,7 +190,7 @@ func (t *nutzerStore) aendern(name string, f func(n *nutzer) error) error {
 	t.frisch()
 	i := slices.IndexFunc(t.liste, func(n nutzer) bool { return n.Name == name })
 	if i < 0 {
-		return errors.New("unbekannter Benutzer")
+		return errors.New("unknown user")
 	}
 	l := slices.Clone(t.liste)
 	if err := f(&l[i]); err != nil {
@@ -223,9 +224,9 @@ func zufall(n int) string {
 type sitzung struct {
 	Name    string    `json:"name"`
 	CSRF    string    `json:"csrf"`
-	Beginn  time.Time `json:"beginn"`
-	Zuletzt time.Time `json:"zuletzt"`
-	PwStand int       `json:"pw_stand"`
+	Beginn  time.Time `json:"started"`
+	Zuletzt time.Time `json:"last_used"`
+	PwStand int       `json:"pw_version"`
 	IP      string    `json:"ip"`
 }
 
@@ -254,14 +255,14 @@ type anmeldeDienst struct {
 
 func neuerAnmeldeDienst(data string) *anmeldeDienst {
 	a := &anmeldeDienst{
-		nutzer:     &nutzerStore{path: filepath.Join(data, "nutzer.json")},
-		pfad:       filepath.Join(data, "sitzungen.json"),
+		nutzer:     &nutzerStore{path: altDatei(filepath.Join(data, "users.json"))},
+		pfad:       altDatei(filepath.Join(data, "sessions.json")),
 		sitzungen:  map[string]*sitzung{},
 		zeremonien: map[string]zeremonie{},
 		fehler:     map[string]*fehlversuch{},
 		wa:         map[string]*webauthn.WebAuthn{},
 	}
-	if b, err := os.ReadFile(a.pfad); err == nil {
+	if b, err := leseDaten(a.pfad); err == nil {
 		json.Unmarshal(b, &a.sitzungen)
 	}
 	return a
@@ -333,8 +334,17 @@ func (a *anmeldeDienst) nochBerechtigt(n nutzer) bool {
 	return n.Quelle != "ldap" || a.ldap == nil || a.ldap.berechtigt(n.Name)
 }
 
-func (a *anmeldeDienst) sitzungVon(r *http.Request) (*sitzung, nutzer) {
+// sitzungsCookie: Cookie der Sitzung, auch unter dem alten Namen.
+func sitzungsCookie(r *http.Request) (*http.Cookie, error) {
 	c, err := r.Cookie(sitzungCookie)
+	if err != nil {
+		c, err = r.Cookie(altCookie)
+	}
+	return c, err
+}
+
+func (a *anmeldeDienst) sitzungVon(r *http.Request) (*sitzung, nutzer) {
+	c, err := sitzungsCookie(r)
 	if err != nil || len(c.Value) < 20 || len(c.Value) > 100 {
 		return nil, nutzer{}
 	}
@@ -384,7 +394,7 @@ func (a *anmeldeDienst) anmelden(w http.ResponseWriter, r *http.Request, n nutze
 	a.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: sitzungCookie, Value: id, Path: "/", HttpOnly: true, Secure: istHTTPS(r),
 		SameSite: http.SameSiteStrictMode, MaxAge: int(sitzungHoechst.Seconds())})
-	log.Printf("anmeldung: %s angemeldet von %s", n.Name, s.IP)
+	log.Printf("login: %s logged in from %s", n.Name, s.IP)
 	writeJSON(w, ichAntwort(n, s))
 }
 
@@ -523,28 +533,28 @@ func (a *anmeldeDienst) zeremonieHolen(w http.ResponseWriter, r *http.Request) (
 func fehlerJSON(w http.ResponseWriter, code int, text string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"fehler": text})
+	json.NewEncoder(w).Encode(map[string]string{"error": text})
 }
 
 // eingang prüft schreibende Aufrufe an /auth: JSON, gleicher Ursprung, begrenzte Größe.
 func eingang(w http.ResponseWriter, r *http.Request, ziel any) bool {
 	if o := r.Header.Get("Origin"); o != "" && o != ursprung(r) {
-		fehlerJSON(w, http.StatusForbidden, "fremder Ursprung")
+		fehlerJSON(w, http.StatusForbidden, "foreign origin")
 		return false
 	}
 	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-		fehlerJSON(w, http.StatusForbidden, "fremder Ursprung")
+		fehlerJSON(w, http.StatusForbidden, "foreign origin")
 		return false
 	}
 	if ziel == nil {
 		return true
 	}
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-		fehlerJSON(w, http.StatusUnsupportedMediaType, "JSON erwartet")
+		fehlerJSON(w, http.StatusUnsupportedMediaType, "JSON expected")
 		return false
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(ziel); err != nil {
-		fehlerJSON(w, http.StatusBadRequest, "Anfrage nicht lesbar")
+		fehlerJSON(w, http.StatusBadRequest, "request not readable")
 		return false
 	}
 	return true
@@ -554,11 +564,11 @@ func eingang(w http.ResponseWriter, r *http.Request, ziel any) bool {
 func (a *anmeldeDienst) angemeldet(w http.ResponseWriter, r *http.Request) (*sitzung, nutzer, bool) {
 	s, n := a.sitzungVon(r)
 	if s == nil {
-		fehlerJSON(w, http.StatusUnauthorized, "nicht angemeldet")
+		fehlerJSON(w, http.StatusUnauthorized, "not logged in")
 		return nil, nutzer{}, false
 	}
 	if r.Method != http.MethodGet && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Saga-CSRF")), []byte(s.CSRF)) != 1 {
-		fehlerJSON(w, http.StatusForbidden, "CSRF-Token fehlt oder ist falsch")
+		fehlerJSON(w, http.StatusForbidden, "CSRF token missing or wrong")
 		return nil, nutzer{}, false
 	}
 	return s, n, true
@@ -567,9 +577,9 @@ func (a *anmeldeDienst) angemeldet(w http.ResponseWriter, r *http.Request) (*sit
 func pwPruefen(pw string) string {
 	switch {
 	case len(pw) < pwMin:
-		return fmt.Sprintf("Das Passwort braucht mindestens %d Zeichen.", pwMin)
+		return fmt.Sprintf("The password needs at least %d characters.", pwMin)
 	case len(pw) > pwMax:
-		return fmt.Sprintf("Das Passwort darf höchstens %d Byte lang sein.", pwMax)
+		return fmt.Sprintf("The password may be at most %d bytes long.", pwMax)
 	}
 	return ""
 }
@@ -578,18 +588,21 @@ func pwPruefen(pw string) string {
 var blindHash, _ = bcrypt.GenerateFromPassword([]byte("saga-blind-vergleich"), bcryptKosten)
 
 func (a *anmeldeDienst) routen(mux *http.ServeMux) {
-	mux.HandleFunc("GET /auth/ich", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /auth/me", func(w http.ResponseWriter, r *http.Request) {
 		s, n := a.sitzungVon(r)
 		if s == nil {
-			fehlerJSON(w, http.StatusUnauthorized, "nicht angemeldet")
+			fehlerJSON(w, http.StatusUnauthorized, "not logged in")
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, ichAntwort(n, s))
 	})
 
-	mux.HandleFunc("POST /auth/anmelden", func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ Name, Passwort string }
+	mux.HandleFunc("POST /auth/login", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Name     string `json:"name"`
+			Passwort string `json:"password"`
+		}
 		if !eingang(w, r, &in) {
 			return
 		}
@@ -599,7 +612,7 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 		name := strings.ToLower(in.Name)
 		keys := []string{"ip:" + ip, "nameip:" + name + "|" + ip, "name:" + name}
 		if rest := a.gesperrt(keys...); rest > 0 {
-			fehlerJSON(w, http.StatusTooManyRequests, fmt.Sprintf("Zu viele Fehlversuche. Bitte in %d s erneut versuchen.", int(rest.Seconds())+1))
+			fehlerJSON(w, http.StatusTooManyRequests, fmt.Sprintf("Too many failed attempts. Please try again in %d s.", int(rest.Seconds())+1))
 			return
 		}
 		n, ok := a.nutzer.lies(in.Name)
@@ -607,20 +620,20 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 			// Benutzer aus dem Verzeichnis: das Passwort prüft LDAP, nie Saga.
 			gut, err := a.ldap.pruefen(in.Name, in.Passwort)
 			if err != nil {
-				log.Printf("anmeldung: LDAP-Fehler für %q: %v", in.Name, err)
-				fehlerJSON(w, http.StatusBadGateway, "Das Verzeichnis (LDAP) antwortet nicht. Bitte später erneut versuchen.")
+				log.Printf("login: LDAP error for %q: %v", in.Name, err)
+				fehlerJSON(w, http.StatusBadGateway, "The directory (LDAP) does not answer. Please try again later.")
 				return
 			}
 			if !gut {
 				a.fehlschlag(keys...)
-				log.Printf("anmeldung: LDAP-Fehlversuch für %q von %s", in.Name, ip)
-				fehlerJSON(w, http.StatusUnauthorized, "Benutzername oder Passwort stimmt nicht.")
+				log.Printf("login: failed LDAP attempt for %q from %s", in.Name, ip)
+				fehlerJSON(w, http.StatusUnauthorized, "Wrong username or password.")
 				return
 			}
 			if !ok {
 				a.nutzer.anlegen(nutzer{Name: in.Name, Quelle: "ldap", Erstellt: time.Now().UTC(), Handle: zufall(32)})
 				n, _ = a.nutzer.lies(in.Name)
-				log.Printf("anmeldung: %s aus LDAP übernommen", in.Name)
+				log.Printf("login: %s taken over from LDAP", in.Name)
 			}
 			a.erfolg(keys...)
 			a.anmelden(w, r, n)
@@ -632,33 +645,38 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 		}
 		if bcrypt.CompareHashAndPassword(hash, []byte(in.Passwort)) != nil || !ok || n.PwHash == "" {
 			a.fehlschlag(keys...)
-			log.Printf("anmeldung: Fehlversuch für %q von %s", in.Name, ip)
-			fehlerJSON(w, http.StatusUnauthorized, "Benutzername oder Passwort stimmt nicht.")
+			log.Printf("login: failed attempt for %q from %s", in.Name, ip)
+			fehlerJSON(w, http.StatusUnauthorized, "Wrong username or password.")
 			return
 		}
 		a.erfolg(keys...)
 		a.anmelden(w, r, n)
 	})
 
-	mux.HandleFunc("POST /auth/abmelden", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /auth/logout", func(w http.ResponseWriter, r *http.Request) {
 		if _, _, ok := a.angemeldet(w, r); !ok {
 			return
 		}
-		if c, err := r.Cookie(sitzungCookie); err == nil {
+		if c, err := sitzungsCookie(r); err == nil {
 			a.abmelden(c.Value)
 		}
-		http.SetCookie(w, &http.Cookie{Name: sitzungCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: istHTTPS(r), SameSite: http.SameSiteStrictMode})
+		for _, name := range []string{sitzungCookie, altCookie} {
+			http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: istHTTPS(r), SameSite: http.SameSiteStrictMode})
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	mux.HandleFunc("POST /auth/einrichten", func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ Schluessel, Passwort string }
+	mux.HandleFunc("POST /auth/setup", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Schluessel string `json:"key"`
+			Passwort   string `json:"password"`
+		}
 		if !eingang(w, r, &in) {
 			return
 		}
 		ip := "ip:" + clientIP(r)
 		if rest := a.gesperrt(ip); rest > 0 {
-			fehlerJSON(w, http.StatusTooManyRequests, fmt.Sprintf("Zu viele Fehlversuche. Bitte in %d s erneut versuchen.", int(rest.Seconds())+1))
+			fehlerJSON(w, http.StatusTooManyRequests, fmt.Sprintf("Too many failed attempts. Please try again in %d s.", int(rest.Seconds())+1))
 			return
 		}
 		if m := pwPruefen(in.Passwort); m != "" {
@@ -674,12 +692,12 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 		}
 		if name == "" || in.Schluessel == "" {
 			a.fehlschlag(ip)
-			fehlerJSON(w, http.StatusUnauthorized, "Der Link ist ungültig oder abgelaufen. Bitte einen neuen anfordern (saga nutzer link).")
+			fehlerJSON(w, http.StatusUnauthorized, "The link is invalid or expired. Please request a new one (saga user link).")
 			return
 		}
 		hash, err := bcrypt.GenerateFromPassword([]byte(in.Passwort), bcryptKosten)
 		if err != nil {
-			fehlerJSON(w, http.StatusInternalServerError, "Passwort konnte nicht gespeichert werden.")
+			fehlerJSON(w, http.StatusInternalServerError, "Could not save the password.")
 			return
 		}
 		err = a.nutzer.aendern(name, func(n *nutzer) error {
@@ -696,26 +714,29 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 		a.anmelden(w, r, n)
 	})
 
-	mux.HandleFunc("POST /auth/passwort", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /auth/password", func(w http.ResponseWriter, r *http.Request) {
 		_, n, ok := a.angemeldet(w, r)
 		if !ok {
 			return
 		}
-		var in struct{ Alt, Neu string }
+		var in struct {
+			Alt string `json:"old"`
+			Neu string `json:"new"`
+		}
 		if !eingang(w, r, &in) {
 			return
 		}
 		if rest := a.gesperrt("pw:" + n.Name); rest > 0 {
-			fehlerJSON(w, http.StatusTooManyRequests, "Zu viele Fehlversuche. Bitte später erneut versuchen.")
+			fehlerJSON(w, http.StatusTooManyRequests, "Too many failed attempts. Please try again later.")
 			return
 		}
 		if n.Quelle == "ldap" {
-			fehlerJSON(w, http.StatusConflict, "Das Passwort kommt aus dem Verzeichnis (LDAP) – dort ändern.")
+			fehlerJSON(w, http.StatusConflict, "The password comes from the directory (LDAP) – change it there.")
 			return
 		}
 		if n.PwHash == "" || bcrypt.CompareHashAndPassword([]byte(n.PwHash), []byte(in.Alt)) != nil {
 			a.fehlschlag("pw:" + n.Name)
-			fehlerJSON(w, http.StatusUnauthorized, "Das aktuelle Passwort stimmt nicht.")
+			fehlerJSON(w, http.StatusUnauthorized, "The current password is wrong.")
 			return
 		}
 		if m := pwPruefen(in.Neu); m != "" {
@@ -729,7 +750,7 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 			return nil
 		})
 		// Diese Sitzung bleibt (mit neuem Stand), alle anderen enden.
-		c, _ := r.Cookie(sitzungCookie)
+		c, _ := sitzungsCookie(r)
 		a.alleAbmelden(n.Name, sha(c.Value))
 		a.mu.Lock()
 		if s := a.sitzungen[sha(c.Value)]; s != nil {
@@ -737,7 +758,7 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 			a.speichern()
 		}
 		a.mu.Unlock()
-		log.Printf("anmeldung: %s hat das Passwort geändert", n.Name)
+		log.Printf("login: %s changed the password", n.Name)
 		w.WriteHeader(http.StatusNoContent)
 	})
 
@@ -756,7 +777,10 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 		if !ok {
 			return
 		}
-		var in struct{ Name, Schluessel string }
+		var in struct {
+			Name       string `json:"name"`
+			Schluessel string `json:"key"`
+		}
 		if !eingang(w, r, &in) {
 			return
 		}
@@ -771,7 +795,7 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 		for _, x := range a.nutzer.alle() {
 			for _, y := range x.SSHSchluessel {
 				if y.Fingerprint == k.Fingerprint {
-					fehlerJSON(w, http.StatusConflict, "Dieser Schlüssel ist schon hinterlegt.")
+					fehlerJSON(w, http.StatusConflict, "This key is already stored.")
 					return
 				}
 			}
@@ -780,7 +804,7 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 			x.SSHSchluessel = append(x.SSHSchluessel, k)
 			return nil
 		})
-		log.Printf("anmeldung: %s hat einen SSH-Schlüssel hinterlegt (%s)", n.Name, k.Fingerprint)
+		log.Printf("login: %s added an SSH key (%s)", n.Name, k.Fingerprint)
 		writeJSON(w, k)
 	})
 
@@ -793,7 +817,7 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 		err := a.nutzer.aendern(n.Name, func(x *nutzer) error {
 			i := slices.IndexFunc(x.SSHSchluessel, func(k sshSchluessel) bool { return k.Fingerprint == fp })
 			if i < 0 {
-				return errors.New("kein solcher Schlüssel")
+				return errors.New("no such key")
 			}
 			x.SSHSchluessel = slices.Delete(x.SSHSchluessel, i, i+1)
 			return nil
@@ -812,7 +836,7 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 		}
 		out := []map[string]any{}
 		for _, p := range n.Passkeys {
-			out = append(out, map[string]any{"id": p.ID, "name": p.Name, "erstellt": p.Erstellt, "zuletzt": p.Zuletzt})
+			out = append(out, map[string]any{"id": p.ID, "name": p.Name, "created": p.Erstellt, "last_used": p.Zuletzt})
 		}
 		writeJSON(w, out)
 	})
@@ -826,7 +850,7 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 		err := a.nutzer.aendern(n.Name, func(x *nutzer) error {
 			i := slices.IndexFunc(x.Passkeys, func(p passkeyEintrag) bool { return p.ID == id })
 			if i < 0 {
-				return errors.New("kein solcher Passkey")
+				return errors.New("no such passkey")
 			}
 			x.Passkeys = slices.Delete(x.Passkeys, i, i+1)
 			return nil
@@ -835,11 +859,11 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 			fehlerJSON(w, http.StatusNotFound, err.Error())
 			return
 		}
-		log.Printf("anmeldung: %s hat einen Passkey entfernt", n.Name)
+		log.Printf("login: %s removed a passkey", n.Name)
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	mux.HandleFunc("POST /auth/passkey/neu/start", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /auth/passkey/register/start", func(w http.ResponseWriter, r *http.Request) {
 		_, n, ok := a.angemeldet(w, r)
 		if !ok || !eingang(w, r, nil) {
 			return
@@ -861,24 +885,24 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 			return
 		}
 		a.zeremonieMerken(w, r, d, n.Name)
-		writeJSON(w, map[string]any{"optionen": opt})
+		writeJSON(w, map[string]any{"options": opt})
 	})
 
-	mux.HandleFunc("POST /auth/passkey/neu/ende", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /auth/passkey/register/finish", func(w http.ResponseWriter, r *http.Request) {
 		_, n, ok := a.angemeldet(w, r)
 		if !ok {
 			return
 		}
 		var in struct {
 			Name    string          `json:"name"`
-			Antwort json.RawMessage `json:"antwort"`
+			Antwort json.RawMessage `json:"response"`
 		}
 		if !eingang(w, r, &in) {
 			return
 		}
 		z, ok := a.zeremonieHolen(w, r)
 		if !ok || z.name != n.Name {
-			fehlerJSON(w, http.StatusBadRequest, "Die Anfrage ist abgelaufen. Bitte erneut versuchen.")
+			fehlerJSON(w, http.StatusBadRequest, "The request expired. Please try again.")
 			return
 		}
 		wa, err := a.webauthnFuer(r)
@@ -888,12 +912,12 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 		}
 		parsed, err := protocol.ParseCredentialCreationResponseBytes(in.Antwort)
 		if err != nil {
-			fehlerJSON(w, http.StatusBadRequest, "Antwort des Passkeys nicht lesbar.")
+			fehlerJSON(w, http.StatusBadRequest, "Passkey response not readable.")
 			return
 		}
 		cred, err := wa.CreateCredential(waNutzer{&n}, z.daten, parsed)
 		if err != nil {
-			fehlerJSON(w, http.StatusBadRequest, "Passkey wurde nicht bestätigt.")
+			fehlerJSON(w, http.StatusBadRequest, "Passkey was not verified.")
 			return
 		}
 		name := strings.TrimSpace(in.Name)
@@ -908,11 +932,11 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 			fehlerJSON(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		log.Printf("anmeldung: %s hat einen Passkey angelegt (%s)", n.Name, name)
+		log.Printf("login: %s added a passkey (%s)", n.Name, name)
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	mux.HandleFunc("POST /auth/passkey/anmelden/start", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /auth/passkey/login/start", func(w http.ResponseWriter, r *http.Request) {
 		if !eingang(w, r, nil) {
 			return
 		}
@@ -927,21 +951,21 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 			return
 		}
 		a.zeremonieMerken(w, r, d, "")
-		writeJSON(w, map[string]any{"optionen": opt})
+		writeJSON(w, map[string]any{"options": opt})
 	})
 
-	mux.HandleFunc("POST /auth/passkey/anmelden/ende", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /auth/passkey/login/finish", func(w http.ResponseWriter, r *http.Request) {
 		if !eingang(w, r, nil) {
 			return
 		}
 		ip := "ip:" + clientIP(r)
 		if rest := a.gesperrt(ip); rest > 0 {
-			fehlerJSON(w, http.StatusTooManyRequests, "Zu viele Fehlversuche. Bitte später erneut versuchen.")
+			fehlerJSON(w, http.StatusTooManyRequests, "Too many failed attempts. Please try again later.")
 			return
 		}
 		z, ok := a.zeremonieHolen(w, r)
 		if !ok {
-			fehlerJSON(w, http.StatusBadRequest, "Die Anfrage ist abgelaufen. Bitte erneut versuchen.")
+			fehlerJSON(w, http.StatusBadRequest, "The request expired. Please try again.")
 			return
 		}
 		wa, err := a.webauthnFuer(r)
@@ -951,13 +975,13 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 		if err != nil {
-			fehlerJSON(w, http.StatusBadRequest, "Anfrage nicht lesbar")
+			fehlerJSON(w, http.StatusBadRequest, "request not readable")
 			return
 		}
 		parsed, err := protocol.ParseCredentialRequestResponseBytes(body)
 		if err != nil {
 			a.fehlschlag(ip)
-			fehlerJSON(w, http.StatusBadRequest, "Antwort des Passkeys nicht lesbar.")
+			fehlerJSON(w, http.StatusBadRequest, "Passkey response not readable.")
 			return
 		}
 		var wer nutzer
@@ -969,15 +993,15 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 					return waNutzer{&wer}, nil
 				}
 			}
-			return nil, errors.New("unbekannter Passkey")
+			return nil, errors.New("unknown passkey")
 		}, z.daten, parsed)
 		if err == nil && !a.nochBerechtigt(wer) {
-			err = errors.New("nicht mehr im Verzeichnis")
+			err = errors.New("no longer in the directory")
 		}
 		if err != nil || wer.Name == "" {
 			a.fehlschlag(ip)
-			log.Printf("anmeldung: Passkey abgelehnt von %s", clientIP(r))
-			fehlerJSON(w, http.StatusUnauthorized, "Dieser Passkey ist hier nicht bekannt.")
+			log.Printf("login: passkey rejected from %s", clientIP(r))
+			fehlerJSON(w, http.StatusUnauthorized, "This passkey is not known here.")
 			return
 		}
 		a.erfolg(ip)
@@ -1001,16 +1025,17 @@ func (a *anmeldeDienst) routen(mux *http.ServeMux) {
 
 func runNutzer(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Aufruf: saga nutzer neu|link|liste|loeschen [-data ordner] [-name name] [-adresse https://saga.test]")
+		fmt.Fprintln(os.Stderr, "usage: saga user new|link|list|delete [-data dir] [-name name] [-url https://saga.test]")
 		os.Exit(2)
 	}
-	fs := flag.NewFlagSet("nutzer "+args[0], flag.ExitOnError)
-	data := fs.String("data", "data", "Datenordner des Servers")
-	name := fs.String("name", "", "Benutzername")
-	admin := fs.Bool("admin", false, "Benutzer darf Repos löschen")
-	adresse := fs.String("adresse", "http://localhost:7420", "Adresse der Weboberfläche für den Einrichtungslink")
-	fs.Parse(args[1:])
-	pfad := filepath.Join(*data, "nutzer.json")
+	args[0] = subcommand(args[0])
+	fs := flag.NewFlagSet("user "+args[0], flag.ExitOnError)
+	data := fs.String("data", "data", "data directory of the server")
+	name := fs.String("name", "", "user name")
+	admin := fs.Bool("admin", false, "user may delete repos")
+	adresse := fs.String("url", "http://localhost:7420", "URL of the web UI for the setup link")
+	parseFlags(fs, args[1:])
+	pfad := filepath.Join(*data, "users.json")
 	liste, err := readNutzer(pfad)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -1019,17 +1044,17 @@ func runNutzer(args []string) {
 	link := func(n *nutzer) string {
 		k := zufall(32)
 		n.EinrichtSHA, n.EinrichtBis = sha(k), time.Now().Add(einrichtFrist).UTC()
-		return strings.TrimRight(*adresse, "/") + "/einrichten#" + k
+		return strings.TrimRight(*adresse, "/") + "/setup#" + k
 	}
 	i := slices.IndexFunc(liste, func(n nutzer) bool { return n.Name == *name })
 	switch args[0] {
-	case "neu":
+	case "new":
 		if !repoName.MatchString(*name) {
-			fmt.Fprintln(os.Stderr, "-name fehlt oder ist ungültig (Buchstaben, Ziffern, . _ -)")
+			fmt.Fprintln(os.Stderr, "-name missing or invalid (letters, digits, . _ -)")
 			os.Exit(2)
 		}
 		if i >= 0 {
-			fmt.Fprintf(os.Stderr, "Benutzer %q gibt es schon – neuer Link: saga nutzer link -name %s\n", *name, *name)
+			fmt.Fprintf(os.Stderr, "user %q already exists – new link: saga user link -name %s\n", *name, *name)
 			os.Exit(1)
 		}
 		n := nutzer{Name: *name, Admin: *admin, Erstellt: time.Now().UTC(), Handle: zufall(32)}
@@ -1040,10 +1065,10 @@ func runNutzer(args []string) {
 			os.Exit(1)
 		}
 		fmt.Println(l)
-		fmt.Fprintf(os.Stderr, "Benutzer %q angelegt. Der Link gilt 24 Stunden und nur einmal.\n", *name)
+		fmt.Fprintf(os.Stderr, "user %q created. The link is valid for 24 hours and only once.\n", *name)
 	case "link":
 		if i < 0 {
-			fmt.Fprintf(os.Stderr, "kein Benutzer %q\n", *name)
+			fmt.Fprintf(os.Stderr, "no user %q\n", *name)
 			os.Exit(1)
 		}
 		l := link(&liste[i])
@@ -1052,19 +1077,19 @@ func runNutzer(args []string) {
 			os.Exit(1)
 		}
 		fmt.Println(l)
-		fmt.Fprintln(os.Stderr, "Neuer Einrichtungslink (24 Stunden, einmal). Setzt beim Benutzen das Passwort neu und meldet alle Sitzungen ab.")
-	case "liste":
+		fmt.Fprintln(os.Stderr, "New setup link (24 hours, once). Using it resets the password and ends all sessions.")
+	case "list":
 		for _, n := range liste {
-			stand := "Passwort gesetzt"
+			stand := "password set"
 			if n.PwHash == "" {
-				stand = "wartet auf Einrichtung"
+				stand = "waiting for setup"
 			}
-			fmt.Printf("%-20s %-24s %d Passkey(s)%s  angelegt %s\n", n.Name, stand, len(n.Passkeys),
-				map[bool]string{true: "  admin", false: ""}[n.Admin], n.Erstellt.Local().Format("02.01.2006"))
+			fmt.Printf("%-20s %-24s %d passkey(s)%s  created %s\n", n.Name, stand, len(n.Passkeys),
+				map[bool]string{true: "  admin", false: ""}[n.Admin], n.Erstellt.Local().Format("2006-01-02"))
 		}
-	case "loeschen":
+	case "delete":
 		if i < 0 {
-			fmt.Fprintf(os.Stderr, "kein Benutzer %q\n", *name)
+			fmt.Fprintf(os.Stderr, "no user %q\n", *name)
 			os.Exit(1)
 		}
 		liste = slices.Delete(liste, i, i+1)
@@ -1081,12 +1106,12 @@ func runNutzer(args []string) {
 					fmt.Fprintln(os.Stderr, "Tokens:", err)
 					os.Exit(1)
 				}
-				fmt.Printf("%d persönliche Token(s) entzogen\n", len(toks)-len(rest))
+				fmt.Printf("%d personal token(s) revoked\n", len(toks)-len(rest))
 			}
 		}
-		fmt.Printf("Benutzer %q gelöscht – seine Sitzungen enden sofort\n", *name)
+		fmt.Printf("user %q deleted – their sessions end now\n", *name)
 	default:
-		fmt.Fprintln(os.Stderr, "unbekannt:", args[0])
+		fmt.Fprintln(os.Stderr, "unknown subcommand:", args[0])
 		os.Exit(2)
 	}
 }

@@ -2,6 +2,7 @@ import { Head, Link } from '@inertiajs/react';
 import { DiffView, diffHead } from '@/components/saga/diff-view';
 import { Hinweise, JobListe, LiveDot, SagaDown, StatusBadge } from '@/components/saga/parts';
 import { useSagaLive } from '@/hooks/use-saga-live';
+import { t } from '@/lib/i18n';
 import { repoUrl, when } from '@/lib/saga';
 import type { Run, SagaPage } from '@/types/saga';
 
@@ -11,7 +12,7 @@ export default function CommitPage({ stream, down, repo, sha, diff, pipeline }: 
     if (down || !repo || !sha || diff === undefined) {
         return (
             <>
-                <Head title="Commit" />
+                <Head title={t('commit.head')} />
                 <SagaDown />
             </>
         );
@@ -43,12 +44,10 @@ export default function CommitPage({ stream, down, repo, sha, diff, pipeline }: 
                         {pipeline?.note && <span className="text-xs text-muted-foreground">{pipeline.note}</span>}
                     </div>
                     <JobListe jobs={pipeline?.jobs} />
-                    <Hinweise hinweise={pipeline?.hinweise} />
+                    <Hinweise hinweise={pipeline?.notes} />
                 </div>
                 <DiffView diff={diff} />
             </div>
         </>
     );
 }
-
-CommitPage.layout = { breadcrumbs: [{ title: 'Repos', href: '/repos' }, { title: 'Commit', href: '#' }] };

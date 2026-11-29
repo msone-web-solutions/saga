@@ -1,56 +1,73 @@
 #!/bin/bash
-# Installiert Saga auf Debian/Ubuntu (systemd). Aufruf als root im entpackten Paket:
-#   ./install.sh                 Server und Runner auf diesem Rechner
-#   ./install.sh --nur-runner    nur ein Runner (Server-Adresse danach in saga-runner.service eintragen)
+# Installs Saga on Debian/Ubuntu (systemd). Run as root inside the unpacked package:
+#   ./install.sh                 server and runner on this machine
+#   ./install.sh --runner-only   runner only (then set the server URL in saga-runner.service)
 set -euo pipefail
-[ "$(id -u)" = 0 ] || { echo "bitte als root ausführen" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || { echo "please run as root" >&2; exit 1; }
 cd "$(dirname "$0")"
 arch=$(dpkg --print-architecture 2>/dev/null || uname -m)
-case "$arch" in amd64|x86_64) bin=saga-linux-amd64 ;; arm64|aarch64) bin=saga-linux-arm64 ;; *) echo "Architektur $arch nicht unterstützt" >&2; exit 1 ;; esac
-nur_runner=0; [ "${1:-}" = "--nur-runner" ] && nur_runner=1
+case "$arch" in amd64|x86_64) bin=saga-linux-amd64 ;; arm64|aarch64) bin=saga-linux-arm64 ;; *) echo "architecture $arch not supported" >&2; exit 1 ;; esac
+runner_only=0
+case "${1:-}" in
+	--runner-only) runner_only=1 ;;
+	--nur-runner) runner_only=1; echo 'install.sh: "--nur-runner" is deprecated, use "--runner-only"' >&2 ;;
+	"") ;;
+	*) echo "usage: ./install.sh [--runner-only]" >&2; exit 2 ;;
+esac
 
 apt-get install -y --no-install-recommends git ca-certificates >/dev/null
 install -m 0755 "$bin" /usr/local/bin/saga
 install -d -m 0755 /usr/share/saga /usr/share/doc/saga
+rm -rf /usr/share/saga/images/ausgang # renamed to images/egress
 cp -r images /usr/share/saga/
 cp docs/*.md /usr/share/doc/saga/ 2>/dev/null || true
 install -d -m 0750 /etc/saga
 
-if [ $nur_runner = 0 ]; then
+if [ $runner_only = 0 ]; then
 	id saga >/dev/null 2>&1 || useradd --system --home /var/lib/saga --shell /usr/sbin/nologin saga
 	install -d -m 0700 -o saga -g saga /var/lib/saga
 	install -d -m 0700 -o saga -g saga /var/backups/saga
 	chgrp saga /etc/saga
-	# Schlüssel der Secrets: getrennt vom Datenordner, nie mitsichern.
-	if [ ! -s /etc/saga/geheim.key ]; then
-		head -c 32 /dev/urandom | base64 > /etc/saga/geheim.key
-		chown root:saga /etc/saga/geheim.key; chmod 0440 /etc/saga/geheim.key
-		echo "Neuer Schlüssel /etc/saga/geheim.key – JETZT getrennt sichern (Passwortmanager, Tresor)."
+	# Key for secrets: kept apart from the data dir, never backed up with it.
+	if [ ! -e /etc/saga/secret.key ] && [ -s /etc/saga/geheim.key ]; then
+		# Older install: keep using the existing key under its new name.
+		ln -s geheim.key /etc/saga/secret.key
+		echo "Existing key /etc/saga/geheim.key kept (linked as /etc/saga/secret.key)."
 	fi
-	install -m 0644 systemd/saga.service systemd/saga-sicherung.service systemd/saga-sicherung.timer /etc/systemd/system/
+	if [ ! -s /etc/saga/secret.key ]; then
+		head -c 32 /dev/urandom | base64 > /etc/saga/secret.key
+		chown root:saga /etc/saga/secret.key; chmod 0440 /etc/saga/secret.key
+		echo "New key /etc/saga/secret.key – back it up separately NOW (password manager, vault)."
+	fi
+	# Older install: the backup units were called saga-sicherung.*
+	if [ -e /etc/systemd/system/saga-sicherung.timer ]; then
+		systemctl disable --now saga-sicherung.timer 2>/dev/null || true
+		rm -f /etc/systemd/system/saga-sicherung.service /etc/systemd/system/saga-sicherung.timer
+	fi
+	install -m 0644 systemd/saga.service systemd/saga-backup.service systemd/saga-backup.timer /etc/systemd/system/
 fi
 
 if command -v docker >/dev/null; then
 	id saga-runner >/dev/null 2>&1 || useradd --system --home /var/lib/saga-runner --shell /usr/sbin/nologin -G docker saga-runner
 	install -d -m 0700 -o saga-runner -g saga-runner /var/lib/saga-runner
 	install -m 0644 systemd/saga-runner.service /etc/systemd/system/
-	if [ $nur_runner = 0 ] && [ ! -s /etc/saga/runner.token ]; then
-		# Der Benutzer saga darf nicht nach /etc/saga schreiben: Token in seinem Datenordner
-		# erzeugen und als root an seinen Platz legen.
-		sudo -u saga HOME=/var/lib/saga /usr/local/bin/saga token neu -data /var/lib/saga -name "runner-$(hostname -s)" -rollen runner -datei /var/lib/saga/runner.token.tmp
+	if [ $runner_only = 0 ] && [ ! -s /etc/saga/runner.token ]; then
+		# User saga may not write to /etc/saga: create the token in its data dir
+		# and move it into place as root.
+		sudo -u saga HOME=/var/lib/saga /usr/local/bin/saga token new -data /var/lib/saga -name "runner-$(hostname -s)" -roles runner -file /var/lib/saga/runner.token.tmp
 		mv /var/lib/saga/runner.token.tmp /etc/saga/runner.token
 		chown root:saga-runner /etc/saga/runner.token; chmod 0440 /etc/saga/runner.token
 	fi
 else
-	echo "Hinweis: kein Docker – Runner nicht eingerichtet (Jobs laufen nur in Containern)."
+	echo "Note: no Docker – runner not set up (jobs only run in containers)."
 fi
 
 systemctl daemon-reload
-if [ $nur_runner = 0 ]; then
-	systemctl enable --now saga.service saga-sicherung.timer
+if [ $runner_only = 0 ]; then
+	systemctl enable --now saga.service saga-backup.timer
 	echo
-	echo "Saga läuft auf 127.0.0.1:7420. Als Nächstes:"
-	echo "  1. -hosts und TLS-Proxy einrichten (deploy/proxy), dann systemctl restart saga"
-	echo "  2. Admin anlegen: sudo -u saga /usr/local/bin/saga nutzer neu -data /var/lib/saga -name <name> -admin -adresse https://saga.firma.de"
+	echo "Saga is running on 127.0.0.1:7420. Next:"
+	echo "  1. set -hosts and a TLS proxy (deploy/proxy), then systemctl restart saga"
+	echo "  2. create an admin: sudo -u saga /usr/local/bin/saga user new -data /var/lib/saga -name <name> -admin -url https://saga.example.com"
 fi
 command -v docker >/dev/null && systemctl enable --now saga-runner.service || true

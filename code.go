@@ -22,9 +22,9 @@ func (s *Server) codeRef(w http.ResponseWriter, r *http.Request) (repo, rev, pfa
 	if ref == "" {
 		ref = landTarget
 	}
-	pfad = strings.Trim(r.URL.Query().Get("pfad"), "/")
+	pfad = strings.Trim(r.URL.Query().Get("path"), "/")
 	if pfad != "" && (strings.Contains("/"+pfad+"/", "/../") || strings.HasPrefix(pfad, "-") || strings.ContainsAny(pfad, "\x00\n:") || path.Clean(pfad) != pfad) {
-		http.Error(w, "ungültiger Pfad", 400)
+		http.Error(w, "invalid path", 400)
 		return "", "", "", false
 	}
 	switch {
@@ -36,12 +36,12 @@ func (s *Server) codeRef(w http.ResponseWriter, r *http.Request) (repo, rev, pfa
 			if t := strings.TrimSpace(gitOutIn(s.repoDir(repo), "rev-parse", "-q", "--verify", "refs/tags/"+ref)); t != "" {
 				rev = "refs/tags/" + ref
 			} else {
-				http.Error(w, "Branch oder Tag "+ref+" gibt es nicht", 404)
+				http.Error(w, "branch or tag "+ref+" does not exist", 404)
 				return "", "", "", false
 			}
 		}
 	default:
-		http.Error(w, "ungültige ref", 400)
+		http.Error(w, "invalid ref", 400)
 		return "", "", "", false
 	}
 	return repo, rev, pfad, true
@@ -49,9 +49,9 @@ func (s *Server) codeRef(w http.ResponseWriter, r *http.Request) (repo, rev, pfa
 
 type baumEintrag struct {
 	Name    string `json:"name"`
-	Pfad    string `json:"pfad"`
-	Typ     string `json:"typ"` // datei, ordner, modul
-	Groesse int64  `json:"groesse"`
+	Pfad    string `json:"path"`
+	Typ     string `json:"type"` // datei, ordner, modul
+	Groesse int64  `json:"size"`
 }
 
 func (s *Server) apiBaum(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +65,7 @@ func (s *Server) apiBaum(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := exec.Command("git", "-C", s.repoDir(repo), "ls-tree", "-l", "-z", ziel).Output()
 	if err != nil {
-		http.Error(w, "Ordner gibt es in diesem Stand nicht", 404)
+		http.Error(w, "directory does not exist in this revision", 404)
 		return
 	}
 	liste := []baumEintrag{}
@@ -78,18 +78,18 @@ func (s *Server) apiBaum(w http.ResponseWriter, r *http.Request) {
 		e := baumEintrag{Name: name, Pfad: strings.TrimPrefix(pfad+"/"+name, "/")}
 		switch f[1] {
 		case "tree":
-			e.Typ = "ordner"
+			e.Typ = "dir"
 		case "commit":
-			e.Typ = "modul"
+			e.Typ = "submodule"
 		default:
-			e.Typ = "datei"
+			e.Typ = "file"
 			e.Groesse, _ = strconv.ParseInt(f[3], 10, 64)
 		}
 		liste = append(liste, e)
 	}
 	// Ordner zuerst, dann Dateien, jeweils nach Namen (ls-tree sortiert schon nach Namen).
 	sortiert := make([]baumEintrag, 0, len(liste))
-	for _, typ := range []string{"ordner", "modul", "datei"} {
+	for _, typ := range []string{"dir", "submodule", "file"} {
 		for _, e := range liste {
 			if e.Typ == typ {
 				sortiert = append(sortiert, e)
@@ -97,7 +97,7 @@ func (s *Server) apiBaum(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	commit := strings.TrimSpace(gitOutIn(s.repoDir(repo), "rev-parse", rev))
-	writeJSON(w, map[string]any{"eintraege": sortiert, "commit": commit})
+	writeJSON(w, map[string]any{"entries": sortiert, "commit": commit})
 }
 
 const maxDateiAnzeige = 1 << 20
@@ -106,39 +106,39 @@ func (s *Server) apiDatei(w http.ResponseWriter, r *http.Request) {
 	repo, rev, pfad, ok := s.codeRef(w, r)
 	if !ok || pfad == "" {
 		if ok {
-			http.Error(w, "pfad fehlt", 400)
+			http.Error(w, "path missing", 400)
 		}
 		return
 	}
 	dir := s.repoDir(repo)
 	groesse, err := exec.Command("git", "-C", dir, "cat-file", "-s", rev+":"+pfad).Output()
 	if err != nil {
-		http.Error(w, "Datei gibt es in diesem Stand nicht", 404)
+		http.Error(w, "file does not exist in this revision", 404)
 		return
 	}
 	n, _ := strconv.ParseInt(strings.TrimSpace(string(groesse)), 10, 64)
-	if r.URL.Query().Get("roh") == "1" {
+	if r.URL.Query().Get("raw") == "1" {
 		inhalt, _ := exec.Command("git", "-C", dir, "cat-file", "blob", rev+":"+pfad).Output()
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(path.Base(pfad), `"`, "")+`"`)
 		w.Write(inhalt)
 		return
 	}
-	res := map[string]any{"pfad": pfad, "groesse": n}
+	res := map[string]any{"path": pfad, "size": n}
 	if n > maxDateiAnzeige {
-		res["zu_gross"] = true
+		res["too_large"] = true
 		writeJSON(w, res)
 		return
 	}
 	inhalt, err := exec.Command("git", "-C", dir, "cat-file", "blob", rev+":"+pfad).Output()
 	if err != nil {
-		http.Error(w, "Datei nicht lesbar", 500)
+		http.Error(w, "file not readable", 500)
 		return
 	}
 	if bytes.IndexByte(inhalt, 0) >= 0 || !utf8.Valid(inhalt) {
-		res["binaer"] = true
+		res["binary"] = true
 	} else {
-		res["inhalt"] = string(inhalt)
+		res["content"] = string(inhalt)
 	}
 	writeJSON(w, res)
 }
@@ -166,9 +166,9 @@ func (s *Server) apiHistorie(w http.ResponseWriter, r *http.Request) {
 
 type blameZeile struct {
 	SHA   string `json:"sha"`
-	Autor string `json:"autor"`
-	Zeit  string `json:"zeit"`
-	Titel string `json:"titel"`
+	Autor string `json:"author"`
+	Zeit  string `json:"time"`
+	Titel string `json:"title"`
 	Text  string `json:"text"`
 }
 
@@ -176,13 +176,13 @@ func (s *Server) apiBlame(w http.ResponseWriter, r *http.Request) {
 	repo, rev, pfad, ok := s.codeRef(w, r)
 	if !ok || pfad == "" {
 		if ok {
-			http.Error(w, "pfad fehlt", 400)
+			http.Error(w, "path missing", 400)
 		}
 		return
 	}
 	out, err := exec.Command("git", "-C", s.repoDir(repo), "blame", "--porcelain", rev, "--", pfad).Output()
 	if err != nil {
-		http.Error(w, "Blame nicht möglich (Datei fehlt oder binär)", 404)
+		http.Error(w, "blame not possible (file missing or binary)", 404)
 		return
 	}
 	type info struct{ autor, zeit, titel string }

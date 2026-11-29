@@ -51,18 +51,18 @@ func (s *Server) laufAnlegen(p *Pipeline, pl laufPlan, uebernehmen *Pipeline) {
 			j.Status, j.Uebernommen, j.ExitCode = "success", a.ID, 0
 			j.Started, j.Finished, j.DurationMs, j.Runner, j.Sandbox = a.Started, a.Finished, a.DurationMs, a.Runner, a.Sandbox
 			j.ArtefaktVon, j.ArtefaktBytes = a.artefaktID(), a.ArtefaktBytes
-			s.appendLog(j.ID, []byte(fmt.Sprintf("▸ Übernommen aus Lauf %s (Job %s): derselbe Stand war vor der Landung grün.\n", a.PipelineID, a.ID)))
+			s.appendLog(j.ID, []byte(fmt.Sprintf("▸ Reused from pipeline %s (job %s): the same revision passed before landing.\n", a.PipelineID, a.ID)))
 			continue
 		}
 		for _, dn := range g.Dienste {
 			if !imageErlaubt(dn.Image) {
 				j.Status, j.ExitCode, j.Finished = "failed", 126, &now
-				s.appendLog(j.ID, []byte("■ Abgelehnt: service "+dn.Image+" ist kein erlaubtes Image (Docker Hub, ohne eigene Registry).\n"))
+				s.appendLog(j.ID, []byte("■ Rejected: service "+dn.Image+" is not an allowed image (Docker Hub only, no custom registry).\n"))
 			}
 		}
 		if !imageErlaubt(g.Image) {
 			j.Status, j.ExitCode, j.Finished = "failed", 126, &now
-			s.appendLog(j.ID, []byte("■ Abgelehnt: Jeder Job braucht ein gültiges image von Docker Hub (z. B. alpine:3.22) oder ein Saga-Basis-Image (saga-php, saga-php-node). Eigene Registries, Vorbereitungs-Images und Jobs direkt auf dem Rechner gibt es in Saga nicht.\n"))
+			s.appendLog(j.ID, []byte("■ Rejected: every job needs a valid image from Docker Hub (e.g. alpine:3.22) or a Saga base image (saga-php, saga-php-node). Saga does not support custom registries, setup images or jobs running directly on the host.\n"))
 		}
 	}
 	namen := make([]string, 0, len(geplant))
@@ -71,10 +71,10 @@ func (s *Server) laufAnlegen(p *Pipeline, pl laufPlan, uebernehmen *Pipeline) {
 	}
 	if len(geplant) == 0 {
 		p.Status, p.Finished = "skipped", &now
-		p.Note = "keine Jobs für diesen Stand (rules/only)"
+		p.Note = "no jobs for this revision (rules/only)"
 		return
 	}
-	s.publish("pipeline", p.Repo, fmt.Sprintf("Lauf %s gestartet: %s", p.ID, strings.Join(namen, ", ")))
+	s.publish("pipeline", p.Repo, fmt.Sprintf("pipeline %s started: %s", p.ID, strings.Join(namen, ", ")))
 	s.fortschreiten(p)
 }
 
@@ -148,7 +148,7 @@ func (s *Server) fortschreiten(p *Pipeline) {
 			now := time.Now()
 			ueberspringen := func(grund string) {
 				j.Status, j.Finished = "skipped", &now
-				s.appendLog(j.ID, []byte("▸ Übersprungen: "+grund+"\n"))
+				s.appendLog(j.ID, []byte("▸ Skipped: "+grund+"\n"))
 			}
 			switch j.When {
 			case "always":
@@ -157,18 +157,18 @@ func (s *Server) fortschreiten(p *Pipeline) {
 				if schlecht {
 					s.einreihen(j, alle)
 				} else {
-					ueberspringen("läuft nur, wenn vorher etwas rot war")
+					ueberspringen("runs only if an earlier job failed")
 				}
 			case "manual":
 				if schlecht {
-					ueberspringen("ein Vorgänger ist rot")
+					ueberspringen("a previous job failed")
 				} else {
 					j.Status = "manual"
-					s.publish("job", j.Repo, fmt.Sprintf("Job %s (%s) wartet auf Start per Hand", j.Name, j.ID))
+					s.publish("job", j.Repo, fmt.Sprintf("job %s (%s) waits for a manual start", j.Name, j.ID))
 				}
 			default:
 				if schlecht {
-					ueberspringen("ein Vorgänger ist rot")
+					ueberspringen("a previous job failed")
 				} else {
 					s.einreihen(j, alle)
 				}
@@ -231,13 +231,13 @@ func (s *Server) apiJobStarten(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if j.Status != "manual" {
-		http.Error(w, "Job wartet nicht auf einen Start per Hand (Status "+j.Status+")", http.StatusConflict)
+		http.Error(w, "job is not waiting for a manual start (status "+j.Status+")", http.StatusConflict)
 		return
 	}
 	p := s.pipelines[j.PipelineID]
 	j.GestartetVon = wer(r)
-	s.appendLog(j.ID, []byte(fmt.Sprintf("▸ Per Hand gestartet von %s\n", j.GestartetVon)))
-	s.publish("job", j.Repo, fmt.Sprintf("%s startet %s (%s)", j.GestartetVon, j.Name, j.ID))
+	s.appendLog(j.ID, []byte(fmt.Sprintf("▸ Started manually by %s\n", j.GestartetVon)))
+	s.publish("job", j.Repo, fmt.Sprintf("%s starts %s (%s)", j.GestartetVon, j.Name, j.ID))
 	if p.Status != "running" {
 		p.Status, p.Finished = "running", nil
 	}
@@ -257,18 +257,18 @@ func (s *Server) apiJobWiederholen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if alt.ErsetztDurch != "" {
-		http.Error(w, "Job wurde schon wiederholt: "+alt.ErsetztDurch, http.StatusConflict)
+		http.Error(w, "job was already retried: "+alt.ErsetztDurch, http.StatusConflict)
 		return
 	}
 	switch alt.Status {
 	case "success", "failed", "canceled", "skipped":
 	default:
-		http.Error(w, "Nur fertige Jobs lassen sich wiederholen (Status "+alt.Status+")", http.StatusConflict)
+		http.Error(w, "only finished jobs can be retried (status "+alt.Status+")", http.StatusConflict)
 		return
 	}
 	p := s.pipelines[alt.PipelineID]
 	if p == nil || p.Status == "superseded" {
-		http.Error(w, "Lauf ist überholt – neu pushen", http.StatusConflict)
+		http.Error(w, "pipeline is superseded – push again", http.StatusConflict)
 		return
 	}
 	neu := *alt
@@ -281,8 +281,8 @@ func (s *Server) apiJobWiederholen(w http.ResponseWriter, r *http.Request) {
 	alt.ErsetztDurch = neu.ID
 	s.jobs[neu.ID] = &neu
 	p.JobIDs = append(p.JobIDs, neu.ID)
-	s.appendLog(neu.ID, []byte(fmt.Sprintf("▸ Wiederholung von %s, gestartet von %s\n", alt.ID, neu.GestartetVon)))
-	s.publish("job", neu.Repo, fmt.Sprintf("%s wiederholt %s (%s → %s)", neu.GestartetVon, neu.Name, alt.ID, neu.ID))
+	s.appendLog(neu.ID, []byte(fmt.Sprintf("▸ Retry of %s, started by %s\n", alt.ID, neu.GestartetVon)))
+	s.publish("job", neu.Repo, fmt.Sprintf("%s retries %s (%s → %s)", neu.GestartetVon, neu.Name, alt.ID, neu.ID))
 	if p.Status != "running" {
 		p.Status, p.Finished = "running", nil
 	}
@@ -296,13 +296,13 @@ func (s *Server) apiJobWiederholen(w http.ResponseWriter, r *http.Request) {
 type Deployment struct {
 	ID         string    `json:"id"`
 	Repo       string    `json:"repo"`
-	Umgebung   string    `json:"umgebung"`
+	Umgebung   string    `json:"environment"`
 	SHA        string    `json:"sha"`
 	Ref        string    `json:"ref"`
 	JobID      string    `json:"job_id"`
 	PipelineID string    `json:"pipeline_id"`
-	Von        string    `json:"von,omitempty"`
-	Zeit       time.Time `json:"zeit"`
+	Von        string    `json:"by,omitempty"`
+	Zeit       time.Time `json:"time"`
 	Status     string    `json:"status"` // success oder failed
 }
 
@@ -318,11 +318,11 @@ func (s *Server) deploymentFesthalten(j *Job) {
 		s.deployments = s.deployments[len(s.deployments)-5000:]
 	}
 	if j.Status == "success" {
-		s.publish("deploy", j.Repo, fmt.Sprintf("%s@%s ist auf %s (Job %s)", j.Repo, short8(j.SHA), j.Umgebung, j.ID))
-		s.mailen(j.Repo, fmt.Sprintf("Deploy auf %s fertig", j.Umgebung), fmt.Sprintf("%s@%s ist auf %s (Job %s).\n", j.Repo, short8(j.SHA), j.Umgebung, j.ID))
+		s.publish("deploy", j.Repo, fmt.Sprintf("%s@%s is on %s (job %s)", j.Repo, short8(j.SHA), j.Umgebung, j.ID))
+		s.mailen(j.Repo, fmt.Sprintf("deploy to %s done", j.Umgebung), fmt.Sprintf("%s@%s is on %s (job %s).\n", j.Repo, short8(j.SHA), j.Umgebung, j.ID))
 	} else {
-		s.publish("deploy", j.Repo, fmt.Sprintf("Deploy von %s@%s auf %s ist rot (Job %s)", j.Repo, short8(j.SHA), j.Umgebung, j.ID))
-		s.mailen(j.Repo, fmt.Sprintf("Deploy auf %s ist rot", j.Umgebung), fmt.Sprintf("Deploy von %s@%s auf %s ist rot (Job %s).\n", j.Repo, short8(j.SHA), j.Umgebung, j.ID))
+		s.publish("deploy", j.Repo, fmt.Sprintf("deploy of %s@%s to %s failed (job %s)", j.Repo, short8(j.SHA), j.Umgebung, j.ID))
+		s.mailen(j.Repo, fmt.Sprintf("deploy to %s failed", j.Umgebung), fmt.Sprintf("deploy of %s@%s to %s failed (job %s).\n", j.Repo, short8(j.SHA), j.Umgebung, j.ID))
 	}
 }
 
@@ -343,8 +343,8 @@ func (s *Server) apiUmgebungen(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	type umgebung struct {
 		Name     string        `json:"name"`
-		Aktuell  *Deployment   `json:"aktuell"`
-		Historie []*Deployment `json:"historie"`
+		Aktuell  *Deployment   `json:"current"`
+		Historie []*Deployment `json:"history"`
 	}
 	out := []umgebung{}
 	for n, l := range je {
@@ -392,13 +392,13 @@ func (s *Server) mainLauf(repo, sha, autor string, kandidat *Pipeline, note stri
 	s.pipelines[p.ID] = p
 	s.order = append(s.order, p.ID)
 	if pl.konf == nil {
-		p.Status, p.Finished = "gelandet", &now
+		p.Status, p.Finished = "landed", &now
 		return p
 	}
 	s.laufAnlegen(p, pl, kandidat)
 	if p.Status == "skipped" || p.Status == "success" {
 		// Nichts Neues zu tun: der Stand bleibt als „gelandet“ sichtbar.
-		p.Status = "gelandet"
+		p.Status = "landed"
 		if p.Finished == nil {
 			p.Finished = &now
 		}
@@ -421,7 +421,7 @@ func (s *Server) apiLaufAbbrechen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.Status != "running" && p.Status != "manual" {
-		http.Error(w, "Lauf ist schon fertig ("+p.Status+")", http.StatusConflict)
+		http.Error(w, "pipeline is already finished ("+p.Status+")", http.StatusConflict)
 		return
 	}
 	for _, j := range s.aktiveJobs(p) {
@@ -429,7 +429,7 @@ func (s *Server) apiLaufAbbrechen(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	p.Status, p.Finished = "canceled", &now
-	s.publish("pipeline", p.Repo, fmt.Sprintf("%s bricht Lauf %s ab (%s, %s)", wer(r), p.ID, p.Ref, short8(p.SHA)))
+	s.publish("pipeline", p.Repo, fmt.Sprintf("%s cancels pipeline %s (%s, %s)", wer(r), p.ID, p.Ref, short8(p.SHA)))
 	s.dispatch()
 	s.markDirty()
 	writeJSON(w, p)

@@ -63,9 +63,9 @@ func (b *browser) tun(methode, pfad string, daten any, kopf map[string]string) (
 func testKonto(t *testing.T, data, name string) string {
 	t.Helper()
 	k := zufall(32)
-	l, _ := readNutzer(filepath.Join(data, "nutzer.json"))
+	l, _ := readNutzer(filepath.Join(data, "users.json"))
 	l = append(l, nutzer{Name: name, Erstellt: time.Now(), Handle: zufall(32), EinrichtSHA: sha(k), EinrichtBis: time.Now().Add(time.Hour)})
-	if err := writeNutzer(filepath.Join(data, "nutzer.json"), l); err != nil {
+	if err := writeNutzer(filepath.Join(data, "users.json"), l); err != nil {
 		t.Fatal(err)
 	}
 	return k
@@ -86,7 +86,7 @@ func testOberflaeche(t *testing.T) (string, string) {
 func TestOberflaecheOhneAnmeldungNurHuelle(t *testing.T) {
 	base, _ := testOberflaeche(t)
 	b := neuerBrowser(t, base)
-	for _, p := range []string{"/", "/repos/x", "/anmelden"} {
+	for _, p := range []string{"/", "/repos/x", "/login"} {
 		code, _, h := b.tun("GET", p, nil, nil)
 		if code != 200 || !strings.Contains(h.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 			t.Fatalf("%s: %d, CSP %q", p, code, h.Get("Content-Security-Policy"))
@@ -94,10 +94,10 @@ func TestOberflaecheOhneAnmeldungNurHuelle(t *testing.T) {
 	}
 	code, _, h := b.tun("GET", "/api/repos", nil, nil)
 	if code != 401 || h.Get("WWW-Authenticate") != "" {
-		t.Fatalf("API ohne Sitzung: %d, Basic-Aufforderung %q (würde im Browser einen Dialog öffnen)", code, h.Get("WWW-Authenticate"))
+		t.Fatalf("API without session: %d, basic challenge %q (would open a dialog in the browser)", code, h.Get("WWW-Authenticate"))
 	}
-	if code, _, _ := b.tun("GET", "/auth/ich", nil, nil); code != 401 {
-		t.Fatalf("/auth/ich ohne Sitzung: %d", code)
+	if code, _, _ := b.tun("GET", "/auth/me", nil, nil); code != 401 {
+		t.Fatalf("/auth/me without session: %d", code)
 	}
 }
 
@@ -106,48 +106,48 @@ func TestEinrichtenAnmeldenUndCSRF(t *testing.T) {
 	k := testKonto(t, data, "marcel")
 	b := neuerBrowser(t, base)
 
-	if code, _, _ := b.tun("POST", "/auth/einrichten", map[string]string{"schluessel": k, "passwort": "kurz"}, nil); code != 422 {
-		t.Fatalf("zu kurzes Passwort angenommen: %d", code)
+	if code, _, _ := b.tun("POST", "/auth/setup", map[string]string{"key": k, "password": "kurz"}, nil); code != 422 {
+		t.Fatalf("too short password accepted: %d", code)
 	}
-	code, m, _ := b.tun("POST", "/auth/einrichten", map[string]string{"schluessel": k, "passwort": "ein-langes-passwort"}, nil)
+	code, m, _ := b.tun("POST", "/auth/setup", map[string]string{"key": k, "password": "ein-langes-passwort"}, nil)
 	if code != 200 || m["user"].(map[string]any)["name"] != "marcel" {
-		t.Fatalf("einrichten: %d %v", code, m)
+		t.Fatalf("setup: %d %v", code, m)
 	}
 	// Der Link gilt nur einmal.
-	if code, _, _ := neuerBrowser(t, base).tun("POST", "/auth/einrichten", map[string]string{"schluessel": k, "passwort": "noch-ein-passwort"}, nil); code != 401 {
-		t.Fatalf("Einrichtungslink zweimal benutzbar: %d", code)
+	if code, _, _ := neuerBrowser(t, base).tun("POST", "/auth/setup", map[string]string{"key": k, "password": "noch-ein-passwort"}, nil); code != 401 {
+		t.Fatalf("setup link usable twice: %d", code)
 	}
 	if code, _, _ := b.tun("GET", "/api/repos", nil, nil); code != 200 {
-		t.Fatalf("API mit Sitzung: %d", code)
+		t.Fatalf("API with session: %d", code)
 	}
 	// Schreibender API-Aufruf ohne CSRF-Token: abgelehnt, mit Token: zur API durchgelassen.
 	csrf := b.csrf
 	b.csrf = ""
 	if code, _, _ := b.tun("POST", "/api/repos/x/land", map[string]string{"branch": "a"}, nil); code != 403 {
-		t.Fatalf("POST ohne CSRF: %d", code)
+		t.Fatalf("POST without CSRF: %d", code)
 	}
 	b.csrf = csrf
 	if code, _, _ := b.tun("POST", "/api/repos/x/land", map[string]string{"branch": "a"}, nil); code == 403 || code == 401 {
-		t.Fatalf("POST mit CSRF abgewiesen: %d", code)
+		t.Fatalf("POST with CSRF rejected: %d", code)
 	}
 	// Runner- und Git-Pfade nie mit einer Browser-Sitzung.
 	if code, _, _ := b.tun("GET", "/runner/connect?name=x&slots=1", nil, nil); code != 403 {
-		t.Fatalf("Runner mit Sitzung: %d", code)
+		t.Fatalf("runner with session: %d", code)
 	}
 	if code, _, _ := b.tun("GET", "/git/x.git/info/refs?service=git-upload-pack", nil, nil); code != 403 {
-		t.Fatalf("Git mit Sitzung: %d", code)
+		t.Fatalf("git with session: %d", code)
 	}
 	// Fremder Ursprung beim Anmelden.
-	if code, _, _ := neuerBrowser(t, base).tun("POST", "/auth/anmelden", map[string]string{"name": "marcel", "passwort": "ein-langes-passwort"},
+	if code, _, _ := neuerBrowser(t, base).tun("POST", "/auth/login", map[string]string{"name": "marcel", "password": "ein-langes-passwort"},
 		map[string]string{"Origin": "https://boese.example"}); code != 403 {
-		t.Fatalf("Anmeldung von fremdem Ursprung: %d", code)
+		t.Fatalf("login from foreign origin: %d", code)
 	}
 	// Abmelden beendet die Sitzung.
-	if code, _, _ := b.tun("POST", "/auth/abmelden", nil, nil); code != 204 {
-		t.Fatalf("abmelden: %d", code)
+	if code, _, _ := b.tun("POST", "/auth/logout", nil, nil); code != 204 {
+		t.Fatalf("logout: %d", code)
 	}
 	if code, _, _ := b.tun("GET", "/api/repos", nil, nil); code != 401 {
-		t.Fatalf("API nach Abmelden: %d", code)
+		t.Fatalf("API after logout: %d", code)
 	}
 }
 
@@ -155,42 +155,42 @@ func TestPasswortwechselBeendetAndereSitzungen(t *testing.T) {
 	base, data := testOberflaeche(t)
 	k := testKonto(t, data, "anna")
 	a := neuerBrowser(t, base)
-	a.tun("POST", "/auth/einrichten", map[string]string{"schluessel": k, "passwort": "erstes-passwort-1"}, nil)
+	a.tun("POST", "/auth/setup", map[string]string{"key": k, "password": "erstes-passwort-1"}, nil)
 	b := neuerBrowser(t, base)
-	if code, _, _ := b.tun("POST", "/auth/anmelden", map[string]string{"name": "anna", "passwort": "erstes-passwort-1"}, nil); code != 200 {
-		t.Fatalf("zweite Anmeldung: %d", code)
+	if code, _, _ := b.tun("POST", "/auth/login", map[string]string{"name": "anna", "password": "erstes-passwort-1"}, nil); code != 200 {
+		t.Fatalf("second login: %d", code)
 	}
-	if code, _, _ := a.tun("POST", "/auth/passwort", map[string]string{"alt": "erstes-passwort-1", "neu": "zweites-passwort-2"}, nil); code != 204 {
-		t.Fatalf("Passwort ändern: %d", code)
+	if code, _, _ := a.tun("POST", "/auth/password", map[string]string{"old": "erstes-passwort-1", "new": "zweites-passwort-2"}, nil); code != 204 {
+		t.Fatalf("change password: %d", code)
 	}
 	if code, _, _ := a.tun("GET", "/api/repos", nil, nil); code != 200 {
-		t.Fatalf("eigene Sitzung nach Wechsel: %d", code)
+		t.Fatalf("own session after change: %d", code)
 	}
 	if code, _, _ := b.tun("GET", "/api/repos", nil, nil); code != 401 {
-		t.Fatalf("andere Sitzung lebt nach Passwortwechsel weiter: %d", code)
+		t.Fatalf("other session survives password change: %d", code)
 	}
-	if code, _, _ := neuerBrowser(t, base).tun("POST", "/auth/anmelden", map[string]string{"name": "anna", "passwort": "erstes-passwort-1"}, nil); code != 401 {
-		t.Fatalf("altes Passwort gilt noch: %d", code)
+	if code, _, _ := neuerBrowser(t, base).tun("POST", "/auth/login", map[string]string{"name": "anna", "password": "erstes-passwort-1"}, nil); code != 401 {
+		t.Fatalf("old password still valid: %d", code)
 	}
 }
 
 func TestFehlversucheSperren(t *testing.T) {
 	base, data := testOberflaeche(t)
 	k := testKonto(t, data, "bob")
-	neuerBrowser(t, base).tun("POST", "/auth/einrichten", map[string]string{"schluessel": k, "passwort": "richtiges-passwort"}, nil)
+	neuerBrowser(t, base).tun("POST", "/auth/setup", map[string]string{"key": k, "password": "richtiges-passwort"}, nil)
 	b := neuerBrowser(t, base)
 	for i := 0; i < 5; i++ {
-		if code, _, _ := b.tun("POST", "/auth/anmelden", map[string]string{"name": "bob", "passwort": "falsch"}, nil); code != 401 {
-			t.Fatalf("Fehlversuch %d: %d", i+1, code)
+		if code, _, _ := b.tun("POST", "/auth/login", map[string]string{"name": "bob", "password": "falsch"}, nil); code != 401 {
+			t.Fatalf("failed attempt %d: %d", i+1, code)
 		}
 	}
-	if code, _, _ := b.tun("POST", "/auth/anmelden", map[string]string{"name": "bob", "passwort": "richtiges-passwort"}, nil); code != 429 {
-		t.Fatalf("nach 5 Fehlversuchen nicht gesperrt: %d", code)
+	if code, _, _ := b.tun("POST", "/auth/login", map[string]string{"name": "bob", "password": "richtiges-passwort"}, nil); code != 429 {
+		t.Fatalf("not blocked after 5 failed attempts: %d", code)
 	}
 	// Unbekannte Namen verraten sich nicht.
-	_, m, _ := neuerBrowser(t, base).tun("POST", "/auth/anmelden", map[string]string{"name": "gibtsnicht", "passwort": "egal-egal-egal"}, nil)
-	if m["fehler"] != "Benutzername oder Passwort stimmt nicht." {
-		t.Fatalf("Meldung für unbekannten Namen: %v", m)
+	_, m, _ := neuerBrowser(t, base).tun("POST", "/auth/login", map[string]string{"name": "gibtsnicht", "password": "egal-egal-egal"}, nil)
+	if m["error"] != "Wrong username or password." {
+		t.Fatalf("message for unknown name: %v", m)
 	}
 }
 
@@ -200,7 +200,7 @@ func TestSitzungUeberstehtNeustartUndEndetMitLoeschen(t *testing.T) {
 	ts1 := httptest.NewServer(s1.handler())
 	k := testKonto(t, data, "carla")
 	b := neuerBrowser(t, ts1.URL)
-	b.tun("POST", "/auth/einrichten", map[string]string{"schluessel": k, "passwort": "carlas-passwort-1"}, nil)
+	b.tun("POST", "/auth/setup", map[string]string{"key": k, "password": "carlas-passwort-1"}, nil)
 	ts1.Close()
 	s1.Close()
 
@@ -213,12 +213,12 @@ func TestSitzungUeberstehtNeustartUndEndetMitLoeschen(t *testing.T) {
 	u2, _ := http.NewRequest("GET", ts2.URL, nil)
 	b2.c.Jar.SetCookies(u2.URL, b.c.Jar.Cookies(u1.URL))
 	if code, _, _ := b2.tun("GET", "/api/repos", nil, nil); code != 200 {
-		t.Fatalf("Sitzung nach Neustart: %d", code)
+		t.Fatalf("session after restart: %d", code)
 	}
-	writeNutzer(filepath.Join(data, "nutzer.json"), nil) // Benutzer gelöscht (wie saga nutzer loeschen)
+	writeNutzer(filepath.Join(data, "users.json"), nil) // Benutzer gelöscht (wie saga nutzer loeschen)
 	time.Sleep(10 * time.Millisecond)
 	if code, _, _ := b2.tun("GET", "/api/repos", nil, nil); code != 401 {
-		t.Fatalf("Sitzung eines gelöschten Benutzers gilt noch: %d", code)
+		t.Fatalf("session of a deleted user still valid: %d", code)
 	}
 }
 
@@ -230,7 +230,7 @@ func TestHerunterfahrenOhnePanik(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s.halt == nil {
-		t.Fatal("halt ist nil")
+		t.Fatal("halt is nil")
 	}
 	s.haltOnce.Do(func() { close(s.halt) })
 }

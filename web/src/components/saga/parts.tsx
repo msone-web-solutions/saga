@@ -2,6 +2,7 @@ import { Link, router } from '@inertiajs/react';
 import { senden } from '@/lib/api';
 import { CircleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { t } from '@/lib/i18n';
 import { clock, commitUrl, jobUrl, ms, repoUrl, short, statusClass, statusLabel } from '@/lib/saga';
 import { cn } from '@/lib/utils';
 import type { Job, Run } from '@/types/saga';
@@ -15,7 +16,7 @@ export function StatusBadge({ status }: { status: string }) {
             )}
         >
             {status === 'running' && <span className="mr-1.5 size-1.5 animate-pulse rounded-full bg-current" />}
-            {statusLabel[status] ?? status}
+            {statusLabel(status)}
         </span>
     );
 }
@@ -24,7 +25,7 @@ export function LiveDot({ live }: { live: boolean }) {
     return (
         <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
             <span className={cn('size-2 rounded-full', live ? 'animate-pulse bg-emerald-500' : 'bg-amber-500')} />
-            {live ? 'live' : 'fragt alle 3 s nach'}
+            {live ? t('common.live') : t('common.polling')}
         </span>
     );
 }
@@ -37,11 +38,11 @@ export function JobChip({ job }: { job: Job }) {
         >
             <span className={cn('text-[10px]', statusClass[job.status])}>●</span>
             <span className="font-medium">{job.name}</span>
-            {job.umgebung && <span className="text-muted-foreground">⇢ {job.umgebung}</span>}
-            {job.uebernommen && <span className="text-muted-foreground">übernommen</span>}
+            {job.environment && <span className="text-muted-foreground">⇢ {job.environment}</span>}
+            {job.reused_from && <span className="text-muted-foreground">{t('job.reused')}</span>}
             <span className="text-muted-foreground tabular-nums">
                 {job.sandbox ? `${job.sandbox} · ` : ''}
-                {job.started ? `Start ${ms(job.start_ms)}` : statusLabel[job.status]}
+                {job.started ? t('job.start_after_short', { d: ms(job.start_ms) }) : statusLabel(job.status)}
                 {job.started && job.finished ? ` · ${ms(job.duration_ms)}` : ''}
             </span>
         </Link>
@@ -50,7 +51,7 @@ export function JobChip({ job }: { job: Job }) {
 
 /** Jobs eines Laufs, nach Stufen gruppiert; wiederholte Jobs zeigen nur die neueste Fassung. */
 export function JobListe({ jobs }: { jobs?: Job[] }) {
-    const aktiv = (jobs ?? []).filter((j) => !j.ersetzt_durch);
+    const aktiv = (jobs ?? []).filter((j) => !j.replaced_by);
     if (aktiv.length === 0) {
         return null;
     }
@@ -79,13 +80,14 @@ export function JobListe({ jobs }: { jobs?: Job[] }) {
     );
 }
 
+/** Hinweise (JSON-Feld `notes`): was Saga aus der Pipeline-Konfiguration nicht umsetzt. */
 export function Hinweise({ hinweise }: { hinweise?: string[] }) {
     if (!hinweise || hinweise.length === 0) {
         return null;
     }
     return (
         <details className="mt-2 text-xs text-muted-foreground">
-            <summary className="cursor-pointer">{hinweise.length} Hinweis{hinweise.length > 1 ? 'e' : ''} zur Pipeline</summary>
+            <summary className="cursor-pointer">{t('pipeline.notes', { n: hinweise.length })}</summary>
             <ul className="mt-1 list-disc pl-5">
                 {hinweise.map((h) => (
                     <li key={h}>{h}</li>
@@ -114,16 +116,16 @@ export function RunRow({ run }: { run: Run }) {
                     <button
                         type="button"
                         className="ml-auto text-xs text-muted-foreground underline hover:text-foreground"
-                        onClick={() => void senden(`/api/pipelines/${run.id}/abbrechen`).then(() => router.reload())}
+                        onClick={() => void senden(`/api/pipelines/${run.id}/cancel`).then(() => router.reload())}
                     >
-                        Lauf abbrechen
+                        {t('pipeline.cancel')}
                     </button>
                 )}
             </div>
             <div className="mt-1 truncate text-sm">{run.message}</div>
             {run.note && <div className="text-xs text-muted-foreground">{run.note}</div>}
             <JobListe jobs={run.jobs} />
-            <Hinweise hinweise={run.hinweise} />
+            <Hinweise hinweise={run.notes} />
         </div>
     );
 }
@@ -149,10 +151,8 @@ export function SagaDown() {
         <div className="m-4 flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
             <CircleAlert className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <div>
-                <div className="font-medium">Saga ist nicht erreichbar.</div>
-                <div className="text-muted-foreground">
-                    Der Kern antwortet nicht. Sobald er wieder läuft, erscheint diese Seite von selbst.
-                </div>
+                <div className="font-medium">{t('common.saga_down_title')}</div>
+                <div className="text-muted-foreground">{t('common.saga_down_text')}</div>
             </div>
         </div>
     );

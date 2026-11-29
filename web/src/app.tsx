@@ -7,6 +7,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { initializeTheme } from '@/hooks/use-appearance';
 import AppLayout from '@/layouts/app-layout';
 import { json, q, text } from '@/lib/api';
+import { useLang } from '@/lib/i18n';
 import type { Props, Route } from '@/lib/inertia';
 import { NichtGefunden, starten, teileSetzen, usePage } from '@/lib/inertia';
 import Anmelden from '@/pages/anmelden';
@@ -34,9 +35,9 @@ const minuten = (q: URLSearchParams) => {
 const seite = <T,>(c: ComponentType<T>) => c as unknown as ComponentType<Props>;
 
 const routen: Route[] = [
-    { muster: /^\/anmelden$/, component: 'anmelden', seite: seite(Anmelden), layout: null, oeffentlich: true, lader: async () => ({}) },
-    { muster: /^\/einrichten$/, component: 'einrichten', seite: seite(Einrichten), layout: null, oeffentlich: true, lader: async () => ({}) },
-    { muster: /^\/konto$/, component: 'konto', seite: seite(Konto), layout: AppLayout, lader: async () => ({ passkeys: await json('/auth/passkeys'), ssh: await json('/auth/ssh') }) },
+    { muster: /^\/login$/, component: 'login', seite: seite(Anmelden), layout: null, oeffentlich: true, lader: async () => ({}) },
+    { muster: /^\/setup$/, component: 'setup', seite: seite(Einrichten), layout: null, oeffentlich: true, lader: async () => ({}) },
+    { muster: /^\/account$/, component: 'account', seite: seite(Konto), layout: AppLayout, lader: async () => ({ passkeys: await json('/auth/passkeys'), ssh: await json('/auth/ssh') }) },
     {
         muster: /^\/(?:dashboard)?$/,
         component: 'saga/leitstand',
@@ -63,8 +64,8 @@ const routen: Route[] = [
             }
             const [commits, umgebungen, zeitplaene] = await Promise.all([
                 ref === '' ? [] : json(`/api/repos/${q(name)}/commits?ref=${q(ref)}`),
-                json(`/api/repos/${q(name)}/umgebungen`),
-                json(`/api/repos/${q(name)}/zeitplaene`),
+                json(`/api/repos/${q(name)}/environments`),
+                json(`/api/repos/${q(name)}/schedules`),
             ]);
 
             return { repo, ref, commits, umgebungen, zeitplaene };
@@ -89,7 +90,7 @@ const routen: Route[] = [
         seite: seite(MRs),
         layout: AppLayout,
         lader: async ({ params: [name] }) => {
-            const [repos, mrs, einstellung] = await Promise.all([json<Repo[]>('/api/repos'), json(`/api/repos/${q(name)}/mrs`), json(`/api/repos/${q(name)}/einstellungen`)]);
+            const [repos, mrs, einstellung] = await Promise.all([json<Repo[]>('/api/repos'), json(`/api/repos/${q(name)}/mrs`), json(`/api/repos/${q(name)}/settings`)]);
             const repo = repos.find((r) => r.name === name);
             if (!repo) throw new NichtGefunden();
             return { repo, mrs, einstellung };
@@ -112,16 +113,16 @@ const routen: Route[] = [
             const repo = repos.find((r) => r.name === name);
             if (!repo) throw new NichtGefunden();
             const refName = query.get('ref') || (repo.branches.some((b) => b.name === 'main') ? 'main' : (repo.branches[0]?.name ?? 'main'));
-            const pfad = query.get('pfad') ?? '';
-            const qs = `ref=${q(refName)}&pfad=${q(pfad)}`;
+            const pfad = query.get('path') ?? query.get('pfad') ?? '';
+            const qs = `ref=${q(refName)}&path=${q(pfad)}`;
             let baum = null;
             let datei = null;
             try {
-                baum = ((await json<{ eintraege: unknown[] }>(`/api/repos/${q(name)}/baum?${qs}`)).eintraege);
+                baum = ((await json<{ entries: unknown[] }>(`/api/repos/${q(name)}/tree?${qs}`)).entries);
             } catch {
-                datei = await json(`/api/repos/${q(name)}/datei?${qs}`);
+                datei = await json(`/api/repos/${q(name)}/file?${qs}`);
             }
-            const historie = await json(`/api/repos/${q(name)}/historie?${qs}`);
+            const historie = await json(`/api/repos/${q(name)}/history?${qs}`);
             return { repo, refName, pfad, baum, datei, historie };
         },
     },
@@ -142,6 +143,7 @@ const routen: Route[] = [
 
 function App() {
     const page = usePage();
+    useLang(); // beim Umschalten der Sprache alles neu zeichnen
     if (page.component === 'nicht-gefunden') {
         return <NichtGefundenSeite />;
     }
@@ -160,7 +162,7 @@ initializeTheme();
 
 async function los() {
     try {
-        const r = await fetch('/auth/ich', { credentials: 'same-origin' });
+        const r = await fetch('/auth/me', { credentials: 'same-origin' });
         if (r.ok) {
             const d = (await r.json()) as { user: Props; csrf: string };
             teileSetzen({ auth: { user: d.user as never }, csrf: d.csrf });

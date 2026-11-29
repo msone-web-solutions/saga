@@ -1,5 +1,5 @@
 export type JobStatus = 'created' | 'manual' | 'queued' | 'running' | 'success' | 'failed' | 'canceled' | 'skipped';
-export type RunStatus = 'running' | 'manual' | 'success' | 'failed' | 'superseded' | 'skipped' | 'gelandet';
+export type RunStatus = 'running' | 'manual' | 'success' | 'failed' | 'superseded' | 'skipped' | 'landed';
 
 export type Job = {
     id: string;
@@ -22,63 +22,66 @@ export type Job = {
     stage?: string;
     when?: string;
     tags?: string[];
-    umgebung?: string;
+    environment?: string;
     allow_failure?: boolean;
-    artefakte?: string[];
-    artefakt_bytes?: number;
-    artefakt_von?: string;
-    uebernommen?: string;
-    gestartet_von?: string;
-    ersetzt?: string;
-    ersetzt_durch?: string;
+    artifacts?: string[];
+    artifact_bytes?: number;
+    artifacts_from?: string;
+    reused_from?: string;
+    started_by?: string;
+    replaces?: string;
+    replaced_by?: string;
 };
 
 export type Deployment = {
     id: string;
     repo: string;
-    umgebung: string;
+    environment: string;
     sha: string;
     ref: string;
     job_id: string;
     pipeline_id: string;
-    von?: string;
-    zeit: string;
+    by?: string;
+    time: string;
     status: 'success' | 'failed';
 };
 
-export type Zeitplan = { id: string; repo: string; ref: string; cron: string; text?: string; aktiv: boolean; letzter?: string; naechster?: string; variablen?: Record<string, string> };
+export type Zeitplan = { id: string; repo: string; ref: string; cron: string; text?: string; active: boolean; by?: string; last?: string; last_pipeline?: string; next?: string; variables?: Record<string, string> };
 
-export type Kommentar = { id: string; von: string; text: string; zeit: string; datei?: string; zeile?: number; sha?: string };
+export type Kommentar = { id: string; by: string; text: string; time: string; file?: string; line?: number; sha?: string };
 export type MergeRequest = {
     id: string;
     nr: number;
     repo: string;
     branch: string;
-    ziel: string;
-    titel: string;
+    target: string;
+    title: string;
     text?: string;
-    autor: string;
-    status: 'offen' | 'gelandet' | 'geschlossen';
-    erstellt: string;
-    geaendert: string;
-    kommentare: Kommentar[];
-    freigaben: { von: string; sha: string; zeit: string }[];
+    author: string;
+    author_person?: string;
+    status: 'open' | 'landed' | 'closed';
+    created: string;
+    updated: string;
+    comments: Kommentar[];
+    approvals: { by: string; sha: string; time: string }[];
+    landing_id?: string;
 };
-export type RepoEinstellung = { freigaben: number; nur_mit_mr: boolean; mails?: string[] };
+export type RepoEinstellung = { approvals: number; mr_required: boolean; mails?: string[] };
 export type MRAnsicht = {
     mr: MergeRequest;
     head: string;
+    target_sha?: string;
     diff: string;
     commits: Commit[];
-    lauf: Run | null;
-    landungen: { id: string; status: string; note?: string }[];
-    freigaben_noetig: number;
-    freigaben_gueltig: number;
+    pipeline: Run | null;
+    landings: { id: string; status: string; note?: string }[];
+    approvals_required: number;
+    approvals_valid: number;
 };
-export type BaumEintrag = { name: string; pfad: string; typ: 'datei' | 'ordner' | 'modul'; groesse: number };
-export type BlameZeile = { sha: string; autor: string; zeit: string; titel: string; text: string };
+export type BaumEintrag = { name: string; path: string; type: 'file' | 'dir' | 'submodule'; size: number };
+export type BlameZeile = { sha: string; author: string; time: string; title: string; text: string };
 
-export type Umgebung = { name: string; aktuell: Deployment | null; historie: Deployment[] };
+export type Umgebung = { name: string; current: Deployment | null; history: Deployment[] };
 
 export type Run = {
     id: string;
@@ -92,12 +95,12 @@ export type Run = {
     created: string;
     finished?: string;
     jobs?: Job[];
-    quelle?: string;
+    source?: string;
     stages?: string[];
-    hinweise?: string[];
+    notes?: string[];
 };
 
-export type Runner = { name: string; slots: number; busy: number; connected: string; tags?: string[]; executor?: string; ohne_tags?: boolean; docker?: string; branches?: boolean };
+export type Runner = { name: string; slots: number; busy: number; connected: string; tags?: string[]; executor?: string; untagged?: boolean; docker?: string; branches?: boolean };
 
 export type SagaEvent = { seq: number; time: string; type: string; repo?: string; text: string };
 
@@ -165,7 +168,7 @@ export type MetricRun = {
 
 export type MetricHead = { repo: string; ref: string; sha: string; status: RunStatus; created: string };
 
-export type LandingStatus = 'wartet' | 'testet' | 'gelandet' | 'rot' | 'konflikt' | 'abgelehnt';
+export type LandingStatus = 'waiting' | 'testing' | 'landed' | 'failed' | 'conflict' | 'rejected';
 
 export type Landing = {
     id: string;
@@ -207,9 +210,9 @@ export type Metrics = {
         skipped: number;
         jobs: number;
         warm: number;
-        kalt: number;
-        gelandet: number;
-        land_offen: number;
+        cold: number;
+        landed: number;
+        land_open: number;
         land_p50: number;
         land_p95: number;
         start_p50: number;
