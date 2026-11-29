@@ -191,7 +191,7 @@ var globZahl atomic.Int64
 // auszulassen).
 func globGueltig(muster string) error {
 	if _, err := regexp.Compile("^" + globRegex(strings.TrimPrefix(muster, "/")) + "$"); err != nil {
-		return fmt.Errorf("Muster %q ungültig", muster)
+		return fmt.Errorf("invalid pattern %q", muster)
 	}
 	return nil
 }

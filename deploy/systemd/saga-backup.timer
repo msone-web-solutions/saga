@@ -1,5 +1,5 @@
 [Unit]
-Description=Saga täglich sichern
+Description=Back up Saga daily
 
 [Timer]
 OnCalendar=*-*-* 02:30:00

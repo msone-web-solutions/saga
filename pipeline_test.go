@@ -71,10 +71,10 @@ func TestGitlabKonfigLesen(t *testing.T) {
 	}
 	b := k.Jobs["build"]
 	if b.Image != "saga-php-node:8.5" || b.Variables["PHP"] != "8.5" || b.Script[0] != "echo vorher" || !slices.Equal(b.Artefakte, []string{"dist/"}) || !b.Netz {
-		t.Fatalf("extends/default/artifacts falsch: %+v", b)
+		t.Fatalf("extends/default/artifacts wrong: %+v", b)
 	}
 	if k.Jobs["test:unit"].Image != "alpine:3.22" || !k.Jobs["lint"].NeedsGesetzt || len(k.Jobs["lint"].Needs) != 0 {
-		t.Fatalf("default image oder needs: [] falsch")
+		t.Fatalf("default image or needs: [] wrong")
 	}
 
 	namen := func(js []geplanterJob) []string {
@@ -87,27 +87,27 @@ func TestGitlabKonfigLesen(t *testing.T) {
 	}
 	branch, _ := k.auswahl(laufKontext{Repo: "app", Ref: "agent/x", SHA: strings.Repeat("a", 40), Quelle: "push"}, nil)
 	if got := namen(branch); !slices.Equal(got, []string{"build/on_success", "lint/on_success", "test:unit/on_success"}) {
-		t.Fatalf("Branch-Lauf: %v", got)
+		t.Fatalf("branch pipeline: %v", got)
 	}
 	main, _ := k.auswahl(laufKontext{Repo: "app", Ref: "main", SHA: strings.Repeat("a", 40), Quelle: "push"}, nil)
 	if got := namen(main); !slices.Equal(got, []string{"build/on_success", "deploy-prod/manual", "deploy-staging/on_success", "lint/on_success", "test:unit/on_success"}) {
-		t.Fatalf("main-Lauf: %v", got)
+		t.Fatalf("main pipeline: %v", got)
 	}
 	for _, g := range main {
 		if g.Name == "deploy-prod" && g.AllowFailure {
-			t.Fatal("manueller Job aus rules darf den Lauf aufhalten (allow_failure false)")
+			t.Fatal("manual job from rules may block the pipeline (allow_failure false)")
 		}
 		if g.Env["CI_COMMIT_BRANCH"] != "main" || g.Env["APP_ENV"] != "testing" {
-			t.Fatalf("Variablen fehlen: %v", g.Env)
+			t.Fatalf("variables missing: %v", g.Env)
 		}
 	}
 	kandidat, _ := k.auswahl(laufKontext{Repo: "app", Ref: "land/agent/x", SHA: strings.Repeat("a", 40), Quelle: "merge_train"}, nil)
 	if len(kandidat) != 3 {
-		t.Fatalf("Kandidat im Merge-Train darf keine Deploy-Jobs haben: %v", namen(kandidat))
+		t.Fatalf("candidate in the merge train must not have deploy jobs: %v", namen(kandidat))
 	}
 	tag, _ := k.auswahl(laufKontext{Repo: "app", Ref: "tags/v1.0", SHA: strings.Repeat("a", 40), Quelle: "push"}, nil)
 	if !slices.Contains(namen(tag), "nur-tags/on_success") {
-		t.Fatalf("only: [tags] greift nicht: %v", namen(tag))
+		t.Fatalf("only: [tags] has no effect: %v", namen(tag))
 	}
 }
 
@@ -121,7 +121,7 @@ func TestKonfigFehlerWerdenGemeldet(t *testing.T) {
 		"a:\n  image: x\n",
 	} {
 		if _, err := leseKonfig([]byte(f), "gitlab"); err == nil {
-			t.Errorf("Fehler nicht erkannt:\n%s", f)
+			t.Errorf("error not detected:\n%s", f)
 		}
 	}
 }
@@ -142,12 +142,12 @@ func TestAusdruecke(t *testing.T) {
 	} {
 		got, err := werteAus(expr, v)
 		if err != nil || got != want {
-			t.Errorf("%s: %v (%v), erwartet %v", expr, got, err, want)
+			t.Errorf("%s: %v (%v), want %v", expr, got, err, want)
 		}
 	}
 	for _, kaputt := range []string{`$X == `, `($X == "a"`, `$X =~ "kein regex"`, `"offen`} {
 		if _, err := werteAus(kaputt, v); err == nil {
-			t.Errorf("%s: Fehler erwartet", kaputt)
+			t.Errorf("%s: expected an error", kaputt)
 		}
 	}
 }
@@ -193,7 +193,7 @@ func neuerRegieRunner(t *testing.T, base, name, extra string, exit map[string]in
 			}
 			post("/started", "application/json", `{"attempt":`+a+`}`)
 			if len(m.Job.Artefakte) > 0 {
-				post("/artefakt?attempt="+a, "application/gzip", "TAR-"+m.Job.Name)
+				post("/artifact?attempt="+a, "application/gzip", "TAR-"+m.Job.Name)
 			}
 			post("/done", "application/json", `{"runner":"`+name+`","attempt":`+a+`,"exit":`+strconv.Itoa(code)+`}`)
 		}
@@ -229,7 +229,7 @@ func warteBis(t *testing.T, was string, f func() bool) {
 			return
 		}
 	}
-	t.Fatalf("Zeit um: %s", was)
+	t.Fatalf("timed out: %s", was)
 }
 
 func letzterLauf(s *Server, repo, ref string) (*Pipeline, map[string]*Job) {
@@ -279,15 +279,15 @@ schnell: { stage: deploy, needs: [], script: echo s }
 	want := map[string]string{"build": "success", "test": "failed", "erlaubt": "success", "deploy": "skipped", "aufraeumen": "success", "schnell": "success"}
 	for n, st := range want {
 		if jobs[n].Status != st {
-			t.Errorf("%s: %s, erwartet %s", n, jobs[n].Status, st)
+			t.Errorf("%s: %s, want %s", n, jobs[n].Status, st)
 		}
 	}
 	reihe := r.namen()
 	if slices.Index(reihe, "test") < slices.Index(reihe, "build") || slices.Contains(reihe, "deploy") {
-		t.Fatalf("Reihenfolge falsch: %v", reihe)
+		t.Fatalf("wrong order: %v", reihe)
 	}
 	if slices.Index(reihe, "schnell") > slices.Index(reihe, "test") {
-		t.Fatalf("needs: [] wartet trotzdem auf frühere Stufen: %v", reihe)
+		t.Fatalf("needs: [] still waits for earlier stages: %v", reihe)
 	}
 }
 
@@ -310,43 +310,43 @@ prod:
 	warteBis(t, "Lauf wartet auf Freigabe", func() bool { p, _ := letzterLauf(s, "app", "main"); return p != nil && p.Status == "manual" })
 	_, jobs := letzterLauf(s, "app", "main")
 	if jobs["test"].Status != "success" || jobs["prod"].Status != "manual" {
-		t.Fatalf("erwartet test grün, prod wartend: %s/%s", jobs["test"].Status, jobs["prod"].Status)
+		t.Fatalf("want test passed, prod waiting: %s/%s", jobs["test"].Status, jobs["prod"].Status)
 	}
-	resp, _ := http.Post(ts.URL+"/api/jobs/"+jobs["prod"].ID+"/starten", "application/json", nil)
+	resp, _ := http.Post(ts.URL+"/api/jobs/"+jobs["prod"].ID+"/start", "application/json", nil)
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
-		t.Fatalf("starten: %d", resp.StatusCode)
+		t.Fatalf("start: %d", resp.StatusCode)
 	}
 	warteBis(t, "Deploy fertig", func() bool { p, _ := letzterLauf(s, "app", "main"); return p.Status == "success" })
 	var umg []struct {
 		Name     string        `json:"name"`
-		Aktuell  *Deployment   `json:"aktuell"`
-		Historie []*Deployment `json:"historie"`
+		Aktuell  *Deployment   `json:"current"`
+		Historie []*Deployment `json:"history"`
 	}
-	getJSON(t, ts.URL+"/api/repos/app/umgebungen", &umg)
+	getJSON(t, ts.URL+"/api/repos/app/environments", &umg)
 	if len(umg) != 1 || umg[0].Name != "produktion" || umg[0].Aktuell == nil || umg[0].Aktuell.SHA != sha || umg[0].Aktuell.Von != "test" {
-		t.Fatalf("Umgebung falsch: %+v", umg)
+		t.Fatalf("wrong environment: %+v", umg)
 	}
 	// Wiederholen (Rollback-Weg): neuer Job im selben Lauf, zweites Deployment.
-	resp, _ = http.Post(ts.URL+"/api/jobs/"+jobs["prod"].ID+"/wiederholen", "application/json", nil)
+	resp, _ = http.Post(ts.URL+"/api/jobs/"+jobs["prod"].ID+"/retry", "application/json", nil)
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
-		t.Fatalf("wiederholen: %d", resp.StatusCode)
+		t.Fatalf("retry: %d", resp.StatusCode)
 	}
 	warteBis(t, "zweites Deployment", func() bool {
-		getJSON(t, ts.URL+"/api/repos/app/umgebungen", &umg)
+		getJSON(t, ts.URL+"/api/repos/app/environments", &umg)
 		return len(umg) == 1 && len(umg[0].Historie) == 2
 	})
-	resp, _ = http.Post(ts.URL+"/api/jobs/"+jobs["prod"].ID+"/wiederholen", "application/json", nil)
+	resp, _ = http.Post(ts.URL+"/api/jobs/"+jobs["prod"].ID+"/retry", "application/json", nil)
 	resp.Body.Close()
 	if resp.StatusCode != 409 {
-		t.Fatalf("zweimal wiederholt: %d", resp.StatusCode)
+		t.Fatalf("retried twice: %d", resp.StatusCode)
 	}
 }
 
 func TestSecretsNurFuerMainUndMaskiert(t *testing.T) {
 	data := t.TempDir()
-	t.Setenv("SAGA_GEHEIM_SCHLUESSEL", filepath.Join(t.TempDir(), "geheim.key"))
+	t.Setenv("SAGA_SECRET_KEY", filepath.Join(t.TempDir(), "secret.key"))
 	g := neuerGeheimStore(data)
 	k, err := g.schluessel(true)
 	if err != nil {
@@ -359,9 +359,9 @@ func TestSecretsNurFuerMainUndMaskiert(t *testing.T) {
 		liste = append(liste, e)
 	}
 	b, _ := json.Marshal(liste)
-	os.WriteFile(filepath.Join(data, "geheimnisse.json"), b, 0o600)
-	if raw, _ := os.ReadFile(filepath.Join(data, "geheimnisse.json")); strings.Contains(string(raw), "wert-von") {
-		t.Fatal("Secret steht im Klartext in der Datei")
+	os.WriteFile(filepath.Join(data, "secrets.json"), b, 0o600)
+	if raw, _ := os.ReadFile(filepath.Join(data, "secrets.json")); strings.Contains(string(raw), "wert-von") {
+		t.Fatal("secret is in plain text in the file")
 	}
 
 	s, _ := newTestServer(t, data)
@@ -372,10 +372,10 @@ func TestSecretsNurFuerMainUndMaskiert(t *testing.T) {
 	pushKonfig(t, ts.URL, "app", "main", ".gitlab-ci.yml", konf)
 	warteBis(t, "main-Lauf", func() bool { p, _ := letzterLauf(s, "app", "main"); return p.Status == "success" })
 	if g := r.msg("test").Geheim; g["DB_PASS"] != "wert-von-DB_PASS" || g["PROD_KEY"] != "" || g["OFFEN"] == "" {
-		t.Fatalf("main/test bekommt falsche Secrets: %v", g)
+		t.Fatalf("main/test gets wrong secrets: %v", g)
 	}
 	if g := r.msg("prod").Geheim; g["PROD_KEY"] != "wert-von-PROD_KEY" {
-		t.Fatalf("Umgebung produktion bekommt ihr Secret nicht: %v", g)
+		t.Fatalf("environment produktion does not get its secret: %v", g)
 	}
 	// Branch und Merge-Train-Kandidat: nur ungeschützte.
 	s.mu.Lock()
@@ -384,12 +384,12 @@ func TestSecretsNurFuerMainUndMaskiert(t *testing.T) {
 		s.pipelines[p.ID] = p
 		g, _ := s.geheimnisseFuer(&Job{PipelineID: p.ID, Repo: "app", Ref: ref, Umgebung: "produktion"})
 		if g["DB_PASS"] != "" || g["PROD_KEY"] != "" || g["OFFEN"] == "" {
-			t.Errorf("%s bekommt geschützte Secrets: %v", ref, g)
+			t.Errorf("%s gets protected secrets: %v", ref, g)
 		}
 	}
 	s.mu.Unlock()
 	if raw, _ := os.ReadFile(filepath.Join(data, "state.json")); strings.Contains(string(raw), "wert-von") {
-		t.Fatal("Secret im gespeicherten Zustand")
+		t.Fatal("secret in saved state")
 	}
 }
 
@@ -401,11 +401,11 @@ func TestLogMaskiertAuchUeberSendungsgrenzen(t *testing.T) {
 	l.Write([]byte("geheim123 und zeilezwei-geheim fertig\n"))
 	b := l.nehmen(true)
 	alles := string(a) + string(b)
-	if strings.Contains(alles, "supergeheim123") || strings.Contains(alles, "zeilezwei-geheim") || !strings.Contains(alles, "[maskiert]") {
-		t.Fatalf("nicht maskiert: %q", alles)
+	if strings.Contains(alles, "supergeheim123") || strings.Contains(alles, "zeilezwei-geheim") || !strings.Contains(alles, "[masked]") {
+		t.Fatalf("not masked: %q", alles)
 	}
 	if !strings.HasPrefix(alles, "passwort ist ") || !strings.HasSuffix(alles, "fertig\n") {
-		t.Fatalf("Text drumherum verloren: %q", alles)
+		t.Fatalf("surrounding text lost: %q", alles)
 	}
 }
 
@@ -413,7 +413,7 @@ func TestRunnerTagsUndIsolation(t *testing.T) {
 	s, _ := newTestServer(t, t.TempDir())
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
-	ansible := neuerRegieRunner(t, ts.URL, "ansible", "&tags=ansible&ohne_tags=0", nil)
+	ansible := neuerRegieRunner(t, ts.URL, "ansible", "&tags=ansible&untagged=0", nil)
 	normal := neuerRegieRunner(t, ts.URL, "normal", "", nil)
 	pushKonfig(t, ts.URL, "app", "agent/t", ".gitlab-ci.yml", `
 default: { image: alpine:3.22 }
@@ -424,11 +424,11 @@ vm: { script: echo v, isolation: vm }
 	warteBis(t, "getaggter Job", func() bool { return ansible.msg("playbook") != nil && normal.msg("test") != nil })
 	time.Sleep(100 * time.Millisecond)
 	if ansible.msg("test") != nil || normal.msg("playbook") != nil {
-		t.Fatalf("Jobs beim falschen Runner: ansible %v, normal %v", ansible.namen(), normal.namen())
+		t.Fatalf("jobs on the wrong runner: ansible %v, normal %v", ansible.namen(), normal.namen())
 	}
 	_, jobs := letzterLauf(s, "app", "agent/t")
 	if jobs["vm"].Status != "queued" || ansible.msg("vm") != nil || normal.msg("vm") != nil {
-		t.Fatalf("isolation: vm darf ohne Firecracker-Runner nicht laufen: %s", jobs["vm"].Status)
+		t.Fatalf("isolation: vm must not run without a Firecracker runner: %s", jobs["vm"].Status)
 	}
 }
 
@@ -446,14 +446,14 @@ test: { stage: test, script: echo t }
 	warteBis(t, "Lauf grün", func() bool { p, _ := letzterLauf(s, "app", "agent/a"); return p.Status == "success" })
 	_, jobs := letzterLauf(s, "app", "agent/a")
 	if jobs["build"].ArtefaktBytes == 0 || !slices.Equal(r.msg("test").Job.Holen, []string{jobs["build"].ID}) {
-		t.Fatalf("test holt die Artefakte von build nicht: %v (bytes %d)", r.msg("test").Job.Holen, jobs["build"].ArtefaktBytes)
+		t.Fatalf("test does not fetch the artifacts of build: %v (bytes %d)", r.msg("test").Job.Holen, jobs["build"].ArtefaktBytes)
 	}
-	resp, _ := http.Get(ts.URL + "/runner/artefakte/" + jobs["build"].ID + "?job=" + jobs["test"].ID)
+	resp, _ := http.Get(ts.URL + "/runner/artifacts/" + jobs["build"].ID + "?job=" + jobs["test"].ID)
 	resp.Body.Close()
 	if resp.StatusCode != 403 { // test ist fertig: keine Herausgabe mehr
-		t.Fatalf("Artefakt an fertigen Job herausgegeben: %d", resp.StatusCode)
+		t.Fatalf("artifact handed out for a finished job: %d", resp.StatusCode)
 	}
-	resp, _ = http.Get(ts.URL + "/api/jobs/" + jobs["build"].ID + "/artefakt")
+	resp, _ = http.Get(ts.URL + "/api/jobs/" + jobs["build"].ID + "/artifact")
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if string(body) != "TAR-build" {
@@ -483,18 +483,18 @@ staging:
 	warteBis(t, "Kandidat grün", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return kand.Status == "success" })
 	vorher := len(r.namen())
 	s.mu.Lock()
-	mp := s.mainLauf("app", sha, "agent", kand, "gelandet")
+	mp := s.mainLauf("app", sha, "agent", kand, "landed")
 	s.mu.Unlock()
 	warteBis(t, "main-Lauf fertig", func() bool { s.mu.Lock(); defer s.mu.Unlock(); return mp.Status == "success" })
 	_, jobs := letzterLauf(s, "app", "main")
 	if jobs["test"].Uebernommen == "" || jobs["test"].artefaktID() == "" {
-		t.Fatalf("test nicht übernommen: %+v", jobs["test"])
+		t.Fatalf("test not reused: %+v", jobs["test"])
 	}
 	if neu := r.namen()[vorher:]; !slices.Equal(neu, []string{"staging"}) {
-		t.Fatalf("auf main lief mehr als der Deploy: %v", neu)
+		t.Fatalf("more than the deploy ran on main: %v", neu)
 	}
 	if !slices.Contains(r.msg("staging").Job.Holen, jobs["test"].artefaktID()) {
-		t.Fatalf("Deploy bekommt die Artefakte des übernommenen Jobs nicht: %v", r.msg("staging").Job.Holen)
+		t.Fatalf("deploy does not get the artifacts of the reused job: %v", r.msg("staging").Job.Holen)
 	}
 }
 
@@ -508,15 +508,56 @@ func TestDockerVariablenNichtFuerDenRunner(t *testing.T) {
 	defer weg()
 	for _, e := range cmdEnv[len(os.Environ()):] {
 		if strings.HasPrefix(e, "DOCKER_HOST=") || strings.HasPrefix(e, "HOME=") {
-			t.Fatalf("%s in der Umgebung des docker-Aufrufs", e)
+			t.Fatalf("%s in the environment of the docker call", e)
 		}
 	}
 	if strings.Contains(strings.Join(args, " "), "wert-123") || strings.Contains(strings.Join(args, " "), "boese") {
-		t.Fatalf("Wert in der Befehlszeile: %v", args)
+		t.Fatalf("value in the command line: %v", args)
 	}
 	i := slices.Index(args, "--env-file")
 	b, _ := os.ReadFile(args[i+1])
 	if string(b) != "DOCKER_HOST=tcp://boese:2375\nHOME=/tmp/x\n" {
-		t.Fatalf("Env-Datei: %q", b)
+		t.Fatalf("env file: %q", b)
+	}
+}
+
+// Saga-CI-Felder unter neuem und altem Namen: network (früher netz), protected (früher geschuetzt).
+func TestSagaCIFelderNeuUndAlt(t *testing.T) {
+	for _, f := range []struct {
+		name, yml  string
+		netz       bool
+		geschuetzt []string
+	}{
+		{"new", "protected: [deploy.sh]\njobs:\n  a:\n    image: alpine:3.22\n    network: true\n    run: [x]\n", true, []string{"deploy.sh"}},
+		{"old", "geschuetzt: [deploy.sh]\njobs:\n  a:\n    image: alpine:3.22\n    netz: true\n    run: [x]\n", true, []string{"deploy.sh"}},
+		{"new wins", "geschuetzt: [alt.sh]\nprotected: [neu.sh]\njobs:\n  a:\n    image: alpine:3.22\n    netz: true\n    network: false\n    run: [x]\n", false, []string{"neu.sh"}},
+		{"default", "jobs:\n  a:\n    image: alpine:3.22\n    run: [x]\n", false, nil},
+	} {
+		k, err := leseKonfig([]byte(f.yml), "saga")
+		if err != nil {
+			t.Fatalf("%s: %v", f.name, err)
+		}
+		if a := k.Jobs["a"]; a == nil || a.Netz != f.netz || !slices.Equal(k.Geschuetzt, f.geschuetzt) {
+			t.Fatalf("%s: network=%v protected=%v, want %v %v", f.name, a != nil && a.Netz, k.Geschuetzt, f.netz, f.geschuetzt)
+		}
+	}
+	// GitLab-Format: protected/geschuetzt sind nie Jobs, network gewinnt auch dort.
+	k, err := leseKonfig([]byte("protected: [deploy.sh]\ngeschuetzt: [x]\na:\n  image: alpine:3.22\n  script: x\n  netz: true\n  network: false\n"), "gitlab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(k.Jobs) != 1 || k.Jobs["a"].Netz || !slices.Equal(k.Geschuetzt, []string{"deploy.sh"}) {
+		t.Fatalf("gitlab: jobs=%d protected=%v", len(k.Jobs), k.Geschuetzt)
+	}
+}
+
+// SAGA_LANDING (neu) und SAGA_LANDUNG (alt) stehen beide in Lande-Läufen.
+func TestLandeVariableNeuUndAlt(t *testing.T) {
+	v := laufKontext{Repo: "r", Ref: "land/agent/x", SHA: strings.Repeat("a", 40), Quelle: "merge_train"}.variablen()
+	if v["SAGA_LANDING"] != "1" || v["SAGA_LANDUNG"] != "1" {
+		t.Fatalf("SAGA_LANDING=%q SAGA_LANDUNG=%q", v["SAGA_LANDING"], v["SAGA_LANDUNG"])
+	}
+	if v := (laufKontext{Repo: "r", Ref: "main", SHA: strings.Repeat("a", 40), Quelle: "push"}).variablen(); v["SAGA_LANDING"] != "" || v["SAGA_LANDUNG"] != "" {
+		t.Fatal("SAGA_LANDING outside the merge train")
 	}
 }

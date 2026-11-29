@@ -112,7 +112,7 @@ func (s *Server) apiMetrics(w http.ResponseWriter, r *http.Request) {
 			recent = append(recent, run)
 		}
 		// Ein gelandeter Stand von main ist kein eigener Lauf, er wurde schon als Kandidat getestet.
-		if !inWindow || p.Status == "gelandet" {
+		if !inWindow || p.Status == "landed" {
 			continue
 		}
 		b := &buckets[min(nBuckets-1, int(p.Created.Sub(first)/step))]
@@ -146,8 +146,8 @@ func (s *Server) apiMetrics(w http.ResponseWriter, r *http.Request) {
 			switch j.Sandbox {
 			case "warm":
 				totals["warm"]++
-			case "kalt":
-				totals["kalt"]++
+			case "cold":
+				totals["cold"]++
 			}
 		}
 	}
@@ -182,7 +182,7 @@ func (s *Server) apiMetrics(w http.ResponseWriter, r *http.Request) {
 		if l.offen() {
 			offen++
 		}
-		if l.Status == "gelandet" && l.Finished != nil && !l.Finished.Before(first) {
+		if l.Status == "landed" && l.Finished != nil && !l.Finished.Before(first) {
 			gelandet++
 			landDauer = append(landDauer, l.Finished.Sub(l.Created).Milliseconds())
 		}
@@ -217,15 +217,15 @@ func (s *Server) apiMetrics(w http.ResponseWriter, r *http.Request) {
 		"totals": map[string]any{
 			"pushes": totals["pushes"], "success": totals["success"], "failed": totals["failed"],
 			"superseded": totals["superseded"], "skipped": totals["skipped"], "jobs": totals["jobs"],
-			"warm": totals["warm"], "kalt": totals["kalt"], "gelandet": gelandet, "land_offen": offen,
+			"warm": totals["warm"], "cold": totals["cold"], "landed": gelandet, "land_open": offen,
 			"land_p50": pctl(landDauer, .5), "land_p95": pctl(landDauer, .95),
 			"start_p50": pctl(allStarts, .5), "start_p95": pctl(allStarts, .95),
 			"run_p50": pctl(allRuns, .5), "run_p95": pctl(allRuns, .95),
 		},
 		"server": map[string]any{
 			"uptime_s": int(time.Since(serverStart).Seconds()), "heap_mb": float64(mem.HeapAlloc>>10) / 1024,
-			"platte_frei_gb": float64(plattenFrei(s.dataDir)>>20) / 1024,
-			"goroutines":     runtime.NumGoroutine(),
+			"disk_free_gb": float64(plattenFrei(s.dataDir)>>20) / 1024,
+			"goroutines":   runtime.NumGoroutine(),
 		},
 	})
 }

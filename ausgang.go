@@ -87,7 +87,7 @@ func pruefeVerbindung(_, address string, _ syscall.RawConn) error {
 		return err
 	}
 	if !adresseErlaubt(net.ParseIP(host)) {
-		return fmt.Errorf("Ziel %s ist intern und nicht in -intern-ziele erlaubt", host)
+		return fmt.Errorf("target %s is internal and not allowed by -internal-targets", host)
 	}
 	return nil
 }
@@ -118,19 +118,19 @@ func gitZiel(ctx context.Context, roh string) ([][2]string, error) {
 		if spiegelDateiErlaubt {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("file:// nicht erlaubt")
+		return nil, fmt.Errorf("file:// not allowed")
 	case "http", "https", "ssh":
 	default:
-		return nil, fmt.Errorf("Schema %s nicht erlaubt", u.Scheme)
+		return nil, fmt.Errorf("scheme %s not allowed", u.Scheme)
 	}
 	host := u.Hostname()
 	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
 	if err != nil || len(ips) == 0 {
-		return nil, fmt.Errorf("%s lässt sich nicht auflösen", host)
+		return nil, fmt.Errorf("cannot resolve %s", host)
 	}
 	for _, ip := range ips {
 		if !adresseErlaubt(ip) {
-			return nil, fmt.Errorf("Ziel %s (%s) ist intern und nicht in -intern-ziele erlaubt", host, ip)
+			return nil, fmt.Errorf("target %s (%s) is internal and not allowed by -internal-targets", host, ip)
 		}
 	}
 	// Kein Proxy (sonst verbände der Proxy, nicht die geprüfte Adresse), keine Weiterleitungen.
@@ -141,7 +141,7 @@ func gitZiel(ctx context.Context, roh string) ([][2]string, error) {
 		ip := ips[0].String()
 		konf = append(konf, [2]string{"core.sshCommand", "ssh -o HostName=" + ip + " -o HostKeyAlias=" + host})
 		if !hostName.MatchString(host) {
-			return nil, fmt.Errorf("Host %q ungültig", host)
+			return nil, fmt.Errorf("invalid host %q", host)
 		}
 	}
 	if u.Scheme == "http" || u.Scheme == "https" {

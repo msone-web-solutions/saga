@@ -49,36 +49,36 @@ type Job struct {
 	DurationMs int64      `json:"duration_ms"`       // Skript-Laufzeit
 	Attempt    int        `json:"attempt"`           // zählt jede Vergabe an einen Runner
 	Timeout    int        `json:"timeout,omitempty"` // Zeitgrenze in Sekunden (0 = Standard des Runners)
-	Netz       bool       `json:"netz,omitempty"`    // Container mit Netz (sonst abgeschottet: kein Internet, kein Zugriff auf den Rechner)
+	Netz       bool       `json:"network,omitempty"` // Container mit Netz (sonst abgeschottet: kein Internet, kein Zugriff auf den Rechner)
 
 	// Ablauf (Stufen, needs, rules) – siehe pipeline.go und ablauf.go
 	Stage          string            `json:"stage,omitempty"`
-	StufenNr       int               `json:"stufen_nr"`
+	StufenNr       int               `json:"stage_index"`
 	Needs          []string          `json:"needs,omitempty"`
-	NeedsGesetzt   bool              `json:"needs_gesetzt,omitempty"`
+	NeedsGesetzt   bool              `json:"needs_set,omitempty"`
 	When           string            `json:"when,omitempty"`
 	AllowFailure   bool              `json:"allow_failure,omitempty"`
 	Env            map[string]string `json:"env,omitempty"` // Variablen ohne Geheimnisse
 	Tags           []string          `json:"tags,omitempty"`
-	Umgebung       string            `json:"umgebung,omitempty"`
+	Umgebung       string            `json:"environment,omitempty"`
 	Isolation      string            `json:"isolation,omitempty"`
-	Artefakte      []string          `json:"artefakte,omitempty"`
-	ArtefakteWann  string            `json:"artefakte_wann,omitempty"`
-	Abhaengig      []string          `json:"abhaengig,omitempty"`
-	AbhGesetzt     bool              `json:"abh_gesetzt,omitempty"`
-	Holen          []string          `json:"holen,omitempty"` // Jobs, deren Artefakte vor dem Skript ausgepackt werden
-	ArtefaktBytes  int64             `json:"artefakt_bytes,omitempty"`
-	ArtefakteFrist int               `json:"artefakte_frist,omitempty"`
-	ArtefakteBis   *time.Time        `json:"artefakte_bis,omitempty"`
-	ArtefakteWeg   bool              `json:"artefakte_weg,omitempty"` // abgelaufen und gelöscht
-	ArtefaktVon    string            `json:"artefakt_von,omitempty"`  // übernommener Job: Artefakte liegen beim Original
-	Uebernommen    string            `json:"uebernommen,omitempty"`   // grün aus dem Kandidatenlauf übernommen
+	Artefakte      []string          `json:"artifacts,omitempty"`
+	ArtefakteWann  string            `json:"artifacts_when,omitempty"`
+	Abhaengig      []string          `json:"dependencies,omitempty"`
+	AbhGesetzt     bool              `json:"dependencies_set,omitempty"`
+	Holen          []string          `json:"fetch,omitempty"` // Jobs, deren Artefakte vor dem Skript ausgepackt werden
+	ArtefaktBytes  int64             `json:"artifact_bytes,omitempty"`
+	ArtefakteFrist int               `json:"artifacts_expire_days,omitempty"`
+	ArtefakteBis   *time.Time        `json:"artifacts_expire_at,omitempty"`
+	ArtefakteWeg   bool              `json:"artifacts_expired,omitempty"` // abgelaufen und gelöscht
+	ArtefaktVon    string            `json:"artifacts_from,omitempty"`    // übernommener Job: Artefakte liegen beim Original
+	Uebernommen    string            `json:"reused_from,omitempty"`       // grün aus dem Kandidatenlauf übernommen
 	DefHash        string            `json:"def_hash,omitempty"`
-	GestartetVon   string            `json:"gestartet_von,omitempty"`
-	Ersetzt        string            `json:"ersetzt,omitempty"`       // dieser Job wiederholt …
-	ErsetztDurch   string            `json:"ersetzt_durch,omitempty"` // … und wurde wiederholt von
-	Dienste        []Dienst          `json:"dienste,omitempty"`       // Begleit-Container (services)
-	Vertraut       bool              `json:"vertraut,omitempty"`      // Lauf auf main/Tag: Docker-Zugang erlaubt
+	GestartetVon   string            `json:"started_by,omitempty"`
+	Ersetzt        string            `json:"replaces,omitempty"`    // dieser Job wiederholt …
+	ErsetztDurch   string            `json:"replaced_by,omitempty"` // … und wurde wiederholt von
+	Dienste        []Dienst          `json:"services,omitempty"`    // Begleit-Container (services)
+	Vertraut       bool              `json:"trusted,omitempty"`     // Lauf auf main/Tag: Docker-Zugang erlaubt
 
 	slot     bool      // belegt gerade einen Platz beim Runner
 	nichtVor time.Time // nach einer Störung: frühestens dann wieder vergeben
@@ -105,21 +105,21 @@ type Pipeline struct {
 	Created  time.Time  `json:"created"`
 	Finished *time.Time `json:"finished,omitempty"`
 	JobIDs   []string   `json:"job_ids"`
-	Quelle   string     `json:"quelle,omitempty"` // push, merge_train, web
+	Quelle   string     `json:"source,omitempty"` // push, merge_train, web
 	// Unvertraut: Tag auf einem Commit, der nicht in main liegt, oder ein Branch mit
 	// reserviertem Namen – läuft, bekommt aber weder geschützte Secrets noch Docker.
-	Unvertraut bool              `json:"unvertraut,omitempty"`
-	Variablen  map[string]string `json:"variablen,omitempty"` // Variablen des Laufs (per Hand, Zeitplan)
+	Unvertraut bool              `json:"untrusted,omitempty"`
+	Variablen  map[string]string `json:"variables,omitempty"` // Variablen des Laufs (per Hand, Zeitplan)
 	Stages     []string          `json:"stages,omitempty"`
-	Hinweise   []string          `json:"hinweise,omitempty"` // was Saga aus der Konfiguration nicht umsetzt
+	Hinweise   []string          `json:"notes,omitempty"` // was Saga aus der Konfiguration nicht umsetzt
 }
 
 type runnerMsg struct {
 	Type   string            `json:"type"` // job, cancel, ping
 	Job    *Job              `json:"job,omitempty"`
 	ID     string            `json:"id,omitempty"`
-	Geheim map[string]string `json:"geheim,omitempty"` // Secrets nur für diesen Versuch, nie gespeichert
-	Schein string            `json:"schein,omitempty"` // weist den Runner bei Meldungen zu diesem Versuch aus
+	Geheim map[string]string `json:"secrets,omitempty"` // Secrets nur für diesen Versuch, nie gespeichert
+	Schein string            `json:"ticket,omitempty"`  // weist den Runner bei Meldungen zu diesem Versuch aus
 }
 
 type RunnerInfo struct {
@@ -130,12 +130,12 @@ type RunnerInfo struct {
 	LastSeen    time.Time `json:"last_seen"`
 	Tags        []string  `json:"tags,omitempty"`
 	Executor    string    `json:"executor"`         // container oder firecracker
-	OhneTags    bool      `json:"ohne_tags"`        // nimmt auch Jobs ohne tags
+	OhneTags    bool      `json:"untagged"`         // nimmt auch Jobs ohne tags
 	Docker      string    `json:"docker,omitempty"` // Docker-Zugang der Jobs: socket, privilegiert oder beides (Komma)
 	Branches    bool      `json:"branches"`         // Docker-Runner nimmt auch Branch-Läufe
 	ch          chan runnerMsg
 	token       string // Name des Tokens, mit dem sich der Runner verbunden hat
-	NurBranches bool   `json:"nur_branches,omitempty"` // Token erlaubt keine vertrauten Jobs
+	NurBranches bool   `json:"branches_only,omitempty"` // Token erlaubt keine vertrauten Jobs
 	herzschlag  bool   // der Runner beantwortet Pings – Schweigen heißt: eingefroren
 }
 
@@ -208,33 +208,33 @@ var repoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 func runServer(args []string) {
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
-	addr := fs.String("addr", "127.0.0.1:7420", "Adresse (POC: nur lokal)")
-	data := fs.String("data", "data", "Datenordner")
-	hosts := fs.String("hosts", "", "weitere erlaubte Host-Namen, kommagetrennt (Schutz gegen DNS-Rebinding)")
-	repoAnlegen := fs.String("repo-anlegen", "admin", "wer per Push ein neues Repo anlegt: admin oder alle (alle nur am Einzelplatz)")
-	iso := fs.String("isolation", "container", "Mindest-Isolation für alle Jobs: container oder vm (nur Firecracker-Runner)")
-	artTage := fs.Int("artefakte-tage", 30, "Artefakte ohne expire_in verfallen nach so vielen Tagen")
-	sshAddr := fs.String("ssh", "", "Adresse für Git über SSH, z. B. :2222 (leer = aus)")
-	proxies := fs.String("proxy", "", "Netze vertrauter Reverse-Proxys (X-Forwarded-*), kommagetrennt, z. B. 172.16.0.0/12; 127.0.0.1 gilt immer")
+	addr := fs.String("addr", "127.0.0.1:7420", "listen address (POC: local only)")
+	data := fs.String("data", "data", "data directory")
+	hosts := fs.String("hosts", "", "additional allowed host names, comma-separated (protection against DNS rebinding)")
+	repoAnlegen := fs.String("create-repos", "admin", "who may create a new repo by pushing: admin or all (all only on a single-user machine)")
+	iso := fs.String("isolation", "container", "minimum isolation for all jobs: container or vm (Firecracker runners only)")
+	artTage := fs.Int("artifact-days", 30, "artifacts without expire_in expire after this many days")
+	sshAddr := fs.String("ssh", "", "address for Git over SSH, e.g. :2222 (empty = off)")
+	proxies := fs.String("proxy", "", "networks of trusted reverse proxies (X-Forwarded-*), comma-separated, e.g. 172.16.0.0/12; 127.0.0.1 is always trusted")
 	var lk ldapKonfig
-	fs.StringVar(&lk.URL, "ldap-url", "", "LDAP-Server für die Anmeldung, z. B. ldaps://ldap.firma.de (leer = aus)")
-	fs.StringVar(&lk.Basis, "ldap-basis", "", "Suchbasis, z. B. ou=people,dc=firma,dc=de")
-	fs.StringVar(&lk.Filter, "ldap-filter", "(uid=%s)", "Suchfilter, %s = Benutzername (z. B. (sAMAccountName=%s) für Active Directory)")
-	fs.StringVar(&lk.BindDN, "ldap-bind-dn", "", "Dienstkonto zum Suchen (leer = anonym)")
-	ldapPW := fs.String("ldap-bind-pw-datei", "", "Datei mit dem Passwort des Dienstkontos")
-	fs.StringVar(&lk.Gruppe, "ldap-gruppe", "", "nur Mitglieder dieser Gruppe (DN) dürfen sich anmelden")
-	fs.BoolVar(&lk.StartTLS, "ldap-starttls", false, "ldap:// mit StartTLS")
-	ldapCA := fs.String("ldap-ca", "", "PEM-Datei mit der CA des LDAP-Servers (leer = System-CAs)")
+	fs.StringVar(&lk.URL, "ldap-url", "", "LDAP server for login, e.g. ldaps://ldap.example.com (empty = off)")
+	fs.StringVar(&lk.Basis, "ldap-base", "", "search base, e.g. ou=people,dc=example,dc=com")
+	fs.StringVar(&lk.Filter, "ldap-filter", "(uid=%s)", "search filter, %s = user name (e.g. (sAMAccountName=%s) for Active Directory)")
+	fs.StringVar(&lk.BindDN, "ldap-bind-dn", "", "service account for searching (empty = anonymous)")
+	ldapPW := fs.String("ldap-bind-pw-file", "", "file with the service account password")
+	fs.StringVar(&lk.Gruppe, "ldap-group", "", "only members of this group (DN) may log in")
+	fs.BoolVar(&lk.StartTLS, "ldap-starttls", false, "ldap:// with StartTLS")
+	ldapCA := fs.String("ldap-ca", "", "PEM file with the CA of the LDAP server (empty = system CAs)")
 	var sk smtpKonfig
-	fs.StringVar(&sk.Adresse, "smtp", "", "SMTP-Server für Benachrichtigungen, z. B. mail.firma.de:587 (STARTTLS Pflicht; leer = keine Mails)")
-	fs.StringVar(&sk.Von, "smtp-von", "", "Absender der Benachrichtigungen, z. B. saga@firma.de")
-	fs.StringVar(&sk.Benutzer, "smtp-benutzer", "", "Benutzer am SMTP-Server (leer = ohne Anmeldung)")
-	smtpPW := fs.String("smtp-pw-datei", "", "Datei mit dem SMTP-Passwort")
-	intern := fs.String("intern-ziele", "", "interne Netze, die Webhooks, Spiegel und Import ansprechen dürfen, z. B. 10.20.0.0/16 (sonst gesperrt)")
-	fs.Parse(args)
+	fs.StringVar(&sk.Adresse, "smtp", "", "SMTP server for notifications, e.g. mail.example.com:587 (STARTTLS required; empty = no mails)")
+	fs.StringVar(&sk.Von, "smtp-from", "", "sender of notifications, e.g. saga@example.com")
+	fs.StringVar(&sk.Benutzer, "smtp-user", "", "user on the SMTP server (empty = no authentication)")
+	smtpPW := fs.String("smtp-pw-file", "", "file with the SMTP password")
+	intern := fs.String("internal-targets", "", "internal networks that webhooks, mirrors and import may reach, e.g. 10.20.0.0/16 (blocked otherwise)")
+	parseFlags(fs, args)
 	if lk.URL != "" {
 		if !strings.HasPrefix(lk.URL, "ldaps://") && !lk.StartTLS {
-			log.Fatal("LDAP nur verschlüsselt: ldaps:// oder -ldap-starttls")
+			log.Fatal("LDAP only encrypted: ldaps:// or -ldap-starttls")
 		}
 		if *ldapPW != "" {
 			lk.BindPW = readTokenFile(*ldapPW)
@@ -243,7 +243,7 @@ func runServer(args []string) {
 			pem, err := os.ReadFile(*ldapCA)
 			lk.CAs = x509.NewCertPool()
 			if err != nil || !lk.CAs.AppendCertsFromPEM(pem) {
-				log.Fatal("-ldap-ca nicht lesbar")
+				log.Fatal("-ldap-ca not readable")
 			}
 		}
 	}
@@ -265,25 +265,25 @@ func runServer(args []string) {
 	}
 	if lk.URL != "" {
 		s.konten.ldap = &lk
-		log.Printf("Anmeldung zusätzlich über LDAP: %s", lk.URL)
+		log.Printf("login also via LDAP: %s", lk.URL)
 	}
 	if *iso == "vm" {
 		s.mindestIso = "vm"
 	}
-	s.repoAnlegenAlle = *repoAnlegen == "alle"
+	s.repoAnlegenAlle = *repoAnlegen == "all"
 	if sk.Adresse != "" {
 		if !mailAdresse(sk.Von) {
-			log.Fatal("-smtp braucht -smtp-von mit einer gültigen Adresse")
+			log.Fatal("-smtp needs -smtp-from with a valid address")
 		}
 		if *smtpPW != "" {
 			sk.Passwort = readTokenFile(*smtpPW)
 		}
 		s.mails = make(chan mailAuftrag, 200)
 		go s.mailVersand(sk)
-		log.Printf("Benachrichtigungen per Mail über %s", sk.Adresse)
+		log.Printf("mail notifications via %s", sk.Adresse)
 	}
 	if n, err := netzListe(*intern); err != nil {
-		log.Fatalf("-intern-ziele: %v", err)
+		log.Fatalf("-internal-targets: %v", err)
 	} else {
 		interneZiele = n
 	}
@@ -294,17 +294,17 @@ func runServer(args []string) {
 	}
 	tokListe, _ := readTokens(s.tokens.path)
 	if len(tokListe) == 0 {
-		log.Printf("WARNUNG: noch kein Token – niemand kommt rein. Anlegen: saga token neu -data %s -name <name> -rollen schreiben,admin -maschine", abs)
+		log.Printf("WARNING: no token yet – nobody can get in. Create one: saga token new -data %s -name <name> -roles write,admin -machine", abs)
 	}
 	for _, e := range tokListe {
-		if slices.Contains(e.Rollen, "schreiben") && e.Besitzer == "" && !e.Maschine {
-			log.Printf("WARNUNG: Token %s (schreiben) ist niemandem zugeordnet – Pushes damit sperren Freigaben. Zuordnen: saga token zuordnen -data %s -name %s -besitzer <benutzer> | -maschine", e.Name, abs, e.Name)
+		if slices.Contains(e.Rollen, "write") && e.Besitzer == "" && !e.Maschine {
+			log.Printf("WARNING: token %s (write) is not assigned to anyone – pushes with it block approvals. Assign it: saga token assign -data %s -name %s -owner <user> | -machine", e.Name, abs, e.Name)
 		}
 		if e.Besitzer != "" && !nutzerDa(abs, e.Besitzer) {
-			log.Printf("WARNUNG: Token %s gehört Benutzer %s, den es nicht gibt – das Token gilt nicht. Entziehen: saga token entziehen -data %s -name %s", e.Name, e.Besitzer, abs, e.Name)
+			log.Printf("WARNING: token %s belongs to user %s, who does not exist – the token is not valid. Revoke it: saga token revoke -data %s -name %s", e.Name, e.Besitzer, abs, e.Name)
 		}
 	}
-	log.Printf("Saga lauscht auf http://%s  (Daten: %s)", *addr, abs)
+	log.Printf("Saga listening on http://%s  (data: %s)", *addr, abs)
 	srv := &http.Server{Addr: *addr, Handler: s.handler()}
 	// Beim Beenden zuerst die Dauerverbindungen der Runner schließen – sonst wartet
 	// Shutdown auf sie bis zur Zeitgrenze, und Fertig-Meldungen gehen in der Zeit verloren.
@@ -314,7 +314,7 @@ func runServer(args []string) {
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 		<-sig
-		log.Print("Saga wird beendet – speichere den Zustand")
+		log.Print("Saga shutting down – saving state")
 		ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 		srv.Shutdown(ctx)
 		stop()
@@ -342,7 +342,7 @@ func newServer(abs string) (*Server, error) {
 	}
 	execPath, err := exec.Command("git", "--exec-path").Output()
 	if err != nil {
-		return nil, fmt.Errorf("git nicht gefunden: %v", err)
+		return nil, fmt.Errorf("git not found: %v", err)
 	}
 	s := &Server{
 		stille:    runnerStille,
@@ -416,25 +416,26 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /runner/jobs/{id}/started", s.runnerStarted)
 	mux.HandleFunc("POST /runner/jobs/{id}/log", s.runnerLog)
 	mux.HandleFunc("POST /runner/jobs/{id}/done", s.runnerDone)
-	mux.HandleFunc("POST /runner/lebt", s.runnerLebt)
+	mux.HandleFunc("POST /runner/alive", s.runnerLebt)
+	mux.HandleFunc("POST /runner/lebt", s.runnerLebt) // alter Runner (vor der Umstellung auf Englisch)
 	mux.HandleFunc("GET /api/state", s.apiState)
 	mux.HandleFunc("GET /api/metrics", s.apiMetrics)
 	mux.HandleFunc("GET /api/events", s.apiEvents)
 	mux.HandleFunc("GET /api/jobs/{id}/log", s.apiJobLog)
 	mux.HandleFunc("GET /api/jobs/{id}", s.apiJob)
-	mux.HandleFunc("POST /api/jobs/{id}/starten", s.apiJobStarten)
-	mux.HandleFunc("POST /api/pipelines/{id}/abbrechen", s.apiLaufAbbrechen)
-	mux.HandleFunc("POST /api/jobs/{id}/wiederholen", s.apiJobWiederholen)
-	mux.HandleFunc("GET /api/jobs/{id}/artefakt", s.apiArtefakt)
-	mux.HandleFunc("GET /api/repos/{repo}/umgebungen", s.apiUmgebungen)
-	mux.HandleFunc("POST /api/repos/{repo}/laeufe", s.apiLaufStarten)
-	mux.HandleFunc("GET /api/repos/{repo}/baum", s.apiBaum)
-	mux.HandleFunc("GET /api/repos/{repo}/datei", s.apiDatei)
-	mux.HandleFunc("GET /api/repos/{repo}/historie", s.apiHistorie)
+	mux.HandleFunc("POST /api/jobs/{id}/start", s.apiJobStarten)
+	mux.HandleFunc("POST /api/pipelines/{id}/cancel", s.apiLaufAbbrechen)
+	mux.HandleFunc("POST /api/jobs/{id}/retry", s.apiJobWiederholen)
+	mux.HandleFunc("GET /api/jobs/{id}/artifact", s.apiArtefakt)
+	mux.HandleFunc("GET /api/repos/{repo}/environments", s.apiUmgebungen)
+	mux.HandleFunc("POST /api/repos/{repo}/pipelines", s.apiLaufStarten)
+	mux.HandleFunc("GET /api/repos/{repo}/tree", s.apiBaum)
+	mux.HandleFunc("GET /api/repos/{repo}/file", s.apiDatei)
+	mux.HandleFunc("GET /api/repos/{repo}/history", s.apiHistorie)
 	mux.HandleFunc("GET /api/repos/{repo}/blame", s.apiBlame)
-	mux.HandleFunc("GET /api/repos/{repo}/anbindung/{art}", s.apiAnbindung)
-	mux.HandleFunc("POST /api/repos/{repo}/anbindung/{art}", s.apiAnbindung)
-	mux.HandleFunc("DELETE /api/anbindung/{id}", s.apiAnbindungLoeschen)
+	mux.HandleFunc("GET /api/repos/{repo}/integrations/{art}", s.apiAnbindung)
+	mux.HandleFunc("POST /api/repos/{repo}/integrations/{art}", s.apiAnbindung)
+	mux.HandleFunc("DELETE /api/integrations/{id}", s.apiAnbindungLoeschen)
 	mux.HandleFunc("POST /api/import", s.apiImport)
 	mux.HandleFunc("GET /api/tokens", s.apiTokens)
 	mux.HandleFunc("POST /api/tokens", s.apiTokens)
@@ -443,11 +444,14 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/repos/{repo}/mrs", s.apiMRNeu)
 	mux.HandleFunc("GET /api/repos/{repo}/mrs/{nr}", s.apiMR)
 	mux.HandleFunc("POST /api/repos/{repo}/mrs/{nr}/{aktion}", s.apiMRAktion)
-	mux.HandleFunc("GET /api/repos/{repo}/einstellungen", s.apiEinstellungen)
-	mux.HandleFunc("PUT /api/repos/{repo}/einstellungen", s.apiEinstellungen)
-	mux.HandleFunc("GET /api/repos/{repo}/zeitplaene", s.apiZeitplaene)
-	mux.HandleFunc("POST /api/repos/{repo}/zeitplaene", s.apiZeitplanNeu)
-	mux.HandleFunc("DELETE /api/zeitplaene/{id}", s.apiZeitplanLoeschen)
+	mux.HandleFunc("GET /api/repos/{repo}/settings", s.apiEinstellungen)
+	mux.HandleFunc("PUT /api/repos/{repo}/settings", s.apiEinstellungen)
+	mux.HandleFunc("GET /api/repos/{repo}/schedules", s.apiZeitplaene)
+	mux.HandleFunc("POST /api/repos/{repo}/schedules", s.apiZeitplanNeu)
+	mux.HandleFunc("DELETE /api/schedules/{id}", s.apiZeitplanLoeschen)
+	mux.HandleFunc("POST /runner/jobs/{id}/artifact", s.runnerArtefaktHoch)
+	mux.HandleFunc("GET /runner/artifacts/{id}", s.runnerArtefaktHolen)
+	// Alte Runner-Pfade für eine Version, damit ein noch nicht aktualisierter Runner weiterläuft.
 	mux.HandleFunc("POST /runner/jobs/{id}/artefakt", s.runnerArtefaktHoch)
 	mux.HandleFunc("GET /runner/artefakte/{id}", s.runnerArtefaktHolen)
 	s.konten.routen(mux)
@@ -522,7 +526,7 @@ func (s *Server) ensureRepo(name string) error {
 		return err
 	}
 	s.mu.Lock()
-	s.publish("repo", name, "Repo angelegt")
+	s.publish("repo", name, "repo created")
 	s.mu.Unlock()
 	return nil
 }
@@ -560,7 +564,7 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if _, err := os.Stat(s.repoDir(name)); err != nil && !s.repoAnlegenAlle && !hatRolle(r, "admin") {
-		http.Error(w, "Saga: Repo "+name+" gibt es nicht – neue Repos legt admin an (erster Push mit admin-Token oder saga import)", http.StatusForbidden)
+		http.Error(w, "Saga: repo "+name+" does not exist – new repos are created by an admin (first push with an admin token or saga import)", http.StatusForbidden)
 		return
 	} else if err := s.ensureRepo(name); err != nil {
 		http.Error(w, err.Error(), 500)
@@ -570,7 +574,7 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 	isPush := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-receive-pack")
 	if isPush {
 		if frei := plattenFrei(s.dataDir); frei > 0 && frei < 512<<20 {
-			http.Error(w, "Saga: Platte fast voll – Push abgelehnt, bis wieder Platz ist", http.StatusInsufficientStorage)
+			http.Error(w, "Saga: disk almost full – push rejected until space is free again", http.StatusInsufficientStorage)
 			return
 		}
 	}
@@ -586,7 +590,7 @@ func (s *Server) gitHandler(w http.ResponseWriter, r *http.Request) {
 		defer tmp.Close()
 		n, err := io.Copy(tmp, http.MaxBytesReader(w, r.Body, 600<<20))
 		if err != nil {
-			http.Error(w, "Upload abgebrochen", 400)
+			http.Error(w, "upload aborted", 400)
 			return
 		}
 		tmp.Seek(0, io.SeekStart)
@@ -655,7 +659,7 @@ func (s *Server) nachPush(name string, before, after map[string]string, wer stri
 	s.mu.Lock()
 	for ref := range before {
 		if b, ok := strings.CutPrefix(ref, "refs/heads/"); ok && after[ref] == "" {
-			offen := slices.ContainsFunc(s.mrs, func(m *MergeRequest) bool { return m.Repo == name && m.Branch == b && m.Status == "offen" })
+			offen := slices.ContainsFunc(s.mrs, func(m *MergeRequest) bool { return m.Repo == name && m.Branch == b && m.Status == "open" })
 			if !offen {
 				delete(s.pusher, name+"/"+b)
 			}
@@ -683,7 +687,7 @@ func (s *Server) onPush(repo, ref, old, sha, wer string) {
 	}
 	now := time.Now()
 	if old == "" {
-		old = "neu"
+		old = "new"
 	} else {
 		old = old[:8]
 	}
@@ -701,14 +705,14 @@ func (s *Server) onPush(repo, ref, old, sha, wer string) {
 			}
 			p.Status = "superseded"
 			p.Finished = &now
-			s.publish("pipeline", repo, fmt.Sprintf("Lauf %s überholt von %s – abgebrochen", p.ID, sha[:8]))
+			s.publish("pipeline", repo, fmt.Sprintf("pipeline %s superseded by %s – canceled", p.ID, sha[:8]))
 		}
 	}
 	// Eine offene Landung eines älteren Stands dieses Branches ist überholt.
 	for _, id := range s.landOrder {
 		if l := s.landings[id]; l.Repo == repo && l.Branch == branch && l.offen() && l.SHA != sha {
-			s.abbrechenLauf(s.pipelines[l.PipelineID], "Branch neu gepusht")
-			s.finishLanding(l, "abgelehnt", fmt.Sprintf("Branch %s neu gepusht (%s → %s) – neu landen", branch, short8(l.SHA), sha[:8]))
+			s.abbrechenLauf(s.pipelines[l.PipelineID], "branch pushed again")
+			s.finishLanding(l, "rejected", fmt.Sprintf("branch %s pushed again (%s → %s) – land again", branch, short8(l.SHA), sha[:8]))
 		}
 	}
 	s.startRun(repo, branch, sha, plan)
@@ -751,7 +755,7 @@ func (s *Server) planeLauf(repo, sha, cfgVon string) laufPlan {
 	if parts := strings.SplitN(strings.TrimSpace(string(out)), "\x00", 2); len(parts) == 2 {
 		pl.author, pl.msg = parts[0], parts[1]
 	}
-	pl.note = "keine Pipeline im Commit (.saga-ci.yml)"
+	pl.note = "no pipeline in the commit (.saga-ci.yml)"
 	for _, d := range pipelineDateien {
 		raw, err := gitShow(dir, cfgVon, d.name)
 		if err != nil {
@@ -759,7 +763,7 @@ func (s *Server) planeLauf(repo, sha, cfgVon string) laufPlan {
 		}
 		pl.datei, pl.note = d.name, ""
 		if len(raw) > 64<<10 {
-			pl.note = d.name + " größer als 64 KB"
+			pl.note = d.name + " larger than 64 KB"
 			break
 		}
 		k, err := leseKonfigMit(raw, d.format, func(pfad string) ([]byte, error) { return gitShow(dir, cfgVon, pfad) })
@@ -938,7 +942,7 @@ func (s *Server) dispatchRunde(nurLanden bool) bool {
 		if gerr != nil {
 			now := time.Now()
 			j.Status, j.ExitCode, j.Finished = "failed", 1, &now
-			s.appendLog(j.ID, []byte("■ Secrets nicht lesbar: "+gerr.Error()+"\n"))
+			s.appendLog(j.ID, []byte("■ secrets not readable: "+gerr.Error()+"\n"))
 			s.fortschreiten(s.pipelines[j.PipelineID])
 			continue
 		}
@@ -956,7 +960,7 @@ func (s *Server) dispatchRunde(nurLanden bool) bool {
 			j.slot = true
 			j.logBytes = 0
 			if j.Attempt > 1 {
-				s.appendLog(j.ID, []byte(fmt.Sprintf("\n── Versuch %d (Job wurde neu eingereiht) ──\n", j.Attempt)))
+				s.appendLog(j.ID, []byte(fmt.Sprintf("\n── attempt %d (job was requeued) ──\n", j.Attempt)))
 			}
 		default:
 			return false
@@ -995,7 +999,7 @@ func (s *Server) updatePipeline(p *Pipeline) {
 	if blockiert && !failed {
 		if p.Status != "manual" {
 			p.Status = "manual"
-			s.publish("pipeline", p.Repo, fmt.Sprintf("Lauf %s (%s, %s) wartet auf einen Start per Hand", p.ID, p.Ref, short8(p.SHA)))
+			s.publish("pipeline", p.Repo, fmt.Sprintf("pipeline %s (%s, %s) waits for a manual start", p.ID, p.Ref, short8(p.SHA)))
 		}
 		return
 	}
@@ -1005,7 +1009,7 @@ func (s *Server) updatePipeline(p *Pipeline) {
 	if failed {
 		p.Status = "failed"
 	}
-	s.publish("pipeline", p.Repo, fmt.Sprintf("Lauf %s (%s, %s): %s nach %d ms",
+	s.publish("pipeline", p.Repo, fmt.Sprintf("pipeline %s (%s, %s): %s after %d ms",
 		p.ID, p.Ref, short8(p.SHA), p.Status, now.Sub(p.Created).Milliseconds()))
 	if failed && p.Ref == landTarget {
 		var rot []string
@@ -1014,7 +1018,7 @@ func (s *Server) updatePipeline(p *Pipeline) {
 				rot = append(rot, j.Name)
 			}
 		}
-		s.mailen(p.Repo, "main ist rot", fmt.Sprintf("Lauf %s auf main (%s, %s von %s) ist rot.\nRote Jobs: %s\n",
+		s.mailen(p.Repo, "main failed", fmt.Sprintf("pipeline %s on main (%s, %s by %s) failed.\nFailed jobs: %s\n",
 			p.ID, short8(p.SHA), p.Message, p.Author, strings.Join(rot, ", ")))
 	}
 }
@@ -1026,15 +1030,23 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 	slots, _ := strconv.Atoi(r.URL.Query().Get("slots"))
 	fl, ok := w.(http.Flusher)
 	if name == "" || slots < 1 || !ok {
-		http.Error(w, "name und slots nötig", 400)
+		http.Error(w, "name and slots required", 400)
 		return
 	}
+	q := r.URL.Query()
+	// Ein Runner von vor der Umstellung auf Englisch schickt lebt= und ohne_tags= und
+	// erwartet die alten Feldnamen in den Nachrichten.
+	altRunner := q.Has("lebt")
+	untagged := q.Get("untagged")
+	if !q.Has("untagged") {
+		untagged = q.Get("ohne_tags")
+	}
 	ri := &RunnerInfo{Name: name, Slots: slots, Connected: time.Now(), LastSeen: time.Now(), ch: make(chan runnerMsg, 256),
-		herzschlag: r.URL.Query().Get("lebt") == "1", Executor: r.URL.Query().Get("executor"), OhneTags: r.URL.Query().Get("ohne_tags") != "0"}
+		herzschlag: q.Get("alive") == "1" || q.Get("lebt") == "1", Executor: q.Get("executor"), OhneTags: untagged != "0"}
 	if ri.Executor == "" {
 		ri.Executor = "container"
 	}
-	ri.Docker = r.URL.Query().Get("docker")
+	ri.Docker = strings.ReplaceAll(q.Get("docker"), "privilegiert", "privileged")
 	ri.Branches = r.URL.Query().Get("branches") == "1"
 	for _, t := range strings.Split(r.URL.Query().Get("tags"), ",") {
 		if t = strings.TrimSpace(t); t != "" {
@@ -1042,14 +1054,14 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ri.token = r.Header.Get("X-Saga-Token")
-	ri.NurBranches = r.Header.Get("X-Saga-Nur-Branches") == "1"
+	ri.NurBranches = r.Header.Get("X-Saga-Branches-Only") == "1"
 	s.mu.Lock()
 	if alt := s.runners[name]; alt != nil {
 		// Derselbe Runner meldet sich neu, bevor die alte Verbindung als tot erkannt ist.
 		// Ein anderes Token darf den Namen nicht übernehmen (sonst ließe sich ein Runner verdrängen).
 		if alt.token != ri.token {
 			s.mu.Unlock()
-			http.Error(w, "Runner-Name "+name+" ist mit einem anderen Token verbunden", http.StatusConflict)
+			http.Error(w, "runner name "+name+" is connected with a different token", http.StatusConflict)
 			return
 		}
 		s.requeueRunner(name)
@@ -1057,15 +1069,22 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 	s.runners[name] = ri
 	dz := ""
 	if ri.Docker != "" {
-		dz = ", Docker-Zugang " + ri.Docker
+		dz = ", Docker access " + ri.Docker
 	}
-	s.publish("runner", "", fmt.Sprintf("Runner %s verbunden (%d Plätze, %s%s%s)", name, slots, ri.Executor, tagText(ri.Tags), dz))
+	s.publish("runner", "", fmt.Sprintf("runner %s connected (%d slots, %s%s%s)", name, slots, ri.Executor, tagText(ri.Tags), dz))
 	s.dispatch()
 	s.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	enc := json.NewEncoder(w)
-	enc.Encode(runnerMsg{Type: "ping"})
+	senden := func(m runnerMsg) {
+		if altRunner {
+			w.Write(append(runnerAltJSON(m), '\n'))
+			return
+		}
+		enc.Encode(m)
+	}
+	senden(runnerMsg{Type: "ping"})
 	fl.Flush()
 	s.mu.Lock()
 	stille := s.stille
@@ -1077,7 +1096,7 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 		if s.runners[name] == ri {
 			delete(s.runners, name)
 			s.requeueRunner(name)
-			s.publish("runner", "", fmt.Sprintf("Runner %s %s – seine Jobs zurück in die Warteschlange", name, grund))
+			s.publish("runner", "", fmt.Sprintf("runner %s %s – its jobs go back to the queue", name, grund))
 			s.dispatch()
 			s.markDirty()
 		}
@@ -1086,23 +1105,23 @@ func (s *Server) runnerConnect(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case m := <-ri.ch:
-			enc.Encode(m)
+			senden(m)
 			fl.Flush()
 		case <-tick.C:
 			s.mu.Lock()
 			still := ri.herzschlag && time.Since(ri.LastSeen) > s.stille
 			s.mu.Unlock()
 			if still {
-				trennen(fmt.Sprintf("antwortet seit %d s nicht", int(stille.Seconds())))
+				trennen(fmt.Sprintf("not responding for %d s", int(stille.Seconds())))
 				return
 			}
-			enc.Encode(runnerMsg{Type: "ping"})
+			senden(runnerMsg{Type: "ping"})
 			fl.Flush()
 		case <-r.Context().Done():
-			trennen("getrennt")
+			trennen("disconnected")
 			return
 		case <-s.halt:
-			trennen("getrennt (Server wird beendet)")
+			trennen("disconnected (server shutting down)")
 			return
 		}
 	}
@@ -1168,11 +1187,14 @@ func (s *Server) runnerStarted(w http.ResponseWriter, r *http.Request) {
 	j.Started = &now
 	j.StartMs = now.Sub(j.Queued).Milliseconds()
 	j.Sandbox = body.Sandbox
+	if j.Sandbox == "kalt" { // alter Runner
+		j.Sandbox = "cold"
+	}
 	extra := ""
 	if j.Sandbox != "" {
-		extra = ", Sandbox " + j.Sandbox
+		extra = ", sandbox " + j.Sandbox
 	}
-	s.publish("job", j.Repo, fmt.Sprintf("Job %s (%s) läuft auf %s – Start nach %d ms%s", j.Name, j.ID, j.Runner, j.StartMs, extra))
+	s.publish("job", j.Repo, fmt.Sprintf("job %s (%s) running on %s – started after %d ms%s", j.Name, j.ID, j.Runner, j.StartMs, extra))
 	s.markDirty()
 }
 
@@ -1201,7 +1223,7 @@ func (s *Server) runnerLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if j.logBytes+int64(len(chunk)) > maxLog {
-		chunk = append(chunk[:maxLog-j.logBytes], []byte("\n■ Log bei 5 MB gekürzt – weitere Ausgabe wird verworfen\n")...)
+		chunk = append(chunk[:maxLog-j.logBytes], []byte("\n■ log truncated at 5 MB – further output is discarded\n")...)
 	}
 	j.logBytes += int64(len(chunk))
 	s.appendLog(id, chunk)
@@ -1247,8 +1269,8 @@ func (s *Server) runnerDone(w http.ResponseWriter, r *http.Request) {
 			s.dispatch()
 			s.mu.Unlock()
 		})
-		s.appendLog(j.ID, []byte(fmt.Sprintf("\n■ Störung beim Runner (kein Testergebnis) – Job wird in %d s neu eingereiht (Versuch %d von %d)\n", int(pause.Seconds()), j.Attempt, maxStoerungen)))
-		s.publish("job", j.Repo, fmt.Sprintf("Job %s (%s): Störung beim Runner – neu eingereiht", j.Name, j.ID))
+		s.appendLog(j.ID, []byte(fmt.Sprintf("\n■ infrastructure error on the runner (no test result) – job is requeued in %d s (attempt %d of %d)\n", int(pause.Seconds()), j.Attempt, maxStoerungen)))
+		s.publish("job", j.Repo, fmt.Sprintf("job %s (%s): infrastructure error on the runner – requeued", j.Name, j.ID))
 		s.dispatch()
 		s.markDirty()
 		return
@@ -1264,7 +1286,7 @@ func (s *Server) runnerDone(w http.ResponseWriter, r *http.Request) {
 		if body.Exit != 0 {
 			j.Status = "failed"
 		}
-		s.publish("job", j.Repo, fmt.Sprintf("Job %s (%s): %s nach %d ms", j.Name, j.ID, j.Status, j.DurationMs))
+		s.publish("job", j.Repo, fmt.Sprintf("job %s (%s): %s after %d ms", j.Name, j.ID, j.Status, j.DurationMs))
 		s.deploymentFesthalten(j)
 		s.fortschreiten(s.pipelines[j.PipelineID])
 	}
@@ -1303,7 +1325,7 @@ func (s *Server) publish(typ, repo, text string) {
 func sseStart(w http.ResponseWriter) (http.Flusher, bool) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "kein Streaming", 500)
+		http.Error(w, "streaming not supported", 500)
 		return nil, false
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -1333,7 +1355,7 @@ func (s *Server) apiEvents(w http.ResponseWriter, r *http.Request) {
 		delete(s.evSubs, ch)
 		s.mu.Unlock()
 	}()
-	fmt.Fprint(w, ": verbunden\n\n")
+	fmt.Fprint(w, ": connected\n\n")
 	fl.Flush()
 	for {
 		select {
@@ -1462,11 +1484,11 @@ type savedState struct {
 	Pipelines map[string]*Pipeline        `json:"pipelines"`
 	Jobs      map[string]*Job             `json:"jobs"`
 	Deploys   []*Deployment               `json:"deployments,omitempty"`
-	Plaene    []*Zeitplan                 `json:"zeitplaene,omitempty"`
+	Plaene    []*Zeitplan                 `json:"schedules,omitempty"`
 	MRs       []*MergeRequest             `json:"mrs,omitempty"`
 	Webhooks  []*Webhook                  `json:"webhooks,omitempty"`
-	Spiegel   []*Spiegel                  `json:"spiegel,omitempty"`
-	Regeln    map[string]*RepoEinstellung `json:"einstellungen,omitempty"`
+	Spiegel   []*Spiegel                  `json:"mirrors,omitempty"`
+	Regeln    map[string]*RepoEinstellung `json:"settings,omitempty"`
 	Pusher    map[string][]string         `json:"pusher,omitempty"`
 }
 
@@ -1513,7 +1535,7 @@ func (s *Server) save() {
 		err = os.Rename(tmp, filepath.Join(s.dataDir, "state.json"))
 	}
 	if err != nil {
-		log.Printf("FEHLER: Zustand nicht gespeichert: %v", err)
+		log.Printf("ERROR: state not saved: %v", err)
 	}
 }
 
@@ -1533,7 +1555,7 @@ func writeSynced(path string, b []byte) error {
 
 func (s *Server) load() {
 	path := filepath.Join(s.dataDir, "state.json")
-	b, err := os.ReadFile(path)
+	b, err := leseDaten(path) // bildet Schlüssel und Status von vor der Umstellung auf Englisch ab
 	if err != nil {
 		return
 	}
@@ -1542,7 +1564,7 @@ func (s *Server) load() {
 		// Nicht stillschweigend leer starten: Datei aufheben und laut melden.
 		bad := path + ".kaputt-" + time.Now().Format("20060102-150405")
 		os.Rename(path, bad)
-		log.Printf("WARNUNG: state.json nicht lesbar, aufgehoben als %s – Läufe werden aus den Repos nachgeholt", bad)
+		log.Printf("WARNING: state.json not readable, kept as %s – pipelines are recovered from the repos", bad)
 		return
 	}
 	s.seq, s.nextID, s.order, s.jobOrder, s.pipelines, s.jobs = st.Seq, st.NextID, st.Order, st.JobOrder, st.Pipelines, st.Jobs
@@ -1615,7 +1637,7 @@ func (s *Server) reconcile() {
 				s.nextID++
 			}
 			s.mu.Lock()
-			s.publish("pipeline", repo, fmt.Sprintf("Lauf für %s@%s fehlte nach Neustart – wird nachgeholt", branch, heads[ref][:8]))
+			s.publish("pipeline", repo, fmt.Sprintf("pipeline for %s@%s missing after restart – recovering", branch, heads[ref][:8]))
 			s.mu.Unlock()
 			s.onPush(repo, ref, heads[ref], heads[ref], "")
 		}
@@ -1633,9 +1655,9 @@ func (s *Server) waechter() {
 		// Volle Platte: Pushes und Logs scheitern dann still – lieber vorher laut werden.
 		if frei := plattenFrei(s.dataDir); frei > 0 && frei < 2<<30 && time.Since(gewarnt) > 10*time.Minute {
 			gewarnt = time.Now()
-			log.Printf("WARNUNG: nur noch %d MB frei für %s", frei>>20, s.dataDir)
+			log.Printf("WARNING: only %d MB free for %s", frei>>20, s.dataDir)
 			s.mu.Lock()
-			s.publish("warnung", "", fmt.Sprintf("Platte fast voll: nur noch %d MB frei – Pushes und Logs können scheitern", frei>>20))
+			s.publish("warning", "", fmt.Sprintf("disk almost full: only %d MB free – pushes and logs may fail", frei>>20))
 			s.mu.Unlock()
 		}
 	}
@@ -1650,7 +1672,7 @@ func (s *Server) aufraeumen(behalte int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if n := s.artefakteVerfallen(time.Now()); n > 0 {
-		s.publish("betrieb", "", fmt.Sprintf("%d abgelaufene Artefakte gelöscht", n))
+		s.publish("ops", "", fmt.Sprintf("%d expired artifacts deleted", n))
 	}
 	geschuetzt := map[string]bool{}
 	for _, l := range s.landings {
@@ -1705,7 +1727,7 @@ func (s *Server) aufraeumen(behalte int) {
 		return
 	}
 	s.order = slices.DeleteFunc(s.order, func(id string) bool { return weg[id] })
-	s.publish("betrieb", "", fmt.Sprintf("%d alte Läufe aufgeräumt", len(weg)))
+	s.publish("ops", "", fmt.Sprintf("%d old pipelines cleaned up", len(weg)))
 	s.markDirty()
 }
 
@@ -1732,8 +1754,8 @@ func (s *Server) pruefeVerschollene(jetzt time.Time) {
 				ri.Busy--
 			}
 		}
-		s.appendLog(j.ID, []byte("\n■ Keine Rückmeldung vom Runner über die Zeitgrenze hinaus – als rot gewertet\n"))
-		s.publish("job", j.Repo, fmt.Sprintf("Job %s (%s): keine Rückmeldung vom Runner – rot", j.Name, j.ID))
+		s.appendLog(j.ID, []byte("\n■ no response from the runner beyond the timeout – counted as failed\n"))
+		s.publish("job", j.Repo, fmt.Sprintf("job %s (%s): no response from the runner – failed", j.Name, j.ID))
 		s.updatePipeline(s.pipelines[j.PipelineID])
 	}
 	s.dispatch()

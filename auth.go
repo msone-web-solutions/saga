@@ -34,22 +34,22 @@ import (
 // sieht man genau einmal, beim Anlegen. Git meldet sich per Basic Auth an
 // (Benutzername egal, Passwort = Token), alles andere per Bearer-Header.
 
-var rollen = []string{"lesen", "schreiben", "runner", "admin"}
+var rollen = []string{"read", "write", "runner", "admin"}
 
 type tokenEintrag struct {
 	Name   string   `json:"name"`
-	Rollen []string `json:"rollen"`
+	Rollen []string `json:"roles"`
 	Repos  []string `json:"repos,omitempty"` // leer = alle Repos
 	// Besitzer: Benutzer, dem das Token gehört. Pushes damit zählen als seine –
 	// er kann einen Merge-Request mit seinen Commits nicht selbst freigeben.
-	Besitzer string `json:"besitzer,omitempty"`
+	Besitzer string `json:"owner,omitempty"`
 	// NurBranches (Runner-Tokens): Runner mit diesem Token bekommen nie vertraute Jobs
 	// (main, Tags) und damit weder Secrets noch Docker-Zugang.
-	NurBranches bool `json:"nur_branches,omitempty"`
+	NurBranches bool `json:"branches_only,omitempty"`
 	// Maschine: Token eines Agenten oder Skripts – ausdrücklich keiner Person zugeordnet.
-	Maschine bool      `json:"maschine,omitempty"`
+	Maschine bool      `json:"machine,omitempty"`
 	Hash     string    `json:"hash"`
-	Erstellt time.Time `json:"erstellt"`
+	Erstellt time.Time `json:"created"`
 }
 
 type tokenStore struct {
@@ -66,7 +66,7 @@ func tokenHash(tok string) string {
 }
 
 func readTokens(path string) ([]tokenEintrag, error) {
-	b, err := os.ReadFile(path)
+	b, err := leseDaten(path) // alte Schlüssel und Rollen (lesen, schreiben) werden umgeschrieben
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -75,7 +75,7 @@ func readTokens(path string) ([]tokenEintrag, error) {
 	}
 	var list []tokenEintrag
 	if err := json.Unmarshal(b, &list); err != nil {
-		return nil, fmt.Errorf("%s nicht lesbar: %v", path, err)
+		return nil, fmt.Errorf("%s: cannot read: %v", path, err)
 	}
 	return list, nil
 }
@@ -116,8 +116,8 @@ func (e tokenEintrag) darf(rolle string) bool {
 	switch rolle {
 	case "git-lesen": // clone/fetch: alle Rollen, auch der Runner, der den Quellstand holt
 		return len(e.Rollen) > 0
-	case "lesen":
-		return slices.Contains(e.Rollen, "lesen") || slices.Contains(e.Rollen, "schreiben")
+	case "read":
+		return slices.Contains(e.Rollen, "read") || slices.Contains(e.Rollen, "write")
 	}
 	return slices.Contains(e.Rollen, rolle)
 }
@@ -158,13 +158,13 @@ func rolleFuer(r *http.Request) string {
 		return "runner"
 	case strings.HasPrefix(p, "/git/"):
 		if strings.HasSuffix(p, "/git-receive-pack") || r.URL.Query().Get("service") == "git-receive-pack" {
-			return "schreiben"
+			return "write"
 		}
 		return "git-lesen"
 	case r.Method != http.MethodGet && r.Method != http.MethodHead:
-		return "schreiben"
+		return "write"
 	default:
-		return "lesen"
+		return "read"
 	}
 }
 
@@ -173,7 +173,7 @@ type ctxKey struct{}
 func (s *Server) anmeldung(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.erlaubterHost(r.Host) {
-			http.Error(w, "unbekannter Host", http.StatusMisdirectedRequest)
+			http.Error(w, "unknown host", http.StatusMisdirectedRequest)
 			return
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -203,21 +203,21 @@ func (s *Server) anmeldung(next http.Handler) http.Handler {
 				// Basic-Aufforderung: git fragt dann nach Zugangsdaten.
 				w.Header().Set("WWW-Authenticate", `Basic realm="Saga", charset="UTF-8"`)
 			}
-			http.Error(w, "Anmeldung nötig: Token als Passwort (git) oder als Bearer-Header, im Browser über /anmelden", http.StatusUnauthorized)
+			http.Error(w, "login required: token as password (git) or as bearer header, in the browser via /login", http.StatusUnauthorized)
 			return
 		}
 		if len(e.Repos) > 0 {
 			repo, ok := repoAusPfad(r.URL.Path)
 			if !ok || !slices.Contains(e.Repos, repo) {
-				http.Error(w, fmt.Sprintf("Token %q gilt nur für: %s", e.Name, strings.Join(e.Repos, ", ")), http.StatusForbidden)
+				http.Error(w, fmt.Sprintf("token %q is only valid for: %s", e.Name, strings.Join(e.Repos, ", ")), http.StatusForbidden)
 				return
 			}
 		}
 		if rolle := rolleFuer(r); !e.darf(rolle) {
 			if rolle == "git-lesen" {
-				rolle = "lesen"
+				rolle = "read"
 			}
-			http.Error(w, fmt.Sprintf("Token %q fehlt die Rolle %q", e.Name, rolle), http.StatusForbidden)
+			http.Error(w, fmt.Sprintf("token %q lacks role %q", e.Name, rolle), http.StatusForbidden)
 			return
 		}
 		r.Header.Del("Authorization") // nicht an git-http-backend weiterreichen
@@ -225,8 +225,8 @@ func (s *Server) anmeldung(next http.Handler) http.Handler {
 		r.Header.Set("X-Saga-Rollen", strings.Join(e.Rollen, ","))
 		person, nurBranches := e.Name, ""
 		if e.Besitzer != "" {
-			person = "nutzer:" + e.Besitzer
-		} else if !e.Maschine && slices.Contains(e.Rollen, "schreiben") {
+			person = "user:" + e.Besitzer
+		} else if !e.Maschine && slices.Contains(e.Rollen, "write") {
 			// Altbestand ohne Zuordnung: Dahinter kann jeder stecken – Pushes damit sperren
 			// Freigaben (fail closed), bis das Token zugeordnet ist.
 			person = unzugeordnet + e.Name
@@ -235,7 +235,7 @@ func (s *Server) anmeldung(next http.Handler) http.Handler {
 			nurBranches = "1"
 		}
 		r.Header.Set("X-Saga-Person", person)
-		r.Header.Set("X-Saga-Nur-Branches", nurBranches)
+		r.Header.Set("X-Saga-Branches-Only", nurBranches)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -245,28 +245,28 @@ func (s *Server) anmeldung(next http.Handler) http.Handler {
 // Schreibende Aufrufe brauchen das CSRF-Token der Sitzung.
 func (s *Server) alsMensch(w http.ResponseWriter, r *http.Request, si *sitzung, n nutzer, next http.Handler) {
 	if strings.HasPrefix(r.URL.Path, "/runner/") || strings.HasPrefix(r.URL.Path, "/git/") {
-		http.Error(w, "Git und Runner nur mit Token", http.StatusForbidden)
+		http.Error(w, "git and runner need a token", http.StatusForbidden)
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Saga-CSRF")), []byte(si.CSRF)) != 1 {
-			http.Error(w, "CSRF-Token fehlt oder ist falsch", http.StatusForbidden)
+			http.Error(w, "CSRF token missing or wrong", http.StatusForbidden)
 			return
 		}
 	}
-	rs := []string{"lesen", "schreiben"}
+	rs := []string{"read", "write"}
 	if n.Admin {
 		rs = append(rs, "admin")
 	}
-	if rolle := rolleFuer(r); rolle != "lesen" && rolle != "schreiben" && !slices.Contains(rs, rolle) {
-		http.Error(w, fmt.Sprintf("Benutzer %q fehlt die Rolle %q", n.Name, rolle), http.StatusForbidden)
+	if rolle := rolleFuer(r); rolle != "read" && rolle != "write" && !slices.Contains(rs, rolle) {
+		http.Error(w, fmt.Sprintf("user %q lacks role %q", n.Name, rolle), http.StatusForbidden)
 		return
 	}
 	r.Header.Del("Authorization")
-	r.Header.Set("X-Saga-Token", "nutzer:"+n.Name)
+	r.Header.Set("X-Saga-Token", "user:"+n.Name)
 	r.Header.Set("X-Saga-Rollen", strings.Join(rs, ","))
-	r.Header.Set("X-Saga-Person", "nutzer:"+n.Name)
-	r.Header.Del("X-Saga-Nur-Branches")
+	r.Header.Set("X-Saga-Person", "user:"+n.Name)
+	r.Header.Del("X-Saga-Branches-Only")
 	next.ServeHTTP(w, r)
 }
 
@@ -293,13 +293,13 @@ func hatRolle(r *http.Request, rolle string) bool {
 
 // nutzerDa: gibt es den Benutzer im Datenordner?
 func nutzerDa(data, name string) bool {
-	l, err := readNutzer(filepath.Join(data, "nutzer.json"))
+	l, err := readNutzer(filepath.Join(data, "users.json"))
 	return err == nil && slices.ContainsFunc(l, func(n nutzer) bool { return n.Name == name })
 }
 
 // wer liefert den Namen des angemeldeten Tokens (für Ereignisse und Landungen).
 // unzugeordnet: Präfix für Pushes mit Schreib-Tokens ohne Besitzer und ohne -maschine.
-const unzugeordnet = "unzugeordnet:"
+const unzugeordnet = "unassigned:"
 
 func wer(r *http.Request) string {
 	return r.Header.Get("X-Saga-Token")
@@ -339,19 +339,20 @@ func writeTokens(path string, list []tokenEintrag) error {
 
 func runToken(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Aufruf: saga token neu|liste|zuordnen|entziehen [-data ordner] …")
+		fmt.Fprintln(os.Stderr, "usage: saga token new|list|assign|revoke [-data dir] …")
 		os.Exit(2)
 	}
+	args[0] = subcommand(args[0])
 	fs := flag.NewFlagSet("token "+args[0], flag.ExitOnError)
-	data := fs.String("data", "data", "Datenordner des Servers")
-	name := fs.String("name", "", "Name des Tokens (z. B. marcel, brokkr, runner-mac)")
-	rolleArg := fs.String("rollen", "schreiben", "Rollen, kommagetrennt: lesen, schreiben, runner, admin")
-	repoArg := fs.String("repos", "", "nur diese Repos, kommagetrennt (leer = alle)")
-	datei := fs.String("datei", "", "Token in diese Datei schreiben (0600) statt auszugeben")
-	besitzer := fs.String("besitzer", "", "Benutzer, dem das Token gehört (seine Pushes zählen bei Freigaben als eigene)")
-	maschine := fs.Bool("maschine", false, "Token eines Agenten oder Skripts (keiner Person zugeordnet)")
-	nurBranches := fs.Bool("nur-branches", false, "Runner-Token: nie vertraute Jobs (main, Tags), also keine Secrets, kein Docker-Zugang")
-	fs.Parse(args[1:])
+	data := fs.String("data", "data", "data directory of the server")
+	name := fs.String("name", "", "token name (e.g. marcel, brokkr, runner-mac)")
+	rolleArg := fs.String("roles", "write", "roles, comma-separated: read, write, runner, admin")
+	repoArg := fs.String("repos", "", "only these repos, comma-separated (empty = all)")
+	datei := fs.String("file", "", "write the token to this file (0600) instead of printing it")
+	besitzer := fs.String("owner", "", "user who owns the token (their pushes count as their own for approvals)")
+	maschine := fs.Bool("machine", false, "token of an agent or script (not assigned to a person)")
+	nurBranches := fs.Bool("branches-only", false, "runner token: never trusted jobs (main, tags), so no secrets, no Docker access")
+	parseFlags(fs, args[1:])
 	path := filepath.Join(*data, "tokens.json")
 	list, err := readTokens(path)
 	if err != nil {
@@ -359,13 +360,13 @@ func runToken(args []string) {
 		os.Exit(1)
 	}
 	switch args[0] {
-	case "zuordnen":
+	case "assign":
 		if *name == "" || (*besitzer == "") == !*maschine || (*besitzer != "" && !repoName.MatchString(*besitzer)) {
-			fmt.Fprintln(os.Stderr, "Aufruf: saga token zuordnen -name N (-besitzer <benutzer> | -maschine)")
+			fmt.Fprintln(os.Stderr, "usage: saga token assign -name N (-owner <user> | -machine)")
 			os.Exit(2)
 		}
 		if *besitzer != "" && !nutzerDa(*data, *besitzer) {
-			fmt.Fprintf(os.Stderr, "Benutzer %q gibt es nicht – erst anlegen (LDAP: einmal anmelden)\n", *besitzer)
+			fmt.Fprintf(os.Stderr, "user %q does not exist – create it first (LDAP: log in once)\n", *besitzer)
 			os.Exit(2)
 		}
 		gefunden := false
@@ -375,24 +376,24 @@ func runToken(args []string) {
 			}
 		}
 		if !gefunden {
-			fmt.Fprintf(os.Stderr, "Token %s gibt es nicht\n", *name)
+			fmt.Fprintf(os.Stderr, "token %s does not exist\n", *name)
 			os.Exit(1)
 		}
 		if err := writeTokens(path, list); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		fmt.Printf("Token %s zugeordnet\n", *name)
-	case "neu":
+		fmt.Printf("token %s assigned\n", *name)
+	case "new":
 		if !repoName.MatchString(*name) {
-			fmt.Fprintln(os.Stderr, "-name fehlt oder ist ungültig")
+			fmt.Fprintln(os.Stderr, "-name missing or invalid")
 			os.Exit(2)
 		}
 		var rs []string
 		for _, r := range strings.Split(*rolleArg, ",") {
 			r = strings.TrimSpace(r)
 			if !slices.Contains(rollen, r) {
-				fmt.Fprintf(os.Stderr, "unbekannte Rolle %q (erlaubt: %s)\n", r, strings.Join(rollen, ", "))
+				fmt.Fprintf(os.Stderr, "unknown role %q (allowed: %s)\n", r, strings.Join(rollen, ", "))
 				os.Exit(2)
 			}
 			rs = append(rs, r)
@@ -404,26 +405,26 @@ func runToken(args []string) {
 		for _, r := range strings.Split(*repoArg, ",") {
 			if r = strings.TrimSpace(r); r != "" {
 				if !repoName.MatchString(r) {
-					fmt.Fprintf(os.Stderr, "ungültiger Repo-Name %q\n", r)
+					fmt.Fprintf(os.Stderr, "invalid repo name %q\n", r)
 					os.Exit(2)
 				}
 				repos = append(repos, r)
 			}
 		}
 		if *besitzer != "" && !repoName.MatchString(*besitzer) {
-			fmt.Fprintln(os.Stderr, "ungültiger Besitzer")
+			fmt.Fprintln(os.Stderr, "invalid owner")
 			os.Exit(2)
 		}
 		// Nur für bestehende Benutzer: Ein Token für einen Namen, den es (noch) nicht gibt,
 		// würde später einem anderen gehören, der so heißt.
 		if *besitzer != "" && !nutzerDa(*data, *besitzer) {
-			fmt.Fprintf(os.Stderr, "Benutzer %q gibt es nicht – erst anlegen (LDAP: einmal anmelden)\n", *besitzer)
+			fmt.Fprintf(os.Stderr, "user %q does not exist – create it first (LDAP: log in once)\n", *besitzer)
 			os.Exit(2)
 		}
 		// Wer schreiben darf, pusht: Saga muss wissen, ob dahinter ein Benutzer steht –
 		// sonst könnte er eigene Commits im Browser selbst freigeben.
-		if slices.Contains(rs, "schreiben") && (*besitzer == "") == !*maschine {
-			fmt.Fprintln(os.Stderr, "Token mit Rolle schreiben: entweder -besitzer <benutzer> (persönliches Token) oder -maschine (Agent, Skript)")
+		if slices.Contains(rs, "write") && (*besitzer == "") == !*maschine {
+			fmt.Fprintln(os.Stderr, "token with role write: either -owner <user> (personal token) or -machine (agent, script)")
 			os.Exit(2)
 		}
 		list = append(list, tokenEintrag{Name: *name, Rollen: rs, Repos: repos, Hash: tokenHash(tok), Erstellt: time.Now().UTC(),
@@ -440,33 +441,33 @@ func runToken(args []string) {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
-			fmt.Printf("Token %q (%s) angelegt und in %s abgelegt\n", *name, strings.Join(rs, ", "), *datei)
+			fmt.Printf("token %q (%s) created and stored in %s\n", *name, strings.Join(rs, ", "), *datei)
 		} else {
 			fmt.Println(tok)
-			fmt.Fprintf(os.Stderr, "Token %q (%s) angelegt – wird nur jetzt angezeigt\n", *name, strings.Join(rs, ", "))
+			fmt.Fprintf(os.Stderr, "token %q (%s) created – shown only now\n", *name, strings.Join(rs, ", "))
 		}
-	case "liste":
+	case "list":
 		for _, e := range list {
-			repos := "alle Repos"
+			repos := "all repos"
 			if len(e.Repos) > 0 {
 				repos = strings.Join(e.Repos, ", ")
 			}
-			fmt.Printf("%-20s %-26s %-24s angelegt %s\n", e.Name, strings.Join(e.Rollen, ", "), repos, e.Erstellt.Local().Format("02.01.2006 15:04"))
+			fmt.Printf("%-20s %-26s %-24s created %s\n", e.Name, strings.Join(e.Rollen, ", "), repos, e.Erstellt.Local().Format("2006-01-02 15:04"))
 		}
-	case "entziehen":
+	case "revoke":
 		n := len(list)
 		list = slices.DeleteFunc(list, func(e tokenEintrag) bool { return e.Name == *name })
 		if len(list) == n {
-			fmt.Fprintf(os.Stderr, "kein Token %q\n", *name)
+			fmt.Fprintf(os.Stderr, "no token %q\n", *name)
 			os.Exit(1)
 		}
 		if err := writeTokens(path, list); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		fmt.Printf("Token %q entzogen – gilt ab sofort nicht mehr\n", *name)
+		fmt.Printf("token %q revoked – no longer valid\n", *name)
 	default:
-		fmt.Fprintln(os.Stderr, "unbekannt:", args[0])
+		fmt.Fprintln(os.Stderr, "unknown subcommand:", args[0])
 		os.Exit(2)
 	}
 }

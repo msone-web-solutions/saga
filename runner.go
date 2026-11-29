@@ -42,32 +42,32 @@ type runner struct {
 func runRunner(args []string) {
 	host, _ := os.Hostname()
 	fs := flag.NewFlagSet("runner", flag.ExitOnError)
-	server := fs.String("server", "http://127.0.0.1:7420", "Adresse des Servers")
-	name := fs.String("name", strings.Split(host, ".")[0], "Name des Runners")
-	slots := fs.Int("slots", max(2, runtime.NumCPU()/2), "parallele Jobs")
-	work := fs.String("work", "data/runner", "Arbeitsordner")
-	warm := fs.Int("warm", 4, "vorgehaltene warme Sandboxes je Repo und Image (0 = aus)")
-	tokenDatei := fs.String("token-datei", "", "Datei mit dem Runner-Token (Rolle runner); sonst SAGA_TOKEN")
-	images := fs.String("images", "images", "Ordner mit den Saga-Images (ausgang)")
-	tags := fs.String("tags", "", "Tags dieses Runners, kommagetrennt (z. B. docker,ansible) – Jobs mit tags laufen nur auf passenden Runnern")
-	executor := fs.String("executor", "container", "Ausführung: container (Docker, abgeschottet) oder firecracker (microVM je Job)")
-	ohneTags := fs.Bool("ohne-tags", true, "auch Jobs ohne tags annehmen (Standard: ja, mit Docker-Zugang: nein)")
-	socket := fs.Bool("docker-socket", false, "Jobs bekommen den Docker-Socket des Rechners (docker build/push) – nur auf einem eigenen Build-Rechner")
-	sperreArg := fs.String("ausgang-sperre", "", "weitere Ziele (IP oder Netz, kommagetrennt), die Jobs mit Netz nie erreichen – z. B. öffentliche Netze der Firma")
-	privileg := fs.Bool("privilegiert", false, "Begleit-Container docker:dind dürfen privilegiert laufen – nur auf einem eigenen Build-Rechner")
-	branches := fs.Bool("auch-branches", false, "Docker-Zugang auch für Branch-Läufe (Standard: nur main und Tags)")
-	fs.Parse(args)
+	server := fs.String("server", "http://127.0.0.1:7420", "server URL")
+	name := fs.String("name", strings.Split(host, ".")[0], "runner name")
+	slots := fs.Int("slots", max(2, runtime.NumCPU()/2), "parallel jobs")
+	work := fs.String("work", "data/runner", "working directory")
+	warm := fs.Int("warm", 4, "warm sandboxes kept ready per repo and image (0 = off)")
+	tokenDatei := fs.String("token-file", "", "file with the runner token (role runner); otherwise SAGA_TOKEN")
+	images := fs.String("images", "images", "directory with the Saga images (egress)")
+	tags := fs.String("tags", "", "tags of this runner, comma-separated (e.g. docker,ansible) – jobs with tags run only on matching runners")
+	executor := fs.String("executor", "container", "executor: container (Docker, isolated) or firecracker (microVM per job)")
+	ohneTags := fs.Bool("untagged", true, "also take jobs without tags (default: yes; with Docker access: no)")
+	socket := fs.Bool("docker-socket", false, "jobs get the host's Docker socket (docker build/push) – only on a dedicated build machine")
+	sperreArg := fs.String("egress-block", "", "additional targets (IP or network, comma-separated) that jobs with network access never reach – e.g. the company's public networks")
+	privileg := fs.Bool("privileged", false, "service containers docker:dind may run privileged – only on a dedicated build machine")
+	branches := fs.Bool("allow-branches", false, "Docker access for branch pipelines too (default: only main and tags)")
+	parseFlags(fs, args)
 	ohneGesetzt := false
-	fs.Visit(func(f *flag.Flag) { ohneGesetzt = ohneGesetzt || f.Name == "ohne-tags" })
+	fs.Visit(func(f *flag.Flag) { ohneGesetzt = ohneGesetzt || f.Name == "untagged" })
 	if (*socket || *privileg) && !ohneGesetzt {
 		*ohneTags = false // Docker-Runner nehmen nur Jobs, die ausdrücklich dorthin wollen (tags)
 	}
 	switch *executor {
 	case "container":
 	case "firecracker":
-		log.Fatal("Executor firecracker: die Weiche steht, die Ausführung in microVMs folgt (braucht Linux mit KVM) – bis dahin -executor container")
+		log.Fatal("executor firecracker: not implemented yet (needs Linux with KVM) – use -executor container")
 	default:
-		log.Fatalf("unbekannter Executor %q (container oder firecracker)", *executor)
+		log.Fatalf("unknown executor %q (container or firecracker)", *executor)
 	}
 	tok := strings.TrimSpace(os.Getenv("SAGA_TOKEN"))
 	if *tokenDatei != "" {
@@ -76,7 +76,7 @@ func runRunner(args []string) {
 	// Jobs ohne Container erben die Umgebung des Runners – das Token gehört nicht hinein.
 	os.Unsetenv("SAGA_TOKEN")
 	if tok == "" {
-		log.Fatal("Runner braucht ein Token mit Rolle runner: -token-datei oder SAGA_TOKEN")
+		log.Fatal("runner needs a token with role runner: -token-file or SAGA_TOKEN")
 	}
 	prefix := "saga-" + strings.Map(func(c rune) rune {
 		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
@@ -86,17 +86,17 @@ func runRunner(args []string) {
 	}, *name) + "-"
 	cleanupSandboxes(prefix)
 	if err := ensureJobNetz(); err != nil {
-		log.Printf("WARNUNG: Job-Netz %s fehlt (%v) – Container-Jobs werden neu eingereiht, bis Docker läuft", jobNetz, err)
+		log.Printf("WARNING: job network %s missing (%v) – container jobs are requeued until Docker runs", jobNetz, err)
 	}
 	if netze, err := netzListe(*sperreArg); err != nil {
-		log.Fatalf("-ausgang-sperre: %v", err)
+		log.Fatalf("-egress-block: %v", err)
 	} else {
 		for _, n := range netze {
 			ausgangZusatz = append(ausgangZusatz, n.String())
 		}
 	}
 	if err := ensureAusgang(*images); err != nil {
-		log.Printf("WARNUNG: Ausgangs-Proxy fehlt (%v) – Jobs mit Netz werden neu eingereiht, bis er läuft", err)
+		log.Printf("WARNING: egress proxy missing (%v) – jobs with network access are requeued until it runs", err)
 	}
 
 	abs, _ := filepath.Abs(*work)
@@ -108,7 +108,7 @@ func runRunner(args []string) {
 	if *socket {
 		r.pool.extra = []string{"-v", "/var/run/docker.sock:/var/run/docker.sock"}
 		if *warm > 0 {
-			log.Printf("Hinweis: Docker-Runner hält keine warmen Sandboxes vor (der Socket gehört nur in Container vertrauter Jobs)")
+			log.Printf("note: a Docker runner keeps no warm sandboxes (the socket belongs only in containers of trusted jobs)")
 			r.pool.size = 0
 		}
 	}
@@ -121,16 +121,16 @@ func runRunner(args []string) {
 		// Ohne Docker kann kein Job laufen: dann gar nicht erst Jobs annehmen, statt
 		// sie alle als Störung zurückzugeben – sie warten beim Server auf andere Runner.
 		if !dockerBereit() {
-			log.Printf("Docker antwortet nicht – Runner nimmt keine Jobs an, bis Docker wieder läuft")
+			log.Printf("Docker not responding – runner takes no jobs until Docker is back")
 			for !dockerBereit() {
 				time.Sleep(3 * time.Second)
 			}
-			log.Printf("Docker ist zurück")
+			log.Printf("Docker is back")
 			r.pool.leeren() // warme Container von vor dem Ausfall gibt es nicht mehr
 			ensureJobNetz()
 		}
 		err := r.connect()
-		log.Printf("Verbindung beendet (%v) – neuer Versuch in 1 s", err)
+		log.Printf("connection closed (%v) – retrying in 1 s", err)
 		r.cancelAll()
 		time.Sleep(time.Second)
 	}
@@ -155,13 +155,13 @@ func (r *runner) connect() error {
 		dz = append(dz, "socket")
 	}
 	if r.privileg {
-		dz = append(dz, "privilegiert")
+		dz = append(dz, "privileged")
 	}
 	br := "0"
 	if r.branches {
 		br = "1"
 	}
-	u := fmt.Sprintf("%s/runner/connect?name=%s&slots=%d&lebt=1&executor=%s&tags=%s&ohne_tags=%s&docker=%s&branches=%s", r.server, url.QueryEscape(r.name), r.slots,
+	u := fmt.Sprintf("%s/runner/connect?name=%s&slots=%d&alive=1&executor=%s&tags=%s&untagged=%s&docker=%s&branches=%s", r.server, url.QueryEscape(r.name), r.slots,
 		url.QueryEscape(r.executor), url.QueryEscape(strings.Join(r.tags, ",")), ohne, strings.Join(dz, ","), br)
 	ctx, trennen := context.WithCancel(context.Background())
 	defer trennen()
@@ -186,7 +186,7 @@ func (r *runner) connect() error {
 				return
 			case <-t.C:
 				if !dockerBereit() {
-					log.Printf("Docker antwortet nicht – trenne vom Server")
+					log.Printf("Docker not responding – disconnecting from server")
 					trennen()
 					return
 				}
@@ -194,9 +194,9 @@ func (r *runner) connect() error {
 		}
 	}()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("Server antwortet HTTP %d", resp.StatusCode)
+		return fmt.Errorf("server responds HTTP %d", resp.StatusCode)
 	}
-	log.Printf("Runner %s verbunden mit %s (%d Plätze)", r.name, r.server, r.slots)
+	log.Printf("runner %s connected to %s (%d slots)", r.name, r.server, r.slots)
 	dec := json.NewDecoder(resp.Body)
 	for {
 		var m runnerMsg
@@ -205,7 +205,7 @@ func (r *runner) connect() error {
 		}
 		switch m.Type {
 		case "ping": // Herzschlag: der Server erkennt daran einen eingefrorenen Runner
-			go r.postOK(nil, "/runner/lebt?name="+url.QueryEscape(r.name), nil)
+			go r.postOK(nil, "/runner/alive?name="+url.QueryEscape(r.name), nil)
 		case "job":
 			m.Job.schein = m.Schein
 			ctx, cancel := r.anmelden(m.Job) // synchron: ein sofortiges cancel findet den Job
@@ -261,7 +261,7 @@ func (l *logBuf) Write(p []byte) (int, error) {
 	if l.buf.Len()+len(p) > maxPuffer {
 		if !l.voll {
 			l.voll = true
-			l.buf.WriteString("\n■ Log-Puffer voll – Ausgabe gekürzt\n")
+			l.buf.WriteString("\n■ log buffer full – output truncated\n")
 		}
 		return len(p), nil
 	}
@@ -287,7 +287,7 @@ func (l *logBuf) nehmen(ende bool) []byte {
 	}
 	t := string(b)
 	for _, m := range l.masken {
-		t = strings.ReplaceAll(t, m, "[maskiert]")
+		t = strings.ReplaceAll(t, m, "[masked]")
 	}
 	if !ende && len(t) > 0 {
 		rest := min(l.laenge-1, len(t))
@@ -386,10 +386,10 @@ func (r *runner) run(j *Job, geheim map[string]string, ctx context.Context, canc
 
 	exit := r.execute(ctx, j, geheim, dir, out)
 	if ctx.Err() == context.DeadlineExceeded {
-		fmt.Fprintf(out, "■ Zeitgrenze von %d s überschritten – abgebrochen\n", int(limit.Seconds()))
+		fmt.Fprintf(out, "■ timeout of %d s exceeded – canceled\n", int(limit.Seconds()))
 		exit = 124
 	} else if ctx.Err() != nil {
-		fmt.Fprintln(out, "■ abgebrochen")
+		fmt.Fprintln(out, "■ canceled")
 	}
 	close(stop)
 	<-flushed
@@ -427,7 +427,7 @@ func (r *runner) execute(ctx context.Context, j *Job, geheim map[string]string, 
 	t0 := time.Now()
 	os.RemoveAll(dir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		fmt.Fprintln(out, "Arbeitsordner:", err)
+		fmt.Fprintln(out, "working directory:", err)
 		return 1
 	}
 	// Diesen Commit mit Historie bis GIT_DEPTH holen (wie GitLab: Standard 20, 0 = ganz).
@@ -449,14 +449,14 @@ func (r *runner) execute(ctx context.Context, j *Job, geheim map[string]string, 
 		c.Env = append(os.Environ(), gitAuthEnv(r.token)...)
 		c.Stdout, c.Stderr = out, out
 		if err := c.Run(); err != nil {
-			fmt.Fprintln(out, "Quelle holen fehlgeschlagen:", err)
+			fmt.Fprintln(out, "fetching source failed:", err)
 			return exitStoerung
 		}
 	}
 	// export-ignore/export-subst aus dem Commit gelten im Test nicht: Sonst könnte ein
 	// Branch Dateien aus dem Test nehmen, die trotzdem auf main landen.
 	os.WriteFile(filepath.Join(dir, ".git", "info", "attributes"), []byte("* -export-ignore -export-subst\n"), 0o644)
-	fmt.Fprintf(out, "▸ %s@%s geholt in %d ms\n", j.Repo, j.SHA[:8], time.Since(t0).Milliseconds())
+	fmt.Fprintf(out, "▸ %s@%s fetched in %d ms\n", j.Repo, j.SHA[:8], time.Since(t0).Milliseconds())
 
 	script := "set -ex\n" + strings.Join(j.Script, "\n") + "\n"
 	env := []string{"CI=1", "SAGA_REPO=" + j.Repo, "SAGA_REF=" + j.Ref, "SAGA_SHA=" + j.SHA, "SAGA_JOB=" + j.Name, "CI_JOB_NAME=" + j.Name,
@@ -478,7 +478,7 @@ func (r *runner) execute(ctx context.Context, j *Job, geheim map[string]string, 
 		}
 	}
 	if j.Image == "" { // der Server lehnt solche Jobs ab; doppelt hält besser
-		fmt.Fprintln(out, "Abgelehnt: Jobs laufen nur in Containern (image fehlt)")
+		fmt.Fprintln(out, "Rejected: jobs run only in containers (image missing)")
 		return 126
 	}
 	return r.runInSandbox(ctx, j, dir, script, env, geheim, out)

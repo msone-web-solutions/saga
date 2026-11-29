@@ -50,18 +50,18 @@ type Landing struct {
 	// Seit: seit wann diese Änderung landen will. Kam die letzte Landung desselben
 	// Branches mit Konflikt zurück und wird nachgebessert neu angemeldet, erbt sie den
 	// Zeitpunkt – und fährt damit vor jüngeren Landungen (siehe ordneZug).
-	Seit time.Time `json:"seit,omitempty"`
+	Seit time.Time `json:"since,omitempty"`
 	// KonfliktDateien: Bei Status konflikt die Dateien, an denen es kollidierte. Für sie
 	// hat die Änderung kurz Vorfahrt (siehe vorfahrt), solange der Agent nachbessert.
-	KonfliktDateien []string `json:"konflikt_dateien,omitempty"`
+	KonfliktDateien []string `json:"conflict_files,omitempty"`
 	// Verloren: wie oft diese Änderung schon mit Konflikt zurückkam (erbt wie Seit).
-	Verloren int `json:"verloren,omitempty"`
+	Verloren int `json:"lost,omitempty"`
 
 	vorgeprueft string   // main, gegen das zuletzt auf Konflikte vorgeprüft wurde
 	dateien     []string // vom Branch geänderte Dateien (seit der Abzweigung von main)
 }
 
-func (l *Landing) offen() bool { return l.Status == "wartet" || l.Status == "testet" }
+func (l *Landing) offen() bool { return l.Status == "waiting" || l.Status == "testing" }
 
 func (l *Landing) seit() time.Time {
 	if l.Seit.IsZero() {
@@ -101,7 +101,7 @@ func (s *Server) vorfahrt(l *Landing, jetzt time.Time) *Landing {
 			continue
 		}
 		gesehen[v.Branch] = true // nur die jüngste Landung je Branch zählt
-		if v.Branch == l.Branch || v.Status != "konflikt" || v.Verloren < vorfahrtAb || v.Finished == nil || jetzt.Sub(*v.Finished) >= vorfahrtFrist ||
+		if v.Branch == l.Branch || v.Status != "conflict" || v.Verloren < vorfahrtAb || v.Finished == nil || jetzt.Sub(*v.Finished) >= vorfahrtFrist ||
 			!v.seit().Before(l.seit()) {
 			continue
 		}
@@ -120,7 +120,7 @@ func (s *Server) vorfahrt(l *Landing, jetzt time.Time) *Landing {
 func (s *Server) konfliktZurueck(l *Landing, main string, files []string) {
 	l.KonfliktDateien = files
 	l.Verloren++
-	s.finishLanding(l, "konflikt", fmt.Sprintf("Konflikt mit %s@%s in: %s – Branch auf main aktualisieren und neu pushen", landTarget, short8(main), strings.Join(files, ", ")))
+	s.finishLanding(l, "conflict", fmt.Sprintf("conflict with %s@%s in: %s – update the branch from main and push again", landTarget, short8(main), strings.Join(files, ", ")))
 }
 
 // erbeSeit sucht die letzte Landung desselben Branches: Endete sie mit Konflikt
@@ -131,7 +131,7 @@ func (s *Server) erbeSeit(repo, branch string, jetzt time.Time) (time.Time, int)
 		if v.Repo != repo || v.Branch != branch || v.offen() {
 			continue
 		}
-		if v.Status == "konflikt" && v.Finished != nil && jetzt.Sub(*v.Finished) < nachbesserFrist && jetzt.Sub(v.seit()) < vorrangHoechstens {
+		if v.Status == "conflict" && v.Finished != nil && jetzt.Sub(*v.Finished) < nachbesserFrist && jetzt.Sub(v.seit()) < vorrangHoechstens {
 			return v.seit(), v.Verloren
 		}
 		break
@@ -147,7 +147,7 @@ func (s *Server) erbeSeit(repo, branch string, jetzt time.Time) (time.Time, int)
 func (s *Server) ordneZug(zug []*Landing, main string) {
 	fertig := func(l *Landing) bool {
 		p := s.pipelines[l.PipelineID]
-		return l.Status == "testet" && l.Base == main && p != nil && p.Status == "success"
+		return l.Status == "testing" && l.Base == main && p != nil && p.Status == "success"
 	}
 	sort.SliceStable(zug, func(i, j int) bool {
 		fi, fj := fertig(zug[i]), fertig(zug[j])
@@ -176,28 +176,29 @@ while read old new ref; do
 			if [ "${SAGA_ADMIN:-}" = "1" ]; then
 				continue
 			fi
-			echo "Saga: main gibt es hier noch nicht – den ersten Stand von main pusht ein Admin" >&2
+			echo "Saga: main does not exist yet – an admin pushes the first state of main" >&2
 			rc=1
 			continue
 		fi
-		if [ "$(git config --bool saga.direkt 2>/dev/null)" = "true" ]; then
+		# saga.direct (früher saga.direkt): main direkt beschreibbar.
+		if [ "$(git config --bool saga.direct 2>/dev/null)" = "true" ] || [ "$(git config --bool saga.direkt 2>/dev/null)" = "true" ]; then
 			continue
 		fi
-		echo "Saga: main ist geschützt. Branch pushen und landen:" >&2
+		echo "Saga: main is protected. Push a branch and land it:" >&2
 		echo "Saga:   git push saga HEAD:refs/heads/<branch> && saga land <branch>" >&2
 		rc=1 ;;
 	refs/heads/land/*)
-		echo "Saga: Branches unter land/ sind für die Merge-Queue reserviert" >&2
+		echo "Saga: branches under land/ are reserved for the merge train" >&2
 		rc=1 ;;
 	refs/heads/tags/*)
-		echo "Saga: Branches unter tags/ sind reserviert (würden mit Tags verwechselt)" >&2
+		echo "Saga: branches under tags/ are reserved (would be confused with tags)" >&2
 		rc=1 ;;
 	refs/tags/main|refs/tags/heads/*|refs/tags/refs/*|refs/tags/land/*)
-		echo "Saga: Tag $ref würde mit einem Branch verwechselt – anderen Namen wählen" >&2
+		echo "Saga: tag $ref would be confused with a branch – choose another name" >&2
 		rc=1 ;;
 	refs/heads/*|refs/tags/*) ;;
 	*)
-		echo "Saga: $ref darf nicht gepusht werden" >&2
+		echo "Saga: $ref may not be pushed" >&2
 		rc=1 ;;
 	esac
 done
@@ -215,7 +216,7 @@ func (s *Server) installHook(dir string) error {
 func (s *Server) apiLand(w http.ResponseWriter, r *http.Request) {
 	// Nur JSON: Ein Formular von einer fremden Seite (CSRF) kann diesen Typ nicht ohne Vorabprüfung senden.
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-		http.Error(w, "Content-Type application/json erwartet", http.StatusUnsupportedMediaType)
+		http.Error(w, "expected Content-Type application/json", http.StatusUnsupportedMediaType)
 		return
 	}
 	repo, ok := s.repoFromPath(w, r)
@@ -227,15 +228,15 @@ func (s *Server) apiLand(w http.ResponseWriter, r *http.Request) {
 		SHA    string `json:"sha"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
-		http.Error(w, "JSON mit branch erwartet", 400)
+		http.Error(w, "expected JSON with branch", 400)
 		return
 	}
 	if !refName.MatchString(body.Branch) || strings.Contains(body.Branch, "..") || body.Branch == landTarget {
-		http.Error(w, "ungültiger Branch", 400)
+		http.Error(w, "invalid branch", 400)
 		return
 	}
 	if body.SHA != "" && !shaName.MatchString(body.SHA) {
-		http.Error(w, "ungültiger Commit", 400)
+		http.Error(w, "invalid commit", 400)
 		return
 	}
 	lk := s.repoLock(repo)
@@ -259,10 +260,10 @@ func (s *Server) apiLand(w http.ResponseWriter, r *http.Request) {
 func (s *Server) landungAnlegen(repo, branch, sha, wer string, admin bool) (*Landing, int, string) {
 	head := strings.TrimSpace(gitOutIn(s.repoDir(repo), "rev-parse", "-q", "--verify", "refs/heads/"+branch))
 	if head == "" {
-		return nil, 404, "Branch " + branch + " gibt es in Saga nicht – erst pushen"
+		return nil, 404, "branch " + branch + " does not exist in Saga – push it first"
 	}
 	if sha != "" && !strings.HasPrefix(head, sha) {
-		return nil, 409, fmt.Sprintf("Branch %s steht in Saga auf %s, nicht auf %s – erst pushen", branch, head[:8], sha)
+		return nil, 409, fmt.Sprintf("branch %s is at %s in Saga, not at %s – push first", branch, head[:8], sha)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -276,11 +277,11 @@ func (s *Server) landungAnlegen(repo, branch, sha, wer string, admin bool) (*Lan
 	}
 	jetzt := time.Now()
 	l := &Landing{ID: s.newID("l"), Repo: repo, Branch: branch, SHA: head, Target: landTarget, By: wer,
-		Status: "wartet", Created: jetzt, Admin: admin}
+		Status: "waiting", Created: jetzt, Admin: admin}
 	l.Seit, l.Verloren = s.erbeSeit(repo, branch, jetzt)
 	s.landings[l.ID] = l
 	s.landOrder = append(s.landOrder, l.ID)
-	s.publish("land", repo, fmt.Sprintf("%s will %s@%s nach %s landen (%s)", l.By, l.Branch, head[:8], landTarget, l.ID))
+	s.publish("land", repo, fmt.Sprintf("%s wants to land %s@%s on %s (%s)", l.By, l.Branch, head[:8], landTarget, l.ID))
 	s.kickLanding(repo)
 	s.markDirty()
 	return l, http.StatusAccepted, ""
@@ -356,10 +357,10 @@ func (s *Server) finishLanding(l *Landing, status, note string) {
 	now := time.Now()
 	l.Status, l.Note, l.Finished = status, note, &now
 	exec.Command("git", "-C", s.repoDir(l.Repo), "update-ref", "-d", "refs/saga/land/"+l.ID).Run()
-	s.publish("land", l.Repo, fmt.Sprintf("Landung %s (%s): %s – %s", l.ID, l.Branch, status, note))
-	if status != "gelandet" {
-		s.mailen(l.Repo, fmt.Sprintf("Landung von %s: %s", l.Branch, status),
-			fmt.Sprintf("Die Landung von %s (%s, gestartet von %s) ist %s.\n\n%s\n", l.Branch, short8(l.SHA), l.By, status, note))
+	s.publish("land", l.Repo, fmt.Sprintf("landing %s (%s): %s – %s", l.ID, l.Branch, status, note))
+	if status != "landed" {
+		s.mailen(l.Repo, fmt.Sprintf("landing of %s: %s", l.Branch, status),
+			fmt.Sprintf("The landing of %s (%s, started by %s) is %s.\n\n%s\n", l.Branch, short8(l.SHA), l.By, status, note))
 	}
 	s.markDirty()
 }
@@ -422,7 +423,7 @@ func (s *Server) abbrechenLauf(p *Pipeline, grund string) {
 		s.cancelJob(s.jobs[jid])
 	}
 	p.Status, p.Finished = "superseded", &now
-	s.publish("pipeline", p.Repo, fmt.Sprintf("Lauf %s abgebrochen: %s", p.ID, grund))
+	s.publish("pipeline", p.Repo, fmt.Sprintf("pipeline %s canceled: %s", p.ID, grund))
 }
 
 // zugSchritt entscheidet über den vordersten Wagen und baut den Rest des Zuges
@@ -449,21 +450,21 @@ func (s *Server) zugSchritt(repo string, zug []*Landing) bool {
 	s.ordneZug(zug, main)
 	kopf := zug[0]
 	p := s.pipelines[kopf.PipelineID]
-	if kopf.Status == "testet" && kopf.Base == main && p != nil && s.vorfahrt(kopf, jetzt) == nil {
+	if kopf.Status == "testing" && kopf.Base == main && p != nil && s.vorfahrt(kopf, jetzt) == nil {
 		switch p.Status {
 		case "success":
 			s.mu.Unlock()
 			return s.commitLanding(kopf, p, len(zug)-1)
 		case "skipped":
-			s.finishLanding(kopf, "abgelehnt", "keine Tests ("+p.Note+") – main bekommt nur getestete Stände")
+			s.finishLanding(kopf, "rejected", "no tests ("+p.Note+") – main only gets tested states")
 			s.mu.Unlock()
 			return true
 		case "failed":
-			s.finishLanding(kopf, "rot", fmt.Sprintf("Lauf %s ist rot – main bleibt auf %s", p.ID, short8(main)))
+			s.finishLanding(kopf, "failed", fmt.Sprintf("pipeline %s failed – main stays at %s", p.ID, short8(main)))
 			s.mu.Unlock()
 			return true
 		case "manual":
-			s.finishLanding(kopf, "abgelehnt", fmt.Sprintf("Lauf %s wartet auf einen manuellen Job – im Merge-Train dürfen nur Jobs ohne Freigabe nötig sein (rules für main nutzen)", p.ID))
+			s.finishLanding(kopf, "rejected", fmt.Sprintf("pipeline %s is waiting for a manual job – the merge train only allows jobs that need no manual start (use rules for main)", p.ID))
 			s.mu.Unlock()
 			return true
 		}
@@ -479,26 +480,26 @@ func (s *Server) zugSchritt(repo string, zug []*Landing) bool {
 		s.mu.Lock()
 		p := s.pipelines[l.PipelineID]
 		if v := s.vorfahrt(l, jetzt); v != nil {
-			if l.Status == "testet" {
-				s.abbrechenLauf(p, fmt.Sprintf("%s hat Vorfahrt", v.Branch))
-				l.Status, l.PipelineID = "wartet", ""
+			if l.Status == "testing" {
+				s.abbrechenLauf(p, fmt.Sprintf("%s has priority", v.Branch))
+				l.Status, l.PipelineID = "waiting", ""
 			}
-			if note := fmt.Sprintf("wartet: Vorfahrt für %s, der an %s nachbessert", v.Branch, strings.Join(v.KonfliktDateien, ", ")); l.Note != note {
+			if note := fmt.Sprintf("waiting: priority for %s, which is fixing %s", v.Branch, strings.Join(v.KonfliktDateien, ", ")); l.Note != note {
 				l.Note = note
 				s.markDirty()
 			}
 			s.mu.Unlock()
 			continue
 		}
-		passt := l.Status == "testet" && l.Base == spitze && laufGueltig(p)
+		passt := l.Status == "testing" && l.Base == spitze && laufGueltig(p)
 		if passt {
 			spitze = l.Candidate
 			s.mu.Unlock()
 			continue
 		}
-		if l.Status == "testet" { // Basis hat sich geändert: alter Lauf ist wertlos
-			s.abbrechenLauf(p, fmt.Sprintf("Basis von %s hat sich geändert", l.Branch))
-			l.Status, l.PipelineID = "wartet", ""
+		if l.Status == "testing" { // Basis hat sich geändert: alter Lauf ist wertlos
+			s.abbrechenLauf(p, fmt.Sprintf("base of %s changed", l.Branch))
+			l.Status, l.PipelineID = "waiting", ""
 			s.markDirty()
 		}
 		s.mu.Unlock()
@@ -516,7 +517,7 @@ func (s *Server) zugSchritt(repo string, zug []*Landing) bool {
 	// das sofort – nicht erst, wenn sie nach vorn aufgerückt sind.
 	for _, l := range zug[min(len(zug), zugTiefe):] {
 		s.mu.Lock()
-		pruefen := l.Status == "wartet" && l.vorgeprueft != main
+		pruefen := l.Status == "waiting" && l.vorgeprueft != main
 		l.vorgeprueft = main
 		s.mu.Unlock()
 		if !pruefen {
@@ -567,20 +568,20 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 		return "", false
 	}
 	if main == "" {
-		return fail("abgelehnt", "kein "+landTarget+" im Repo – der erste Stand von main kommt per Push")
+		return fail("rejected", "no "+landTarget+" in the repo – the first state of main comes by push")
 	}
 	if head := strings.TrimSpace(gitOutIn(dir, "rev-parse", "-q", "--verify", "refs/heads/"+l.Branch)); head != l.SHA {
-		return fail("abgelehnt", fmt.Sprintf("Branch %s wurde seit dem Anmelden verändert (%s → %s) – neu landen", l.Branch, short8(l.SHA), short8(head)))
+		return fail("rejected", fmt.Sprintf("branch %s changed since the landing was requested (%s → %s) – land again", l.Branch, short8(l.SHA), short8(head)))
 	}
 	if l.Candidate != "" && exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", l.Candidate, main).Run() == nil {
 		// main wurde schon auf diesen Kandidaten geschoben, gespeichert wurde es nicht mehr (Absturz).
 		s.mu.Lock()
-		s.gelandet(l, l.PipelineID, "nach Neustart erkannt")
+		s.gelandet(l, l.PipelineID, "detected after restart")
 		s.mu.Unlock()
 		return "", false
 	}
 	if exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", l.SHA, main).Run() == nil {
-		return fail("abgelehnt", "nichts zu landen: "+l.Branch+" ist schon in "+landTarget)
+		return fail("rejected", "nothing to land: "+l.Branch+" is already in "+landTarget)
 	}
 
 	cand, ff := "", false
@@ -603,7 +604,7 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 					// Konflikt nur mit einem Wagen davor: warten, bis der entschieden ist.
 					s.mu.Lock()
 					if l.Note == "" {
-						l.Note = "wartet: Konflikt mit einem Vorgänger im Zug (" + strings.Join(files, ", ") + ")"
+						l.Note = "waiting: conflict with a landing ahead in the train (" + strings.Join(files, ", ") + ")"
 						s.markDirty()
 					}
 					s.mu.Unlock()
@@ -614,16 +615,16 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 				s.mu.Unlock()
 				return "", false
 			}
-			return fail("abgelehnt", "merge-tree fehlgeschlagen: "+err.Error())
+			return fail("rejected", "merge-tree failed: "+err.Error())
 		}
-		msg := fmt.Sprintf("Merge %s in %s (Saga Merge-Train, %s)\n\nAngemeldet von %s.\n", l.Branch, landTarget, l.ID, l.By)
+		msg := fmt.Sprintf("Merge %s into %s (Saga merge train, %s)\n\nRequested by %s.\n", l.Branch, landTarget, l.ID, l.By)
 		c := exec.Command("git", "-C", dir, "commit-tree", lines[0], "-p", basis, "-p", l.SHA, "-F", "-")
 		c.Stdin = strings.NewReader(msg)
 		c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Saga", "GIT_AUTHOR_EMAIL=saga@localhost",
 			"GIT_COMMITTER_NAME=Saga", "GIT_COMMITTER_EMAIL=saga@localhost")
 		b, err := c.Output()
 		if err != nil {
-			return fail("abgelehnt", "commit-tree fehlgeschlagen: "+err.Error())
+			return fail("rejected", "commit-tree failed: "+err.Error())
 		}
 		cand = strings.TrimSpace(string(b))
 	}
@@ -648,11 +649,11 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 		// Erste Pipeline für main (z. B. nach dem Import): nur ein Admin darf sie landen.
 		// Getestet wird dann mit der Pipeline des Kandidaten selbst – sie muss grün sein.
 		if !l.Admin || !hatPipeline(cand) {
-			return fail("abgelehnt", "main hat noch keine Pipeline – die erste .saga-ci.yml landet ein Admin (saga land mit admin-Token)")
+			return fail("rejected", "main has no pipeline yet – an admin lands the first .saga-ci.yml (saga land with an admin token)")
 		}
 		cfgVon = cand
 	} else if !hatPipeline(cand) {
-		return fail("abgelehnt", "die Pipeline-Datei wird gelöscht – main bliebe ohne Tests")
+		return fail("rejected", "the pipeline file is deleted – main would be left without tests")
 	}
 	plan := s.planeLauf(l.Repo, cand, cfgVon)
 	plan.aend = s.aenderungenFuer(l.Repo, cand, basis, plan.konf)
@@ -667,7 +668,7 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	if plan.konf != nil && !l.Admin {
 		geaendert := strings.Split(strings.TrimSpace(gitOutIn(dir, "diff", "--name-only", "--no-renames", basis, cand)), "\n")
 		if treffer := geschuetzteTreffer(append(append(plan.konf.Geschuetzt, pipelineNamen()...), plan.konf.Dateien...), geaendert); len(treffer) > 0 {
-			return fail("abgelehnt", "ändert geschützte Pfade ("+strings.Join(treffer, ", ")+") – das darf nur, wer mit admin-Token landet")
+			return fail("rejected", "changes protected paths ("+strings.Join(treffer, ", ")+") – only allowed when landing with an admin token")
 		}
 	}
 	pipelinePfade := append([]string{"diff", "--quiet", basis, cand, "--"}, pipelineNamen()...)
@@ -687,9 +688,9 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 	}
 	l.Base, l.Candidate, l.FastFwd, l.Note = basis, cand, ff, ""
 	l.Attempts++
-	platz := "vorn im Zug"
+	platz := "at the front of the train"
 	if basis != main {
-		platz = "hinter einem Vorgänger"
+		platz = "behind another landing"
 	}
 	// Ist genau dieser Stand schon grün oder läuft sein Lauf noch, wird er mitbenutzt –
 	// aber nur, wenn dort dieselbe Pipeline lief (Tests aus der Basis, nicht aus dem Branch).
@@ -699,24 +700,24 @@ func (s *Server) baueWagen(l *Landing, basis, main string) (string, bool) {
 		// könnte Tests über Variablen abgewählt haben.
 		if p.Repo == l.Repo && p.SHA == cand && (p.Status == "success" || p.Status == "running") &&
 			(p.Quelle == "merge_train" || p.Quelle == "push" && !nurZug) && len(p.Variablen) == 0 && !p.Unvertraut {
-			l.PipelineID, l.Status = p.ID, "testet"
-			s.publish("land", l.Repo, fmt.Sprintf("Landung %s: %s %s, Stand schon getestet (%s, %s)", l.ID, l.Branch, platz, p.ID, laufName(p.Status)))
+			l.PipelineID, l.Status = p.ID, "testing"
+			s.publish("land", l.Repo, fmt.Sprintf("landing %s: %s %s, state already tested (%s, %s)", l.ID, l.Branch, platz, p.ID, laufName(p.Status)))
 			s.markDirty()
 			return cand, true
 		}
 	}
 	p := s.startRun(l.Repo, "land/"+l.Branch, cand, plan)
-	l.PipelineID, l.Status = p.ID, "testet"
-	s.publish("land", l.Repo, fmt.Sprintf("Landung %s: %s %s wird getestet (Lauf %s)", l.ID, l.Branch, platz, p.ID))
+	l.PipelineID, l.Status = p.ID, "testing"
+	s.publish("land", l.Repo, fmt.Sprintf("landing %s: %s %s is being tested (pipeline %s)", l.ID, l.Branch, platz, p.ID))
 	s.markDirty()
 	return cand, true
 }
 
 func laufName(st string) string {
 	if st == "running" {
-		return "läuft"
+		return "running"
 	}
-	return "grün"
+	return "passed"
 }
 
 // commitLanding schiebt main weiter – nur wenn main noch auf der Basis steht, auf der getestet wurde.
@@ -731,17 +732,17 @@ func (s *Server) commitLanding(l *Landing, p *Pipeline, dahinter int) bool {
 	defer s.mu.Unlock()
 	if err != nil {
 		if l.Attempts >= 5 {
-			s.finishLanding(l, "abgelehnt", "main hat sich fünfmal während des Tests bewegt – später neu landen")
+			s.finishLanding(l, "rejected", "main moved five times during the test – land again later")
 			return true
 		}
-		l.Status, l.PipelineID = "wartet", "" // main hat sich bewegt: neu bauen
-		s.publish("land", l.Repo, fmt.Sprintf("Landung %s: main hat sich bewegt – neuer Versuch", l.ID))
+		l.Status, l.PipelineID = "waiting", "" // main hat sich bewegt: neu bauen
+		s.publish("land", l.Repo, fmt.Sprintf("landing %s: main moved – retrying", l.ID))
 		s.markDirty()
 		return true
 	}
 	note := ""
 	if dahinter > 0 {
-		note = fmt.Sprintf("%d weitere im Zug", dahinter)
+		note = fmt.Sprintf("%d more in the train", dahinter)
 	}
 	s.gelandet(l, p.ID, note)
 	return true
@@ -750,12 +751,12 @@ func (s *Server) commitLanding(l *Landing, p *Pipeline, dahinter int) bool {
 // gelandet hält eine Landung als gelandet fest und legt den Stand von main als
 // Eintrag an (unter s.mu).
 func (s *Server) gelandet(l *Landing, laufID, zusatz string) {
-	s.mainLauf(l.Repo, l.Candidate, l.By, s.pipelines[laufID], fmt.Sprintf("über die Merge-Queue gelandet (%s), getestet in Lauf %s", l.ID, laufID))
+	s.mainLauf(l.Repo, l.Candidate, l.By, s.pipelines[laufID], fmt.Sprintf("landed through the merge train (%s), tested in pipeline %s", l.ID, laufID))
 	note := fmt.Sprintf("main %s → %s", short8(l.Base), short8(l.Candidate))
 	if zusatz != "" {
 		note += " · " + zusatz
 	}
-	s.finishLanding(l, "gelandet", note)
+	s.finishLanding(l, "landed", note)
 	s.mrGelandet(l)
 }
 
@@ -763,12 +764,12 @@ func (s *Server) gelandet(l *Landing, laufID, zusatz string) {
 
 func runLand(args []string) {
 	fs := flag.NewFlagSet("land", flag.ExitOnError)
-	server := fs.String("server", envOr("SAGA_SERVER", "http://127.0.0.1:7420"), "Adresse des Servers")
-	repo := fs.String("repo", "", "Repo-Name (Standard: aus den Remotes)")
-	timeout := fs.Int("timeout", 900, "höchstens so viele Sekunden warten")
-	noWait := fs.Bool("nicht-warten", false, "nur anmelden, nicht auf das Ergebnis warten")
-	nachziehen := fs.Bool("nachziehen", true, "bei Konflikt main in den Branch mergen; geht das sauber, neu pushen und neu landen")
-	fs.Parse(args)
+	server := fs.String("server", envOr("SAGA_SERVER", "http://127.0.0.1:7420"), "server URL")
+	repo := fs.String("repo", "", "repo name (default: from the git remotes)")
+	timeout := fs.Int("timeout", 900, "wait at most this many seconds")
+	noWait := fs.Bool("no-wait", false, "only request the landing, do not wait for the result")
+	nachziehen := fs.Bool("sync", true, "on conflict merge main into the branch; if that is clean, push and land again")
+	parseFlags(fs, args)
 
 	branch := fs.Arg(0)
 	aktuell := gitOut("rev-parse", "--abbrev-ref", "HEAD")
@@ -779,7 +780,7 @@ func runLand(args []string) {
 		*repo = repoFromRemotes(*server)
 	}
 	if branch == "" || branch == "HEAD" || *repo == "" {
-		fmt.Fprintln(os.Stderr, "saga land: Branch oder Repo nicht bestimmbar – auf einem Branch aufrufen oder Branch und -repo angeben")
+		fmt.Fprintln(os.Stderr, "saga land: cannot determine branch or repo – run it on a branch or pass the branch and -repo")
 		os.Exit(4)
 	}
 	for runde := 1; ; runde++ {
@@ -790,33 +791,33 @@ func runLand(args []string) {
 		}
 		remote := sagaRemote(*server, *repo)
 		if remote == "" || gitOut("status", "--porcelain", "--untracked-files=no") != "" {
-			fmt.Printf("  Nachziehen übersprungen (kein Saga-Remote oder ungesicherte Änderungen) – main selbst mergen und neu landen\n")
+			fmt.Printf("  sync skipped (no Saga remote or uncommitted changes) – merge main yourself and land again\n")
 			os.Exit(code)
 		}
-		fmt.Printf("  ↻ %s von %s holen und in %s mergen\n", landTarget, remote, branch)
+		fmt.Printf("  ↻ fetching %s from %s and merging it into %s\n", landTarget, remote, branch)
 		if out, err := gitTeil("fetch", "-q", remote, landTarget); err != nil {
-			fmt.Fprintf(os.Stderr, "saga land: Holen von %s fehlgeschlagen: %s\n", landTarget, out)
+			fmt.Fprintf(os.Stderr, "saga land: fetching %s failed: %s\n", landTarget, out)
 			os.Exit(code)
 		}
-		if _, err := gitTeil("merge", "--no-edit", "-m", "Merge "+landTarget+" in "+branch+" (saga land)", "FETCH_HEAD"); err != nil {
+		if _, err := gitTeil("merge", "--no-edit", "-m", "Merge "+landTarget+" into "+branch+" (saga land)", "FETCH_HEAD"); err != nil {
 			offen := gitOut("diff", "--name-only", "--diff-filter=U")
 			if offen == "" {
 				gitTeil("merge", "--abort")
-				fmt.Fprintln(os.Stderr, "saga land: Mergen fehlgeschlagen – main selbst mergen und neu landen")
+				fmt.Fprintln(os.Stderr, "saga land: merge failed – merge main yourself and land again")
 				os.Exit(code)
 			}
-			fmt.Printf("\n  Konflikt beim Mergen von %s in:\n", landTarget)
+			fmt.Printf("\n  conflicts merging %s in these files:\n", landTarget)
 			for _, f := range strings.Split(offen, "\n") {
 				fmt.Printf("    %s\n", f)
 			}
-			fmt.Printf("\n  Konfliktstellen auflösen, dann: git add <dateien> && git commit --no-edit && git push %s %s && saga land\n", remote, branch)
+			fmt.Printf("\n  resolve the conflicts, then: git add <files> && git commit --no-edit && git push %s %s && saga land\n", remote, branch)
 			os.Exit(5)
 		}
 		if out, err := gitTeil("push", "-q", remote, "HEAD:refs/heads/"+branch); err != nil {
-			fmt.Fprintf(os.Stderr, "saga land: Push von %s fehlgeschlagen: %s\n", branch, out)
+			fmt.Fprintf(os.Stderr, "saga land: pushing %s failed: %s\n", branch, out)
 			os.Exit(4)
 		}
-		fmt.Printf("  ↻ sauber gemergt und gepusht – neu landen\n")
+		fmt.Printf("  ↻ merged cleanly and pushed – landing again\n")
 	}
 }
 
@@ -858,7 +859,7 @@ func landeEinmal(server, repo, branch string, timeout int, noWait bool) int {
 	req.Header.Set("Authorization", "Bearer "+tok)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "saga land: Server nicht erreichbar:", err)
+		fmt.Fprintln(os.Stderr, "saga land: server not reachable:", err)
 		return 4
 	}
 	raw, _ := io.ReadAll(resp.Body)
@@ -869,7 +870,7 @@ func landeEinmal(server, repo, branch string, timeout int, noWait bool) int {
 	}
 	var l Landing
 	json.Unmarshal(raw, &l)
-	fmt.Printf("Saga · %s · %s@%s → %s · angemeldet als %s\n", feld(l.Repo), feld(l.Branch), feld(short8(l.SHA)), feld(l.Target), feld(l.ID))
+	fmt.Printf("Saga · %s · %s@%s → %s · queued as %s\n", feld(l.Repo), feld(l.Branch), feld(short8(l.SHA)), feld(l.Target), feld(l.ID))
 	if noWait {
 		return 0
 	}
@@ -877,7 +878,7 @@ func landeEinmal(server, repo, branch string, timeout int, noWait bool) int {
 		return fmt.Sprintf("%s/api/repos/%s/landings/%s/wait?timeout=%d", server, url.PathEscape(l.Repo), l.ID, rest)
 	}, timeout)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "saga land: Server nicht erreichbar (%v) – die Landung %s läuft dort weiter; Stand später mit saga land prüfen\n", err, l.ID)
+		fmt.Fprintf(os.Stderr, "saga land: server not reachable (%v) – landing %s continues there; check later with saga land\n", err, l.ID)
 		return 4
 	}
 	var res struct {
@@ -888,32 +889,32 @@ func landeEinmal(server, repo, branch string, timeout int, noWait bool) int {
 	if err := json.Unmarshal(warteBody, &res); err != nil || warteStatus != 200 || res.Landing.ID == "" {
 		hinweis := ""
 		if warteStatus == 200 || warteStatus == 404 {
-			hinweis = " – vermutlich ein älterer Server: erst den Server aktualisieren, dann die Clients"
+			hinweis = " – probably an older server: update the server first, then the clients"
 		}
-		fmt.Fprintf(os.Stderr, "saga land: Ergebnis nicht lesbar (HTTP %d: %s)%s – die Landung %s läuft weiter\n",
+		fmt.Fprintf(os.Stderr, "saga land: cannot read the result (HTTP %d: %s)%s – landing %s continues\n",
 			warteStatus, antwortKurz(warteBody), hinweis, l.ID)
 		return 4
 	}
 	r := res.Landing
 	switch {
 	case res.TimedOut:
-		fmt.Printf("  läuft noch (%s) – Wartezeit abgelaufen\n", feld(r.Status))
+		fmt.Printf("  still running (%s) – timed out\n", feld(r.Status))
 		return 3
-	case r.Status == "gelandet":
-		fmt.Printf("  ✓ gelandet: %s\n", ohneSteuerzeichen(r.Note))
+	case r.Status == "landed":
+		fmt.Printf("  ✓ landed: %s\n", ohneSteuerzeichen(r.Note))
 	default:
 		fmt.Printf("  ✗ %s: %s\n", feld(r.Status), ohneSteuerzeichen(r.Note))
-		if r.Status == "rot" && res.Pipeline != nil {
+		if r.Status == "failed" && res.Pipeline != nil {
 			// Die Fehlerzeilen zeigt saga wait für den getesteten Stand.
 			fmt.Printf("\nDetails: saga wait -repo %s %s\n", feld(r.Repo), feld(r.Candidate))
 		}
 	}
 	switch r.Status {
-	case "gelandet":
+	case "landed":
 		return 0
-	case "konflikt":
+	case "conflict":
 		return 5
-	case "rot":
+	case "failed":
 		return 1
 	default:
 		return 6
@@ -936,7 +937,7 @@ func geschuetzteTreffer(geschuetzt, geaendert []string) []string {
 		}
 	}
 	if len(treffer) > 5 {
-		treffer = append(treffer[:5], fmt.Sprintf("… %d weitere", len(treffer)-5))
+		treffer = append(treffer[:5], fmt.Sprintf("… %d more", len(treffer)-5))
 	}
 	return treffer
 }

@@ -62,7 +62,7 @@ func (c *ldapKonfig) pruefen(name, passwort string) (bool, error) {
 	defer conn.Close()
 	if c.BindDN != "" {
 		if err := conn.Bind(c.BindDN, c.BindPW); err != nil {
-			return false, fmt.Errorf("Dienstkonto: %v", err)
+			return false, fmt.Errorf("service account: %v", err)
 		}
 	}
 	e, err := c.eintrag(conn, name)

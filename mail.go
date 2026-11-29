@@ -51,7 +51,7 @@ func (s *Server) mailen(repo, betreff, text string) {
 	select {
 	case s.mails <- a:
 	default: // Warteschlange voll: lieber eine Mail verlieren als den Server blockieren
-		log.Printf("Mail %q verworfen: Warteschlange voll", a.betreff)
+		log.Printf("mail %q dropped: queue full", a.betreff)
 	}
 }
 
@@ -65,7 +65,7 @@ func (s *Server) mailVersand(k smtpKonfig) {
 			time.Sleep(pause)
 		}
 		if err != nil {
-			log.Printf("Mail %q nicht zugestellt: %v", a.betreff, err)
+			log.Printf("mail %q not delivered: %v", a.betreff, err)
 		}
 	}
 }
@@ -97,7 +97,7 @@ func mailSenden(k smtpKonfig, a mailAuftrag) error {
 			return err
 		}
 	} else if !lokal {
-		return fmt.Errorf("SMTP-Server %s bietet kein STARTTLS – unverschlüsselt sendet Saga nicht", host)
+		return fmt.Errorf("SMTP server %s offers no STARTTLS – Saga does not send unencrypted", host)
 	}
 	if k.Benutzer != "" {
 		if err := c.Auth(smtp.PlainAuth("", k.Benutzer, k.Passwort, host)); err != nil {

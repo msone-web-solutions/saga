@@ -15,11 +15,11 @@ func TestCommitZahlZwischengespeichert(t *testing.T) {
 				return r.Commits
 			}
 		}
-		t.Fatal("Repo probe fehlt")
+		t.Fatal("repo probe missing")
 		return 0
 	}
 	if n := zahl(); n != 1 {
-		t.Fatalf("erwartet 1 Commit, bekommen %d", n)
+		t.Fatalf("expected 1 commit, got %d", n)
 	}
 	// Zwischenspeicher manipulieren: Solange die Branches stehen, gilt er.
 	s.zahlMu.Lock()
@@ -28,12 +28,12 @@ func TestCommitZahlZwischengespeichert(t *testing.T) {
 	s.zahlen["probe"] = e
 	s.zahlMu.Unlock()
 	if n := zahl(); n != 42 {
-		t.Fatalf("Zwischenspeicher nicht benutzt: %d", n)
+		t.Fatalf("cache not used: %d", n)
 	}
 	// Neuer Branch-Stand: neu zählen.
 	commitFile(t, work, "a.txt", "a", "A")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/a")
 	if n := zahl(); n != 2 {
-		t.Fatalf("nach Push erwartet 2 Commits, bekommen %d", n)
+		t.Fatalf("expected 2 commits after push, got %d", n)
 	}
 }

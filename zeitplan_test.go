@@ -28,17 +28,17 @@ func TestIncludeLokal(t *testing.T) {
 		t.Fatal(err)
 	}
 	if k.Jobs["build"] == nil || k.Jobs["test"].Script[0] != "echo haupt" || k.Jobs["test"].Image != "alpine:3.22" {
-		t.Fatalf("include nicht gemischt: %+v", k.Jobs["test"])
+		t.Fatalf("include not merged: %+v", k.Jobs["test"])
 	}
 	if k.Variables["A"] != "basis" || k.Variables["B"] != "haupt" || !slices.Equal(k.Dateien, []string{"ci/basis.yml", "ci/tief.yml"}) {
-		t.Fatalf("Variablen/Dateien falsch: %v %v", k.Variables, k.Dateien)
+		t.Fatalf("variables/files wrong: %v %v", k.Variables, k.Dateien)
 	}
 	if !strings.Contains(strings.Join(k.Hinweise, "|"), "remote") {
-		t.Fatalf("remote ohne Hinweis: %v", k.Hinweise)
+		t.Fatalf("remote without note: %v", k.Hinweise)
 	}
 	for _, f := range []string{"include: ci/fehlt.yml\na: { script: x }\n", "include: ../geheim.yml\na: { script: x }\n", "include: ci/kaputt.yml\na: { script: x }\n", "include: 'ci/*.yml'\na: { script: x }\n"} {
 		if _, err := leseKonfigMit([]byte(f), "gitlab", holen); err == nil {
-			t.Errorf("Fehler nicht erkannt: %s", f)
+			t.Errorf("error not detected: %s", f)
 		}
 	}
 }
@@ -62,7 +62,7 @@ b:
 		t.Fatal(err)
 	}
 	if a := k.Jobs["a"].Dienste; len(a) != 1 || !slices.Equal(a[0].Alias, []string{"redis"}) {
-		t.Fatalf("Standard-services: %+v", a)
+		t.Fatalf("default services: %+v", a)
 	}
 	b := k.Jobs["b"].Dienste
 	if len(b) != 2 || !slices.Equal(b[0].Alias, []string{"db", "bitnami__mysql", "bitnami-mysql"}) || b[0].Variablen["MYSQL_ROOT_PASSWORD"] != "geheim" || b[1].Alias[0] != "docker" {
@@ -78,18 +78,18 @@ func TestCron(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !c.passt(at("2026-11-26 03:30")) || c.passt(at("2026-11-28 03:30")) || c.passt(at("2026-11-26 03:31")) {
-		t.Fatal("Werktags 3:30 falsch")
+		t.Fatal("weekdays 3:30 wrong")
 	}
 	if n := c.naechster(at("2026-11-27 04:00")); !n.Equal(at("2026-11-30 03:30")) {
-		t.Fatalf("nächster: %v", n)
+		t.Fatalf("next: %v", n)
 	}
 	c, _ = parseCron("*/15 * 1 * 0")
 	if !c.passt(at("2026-11-01 10:45")) || !c.passt(at("2026-11-29 10:15")) || c.passt(at("2026-11-30 10:15")) {
-		t.Fatal("Tag ODER Wochentag falsch")
+		t.Fatal("day OR weekday wrong")
 	}
 	for _, f := range []string{"* * *", "61 * * * *", "* * * * 8", "5-1 * * * *", "*/0 * * * *"} {
 		if _, err := parseCron(f); err == nil {
-			t.Errorf("%q: Fehler erwartet", f)
+			t.Errorf("%q: expected an error", f)
 		}
 	}
 }
@@ -106,33 +106,33 @@ nachts:
 `)
 	warteBis(t, "Push-Lauf", func() bool { p, _ := letzterLauf(s, "app", "main"); return p.Status == "success" })
 	if slices.Contains(r.namen(), "nachts") {
-		t.Fatal("Zeitplan-Job lief beim Push")
+		t.Fatal("schedule job ran on push")
 	}
 	// Variablen für Läufe auf main (vertraut, mit Secrets) setzt nur admin; vordefinierte
 	// und von Werkzeugen ausgewertete Namen niemand.
-	for _, body := range []string{`{"ref":"main","cron":"0 3 * * *","variablen":{"MODUS":"voll"}}`} {
-		if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/zeitplaene", testToken, body); c != 403 {
-			t.Fatalf("Zeitplan mit Variablen auf main ohne admin: %d", c)
+	for _, body := range []string{`{"ref":"main","cron":"0 3 * * *","variables":{"MODUS":"voll"}}`} {
+		if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/schedules", testToken, body); c != 403 {
+			t.Fatalf("schedule with variables on main without admin: %d", c)
 		}
-		if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/laeufe", testToken, body); c != 403 {
-			t.Fatalf("Lauf per Hand mit Variablen auf main ohne admin: %d", c)
+		if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/pipelines", testToken, body); c != 403 {
+			t.Fatalf("manual pipeline with variables on main without admin: %d", c)
 		}
 	}
 	for _, name := range []string{"CI_PIPELINE_SOURCE", "NODE_OPTIONS", "GIT_SSH_COMMAND", "ANSIBLE_SSH_ARGS", "BASH_ENV", "LD_PRELOAD", "PATH"} {
-		if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/laeufe", admin, `{"ref":"main","variablen":{"`+name+`":"x"}}`); c != 403 {
-			t.Fatalf("gesperrte Variable %s angenommen: %d", name, c)
+		if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/pipelines", admin, `{"ref":"main","variables":{"`+name+`":"x"}}`); c != 403 {
+			t.Fatalf("blocked variable %s accepted: %d", name, c)
 		}
 	}
-	c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/zeitplaene", admin, `{"ref":"main","cron":"0 3 * * *","variablen":{"MODUS":"voll"}}`)
+	c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/schedules", admin, `{"ref":"main","cron":"0 3 * * *","variables":{"MODUS":"voll"}}`)
 	var z Zeitplan
 	json.Unmarshal([]byte(b), &z)
 	if c != 200 || z.ID == "" {
-		t.Fatalf("Zeitplan anlegen: %d %s", c, b)
+		t.Fatalf("create schedule: %d %s", c, b)
 	}
-	resp, _ := http.Post(ts.URL+"/api/repos/app/zeitplaene", "application/json", strings.NewReader(`{"ref":"main","cron":"99 * * * *"}`))
+	resp, _ := http.Post(ts.URL+"/api/repos/app/schedules", "application/json", strings.NewReader(`{"ref":"main","cron":"99 * * * *"}`))
 	resp.Body.Close()
 	if resp.StatusCode != 422 {
-		t.Fatalf("falscher cron angenommen: %d", resp.StatusCode)
+		t.Fatalf("invalid cron accepted: %d", resp.StatusCode)
 	}
 	drei, _ := time.ParseInLocation("2006-01-02 15:04", "2026-11-27 03:00", time.Local)
 	s.zeitplaeneAusfuehren(drei)
@@ -142,16 +142,16 @@ nachts:
 		return p.Quelle == "schedule" && p.Status == "success"
 	})
 	if n := r.namen(); strings.Count(strings.Join(n, ","), "nachts") != 1 || r.msg("nachts").Job.Env["MODUS"] != "voll" {
-		t.Fatalf("Zeitplan-Lauf falsch: %v", n)
+		t.Fatalf("schedule pipeline wrong: %v", n)
 	}
-	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/laeufe", admin, `{"ref":"main","variablen":{"X":"1"}}`); c != 200 {
-		t.Fatalf("Lauf per Hand: %d %s", c, b)
+	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/pipelines", admin, `{"ref":"main","variables":{"X":"1"}}`); c != 200 {
+		t.Fatalf("manual pipeline: %d %s", c, b)
 	}
 	warteBis(t, "Lauf per Hand", func() bool { p, _ := letzterLauf(s, "app", "main"); return p.Quelle == "web" && p.Status == "success" })
-	resp, _ = http.Post(ts.URL+"/api/repos/app/laeufe", "application/json", strings.NewReader(`{"ref":"gibtsnicht"}`))
+	resp, _ = http.Post(ts.URL+"/api/repos/app/pipelines", "application/json", strings.NewReader(`{"ref":"gibtsnicht"}`))
 	resp.Body.Close()
 	if resp.StatusCode != 422 {
-		t.Fatalf("Lauf auf fehlendem Branch: %d", resp.StatusCode)
+		t.Fatalf("pipeline on missing branch: %d", resp.StatusCode)
 	}
 }
 
@@ -159,16 +159,16 @@ func TestDockerRunnerNurFuerMain(t *testing.T) {
 	s, _ := newTestServer(t, t.TempDir())
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
-	bau := neuerRegieRunner(t, ts.URL, "bau", "&tags=docker&ohne_tags=0&docker=socket", nil)
+	bau := neuerRegieRunner(t, ts.URL, "bau", "&tags=docker&untagged=0&docker=socket", nil)
 	konf := "default: { image: alpine:3.22 }\nimage-bauen: { script: docker build ., tags: [docker] }\n"
 	pushKonfig(t, ts.URL, "app", "agent/x", ".gitlab-ci.yml", konf)
 	time.Sleep(300 * time.Millisecond)
 	if bau.msg("image-bauen") != nil {
-		t.Fatal("Branch-Job bekam Docker-Zugang")
+		t.Fatal("branch job got Docker access")
 	}
 	pushKonfig(t, ts.URL, "app2", "main", ".gitlab-ci.yml", konf)
 	warteBis(t, "main-Job auf Docker-Runner", func() bool { return bau.msg("image-bauen") != nil })
 	if !bau.msg("image-bauen").Job.Vertraut {
-		t.Fatal("main-Job nicht als vertraut markiert")
+		t.Fatal("main job not marked as trusted")
 	}
 }

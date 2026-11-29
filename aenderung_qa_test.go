@@ -44,10 +44,10 @@ func TestQaChangesTagPerHandZeitplan(t *testing.T) {
 	git(t, work, "push", "-q", ts.URL+"/git/app.git", "main")
 	warteBis(t, "erster Lauf", func() bool { p, _ := letzterLauf(s, "app", "main"); return p != nil && p.Status == "success" })
 	if got := qaJobNamen(s, "app", "main"); !slices.Equal(got, []string{"doku", "immer", "php"}) {
-		t.Fatalf("erster Push auf main: %v", got)
+		t.Fatalf("first push to main: %v", got)
 	}
 	// Zweiter Push auf main ohne docs/: doku fällt weg (Vergleich mit dem Stand vor dem Push).
-	exec.Command("git", "-C", s.repoDir("app"), "config", "saga.direkt", "true").Run()
+	exec.Command("git", "-C", s.repoDir("app"), "config", "saga.direct", "true").Run()
 	b := commitFile(t, work, "y.txt", "y\n", "ohne doku")
 	git(t, work, "push", "-q", ts.URL+"/git/app.git", "main")
 	warteBis(t, "zweiter Lauf", func() bool {
@@ -55,7 +55,7 @@ func TestQaChangesTagPerHandZeitplan(t *testing.T) {
 		return p != nil && p.SHA == b && p.Status == "success"
 	})
 	if got := qaJobNamen(s, "app", "main"); !slices.Equal(got, []string{"immer", "php"}) {
-		t.Fatalf("Push ohne docs/: %v", got)
+		t.Fatalf("push without docs/: %v", got)
 	}
 	// Tag neu auf a, dann versetzt auf b (a..b ohne docs/): changes gilt trotzdem.
 	git(t, work, "push", "-q", ts.URL+"/git/app.git", a+":refs/tags/v1")
@@ -69,22 +69,22 @@ func TestQaChangesTagPerHandZeitplan(t *testing.T) {
 		return p != nil && p.SHA == b && p.Status == "success"
 	})
 	if got := qaJobNamen(s, "app", "tags/v1"); !slices.Equal(got, []string{"doku", "immer", "php"}) {
-		t.Fatalf("versetzter Tag: %v", got)
+		t.Fatalf("moved tag: %v", got)
 	}
 	// Lauf per Hand auf main (b): changes zutreffend, exists findet sub/composer.json.
-	if c, body := anfrage(t, "POST", ts.URL+"/api/repos/app/laeufe", admin, `{"ref":"main"}`); c != 200 {
-		t.Fatalf("Lauf per Hand: %d %s", c, body)
+	if c, body := anfrage(t, "POST", ts.URL+"/api/repos/app/pipelines", admin, `{"ref":"main"}`); c != 200 {
+		t.Fatalf("manual pipeline: %d %s", c, body)
 	}
 	warteBis(t, "Lauf per Hand", func() bool {
 		p, _ := letzterLauf(s, "app", "main")
 		return p != nil && p.Quelle == "web" && p.Status == "success"
 	})
 	if got := qaJobNamen(s, "app", "main"); !slices.Equal(got, []string{"doku", "immer", "php"}) {
-		t.Fatalf("Lauf per Hand: %v", got)
+		t.Fatalf("manual pipeline: %v", got)
 	}
 	// Zeitplan auf main.
-	if c, body := anfrage(t, "POST", ts.URL+"/api/repos/app/zeitplaene", admin, `{"ref":"main","cron":"0 3 * * *"}`); c != 200 {
-		t.Fatalf("Zeitplan: %d %s", c, body)
+	if c, body := anfrage(t, "POST", ts.URL+"/api/repos/app/schedules", admin, `{"ref":"main","cron":"0 3 * * *"}`); c != 200 {
+		t.Fatalf("schedule: %d %s", c, body)
 	}
 	drei, _ := time.ParseInLocation("2006-01-02 15:04", "2026-11-27 03:00", time.Local)
 	s.zeitplaeneAusfuehren(drei)
@@ -93,7 +93,7 @@ func TestQaChangesTagPerHandZeitplan(t *testing.T) {
 		return p != nil && p.Quelle == "schedule" && p.Status == "success"
 	})
 	if got := qaJobNamen(s, "app", "main"); !slices.Equal(got, []string{"doku", "immer", "php"}) {
-		t.Fatalf("Zeitplan: %v", got)
+		t.Fatalf("schedule: %v", got)
 	}
 }
 
@@ -115,17 +115,17 @@ func TestQaChangesMergeTrainGegenMain(t *testing.T) {
 		return push != nil && push.SHA == kopf && push.Status == "success"
 	})
 	if got := qaJobNamen(s, "probe", "b"); slices.Contains(got, "doku") {
-		t.Fatalf("zweiter Push ohne docs/ hat doku: %v", got)
+		t.Fatalf("second push without docs/ has doku: %v", got)
 	}
 	r := land(t, ts, "b")
-	if r.Landing.Status != "gelandet" {
-		t.Fatalf("Landung: %+v", r.Landing)
+	if r.Landing.Status != "landed" {
+		t.Fatalf("landing: %+v", r.Landing)
 	}
 	if r.Landing.PipelineID == push.ID {
-		t.Fatalf("Landung hat den Push-Lauf %s übernommen, obwohl die Pipeline changes nutzt", push.ID)
+		t.Fatalf("landing reused push pipeline %s although the pipeline uses changes", push.ID)
 	}
 	if got := qaJobNamen(s, "probe", "land/b"); !slices.Contains(got, "doku") {
-		t.Fatalf("Kandidat gegen main ohne doku: %v", got)
+		t.Fatalf("candidate against main without doku: %v", got)
 	}
 }
 
@@ -134,7 +134,7 @@ func TestQaCompareToRandfaelle(t *testing.T) {
 	for _, ref := range []string{"-main", "main..x", "--output=/tmp/x"} {
 		konf := "a:\n  image: alpine\n  script: x\n  rules: [{ changes: { paths: [\"x\"], compare_to: \"" + ref + "\" } }]\n"
 		if _, err := leseKonfig([]byte(konf), "gitlab"); err == nil {
-			t.Errorf("compare_to %q angenommen", ref)
+			t.Errorf("compare_to %q accepted", ref)
 		}
 	}
 	for _, konf := range []string{
@@ -143,21 +143,21 @@ func TestQaCompareToRandfaelle(t *testing.T) {
 		"a:\n  image: alpine\n  script: x\n  rules: [{ exists: [] }]\n",
 	} {
 		if _, err := leseKonfig([]byte(konf), "gitlab"); err == nil {
-			t.Errorf("leere Muster angenommen: %s", konf)
+			t.Errorf("empty patterns accepted: %s", konf)
 		}
 	}
 	a := aenderungen{bekannt: true, dateien: []string{"x.txt"}, vergleich: map[string][]string{"main": {"x.txt"}}}
 	if !a.changesPasst(regel{Changes: []string{"src/**/*"}, CompareTo: "gibtsnicht"}) {
-		t.Error("unbekannte compare_to-Ref: Job fällt still weg")
+		t.Error("unknown compare_to ref: job silently dropped")
 	}
 	if a.changesPasst(regel{Changes: []string{"src/**/*"}, CompareTo: "main"}) {
-		t.Error("compare_to main ohne passende Datei trifft zu")
+		t.Error("compare_to main without matching file matches")
 	}
 	if a.changesPasst(regel{Changes: []string{"src/**/*"}}) {
-		t.Error("bekannter Unterschied ohne passende Datei trifft zu")
+		t.Error("known diff without matching file matches")
 	}
 	if !(aenderungen{}).changesPasst(regel{Changes: []string{"src/**/*"}}) {
-		t.Error("unbekannter Unterschied trifft nicht zu")
+		t.Error("unknown diff does not match")
 	}
 }
 
@@ -176,7 +176,7 @@ func TestQaExistsImZugMitGeloeschterDatei(t *testing.T) {
 			git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
 			warteBis(t, "main", func() bool { p, _ := letzterLauf(s, "probe", "main"); return p != nil && p.Status == "success" })
 			if !vorspulen {
-				exec.Command("git", "-C", s.repoDir("probe"), "config", "saga.direkt", "true").Run()
+				exec.Command("git", "-C", s.repoDir("probe"), "config", "saga.direct", "true").Run()
 				commitFile(t, work, "m.txt", "m\n", "main weiter")
 				git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
 				git(t, work, "checkout", "-q", "-b", "weg", "HEAD~1")
@@ -192,8 +192,8 @@ func TestQaExistsImZugMitGeloeschterDatei(t *testing.T) {
 				return p != nil && p.SHA == kopf && p.Status == "success"
 			})
 			r := land(t, ts, "weg")
-			if r.Landing.Status != "gelandet" {
-				t.Fatalf("Landung: %+v", r.Landing)
+			if r.Landing.Status != "landed" {
+				t.Fatalf("landing: %+v", r.Landing)
 			}
 			s.mu.Lock()
 			p := s.pipelines[r.Landing.PipelineID]
@@ -203,7 +203,7 @@ func TestQaExistsImZugMitGeloeschterDatei(t *testing.T) {
 			}
 			s.mu.Unlock()
 			if !slices.Contains(namen, "php") {
-				t.Fatalf("Landung getestet mit Lauf %s (%s, Quelle %s) ohne php: %v", p.ID, p.Ref, p.Quelle, namen)
+				t.Fatalf("landing tested with pipeline %s (%s, source %s) without php: %v", p.ID, p.Ref, p.Quelle, namen)
 			}
 		})
 	}

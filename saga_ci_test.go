@@ -20,7 +20,7 @@ func TestSagaCIHatVorrang(t *testing.T) {
 	git(t, work, "push", "-q", ts.URL+"/git/app.git", "main")
 	warteBis(t, "Lauf", func() bool { p, _ := letzterLauf(s, "app", "main"); return p != nil && p.Status == "success" })
 	if n := r.namen(); !slices.Contains(n, "neu") || slices.Contains(n, "alt") {
-		t.Fatalf("erwartet nur den Job aus .saga-ci.yml, bekommen %v", n)
+		t.Fatalf("want only the job from .saga-ci.yml, got %v", n)
 	}
 }
 
@@ -29,21 +29,21 @@ func TestSagaCIHatVorrang(t *testing.T) {
 func TestErstePipelineLandetNurAdmin(t *testing.T) {
 	s, ts, work := setup(t)
 	defer fakeRunner(t, ts.URL, 0)()
-	agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"schreiben"}, Maschine: true})
-	chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"schreiben", "admin"}, Maschine: true})
+	agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"write"}, Maschine: true})
+	chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"write", "admin"}, Maschine: true})
 	commitFile(t, work, "a.txt", "a", "Import ohne Pipeline")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
 	git(t, work, "checkout", "-q", "-b", "ci")
 	commitFile(t, work, ".saga-ci.yml", "test: { image: alpine:3.22, script: echo ok }\n", "Saga CI")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "ci")
-	if l := landeMit(t, ts, agent, "ci"); l.Status != "abgelehnt" || !strings.Contains(l.Note, "Admin") {
-		t.Fatalf("erste Pipeline ohne admin: %+v", l)
+	if l := landeMit(t, ts, agent, "ci"); l.Status != "rejected" || !strings.Contains(l.Note, "an admin lands") {
+		t.Fatalf("first pipeline without admin: %+v", l)
 	}
-	if l := landeMit(t, ts, chef, "ci"); l.Status != "gelandet" {
-		t.Fatalf("erste Pipeline mit admin: %+v", l)
+	if l := landeMit(t, ts, chef, "ci"); l.Status != "landed" {
+		t.Fatalf("first pipeline with admin: %+v", l)
 	}
 	if !strings.Contains(gitOutIn(s.repoDir("probe"), "show", "main:.saga-ci.yml"), "test:") {
-		t.Fatal(".saga-ci.yml ist nicht auf main")
+		t.Fatal(".saga-ci.yml is not on main")
 	}
 	// Ab jetzt ist die Pipeline geschützt – auch ohne „geschuetzt:“, wie bei einer aus
 	// GitLab umbenannten Datei: ein Agent ändert sie nicht, auch nicht über
@@ -55,8 +55,8 @@ func TestErstePipelineLandetNurAdmin(t *testing.T) {
 		git(t, work, "checkout", "-q", "-b", b)
 		commitFile(t, work, datei, "locker: { image: alpine:3.22, script: 'true' }\n", "Pipeline ändern")
 		git(t, work, "push", "-q", ts.URL+"/git/probe.git", b)
-		if l := landeMit(t, ts, agent, b); l.Status != "abgelehnt" || !strings.Contains(l.Note, "geschützte") {
-			t.Fatalf("%s durch Agent geändert: %+v", datei, l)
+		if l := landeMit(t, ts, agent, b); l.Status != "rejected" || !strings.Contains(l.Note, "protected paths") {
+			t.Fatalf("%s changed by agent: %+v", datei, l)
 		}
 	}
 }
@@ -65,17 +65,17 @@ func TestErstePipelineLandetNurAdmin(t *testing.T) {
 func TestErstePipelineRotLandetNicht(t *testing.T) {
 	s, ts, work := setup(t)
 	defer fakeRunner(t, ts.URL, 1)()
-	chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"schreiben", "admin"}, Maschine: true})
+	chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"write", "admin"}, Maschine: true})
 	commitFile(t, work, "a.txt", "a", "Import ohne Pipeline")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
 	vorher := strings.TrimSpace(gitOutIn(s.repoDir("probe"), "rev-parse", "main"))
 	git(t, work, "checkout", "-q", "-b", "ci")
 	commitFile(t, work, ".saga-ci.yml", "test: { image: alpine:3.22, script: 'exit 1' }\n", "Saga CI rot")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "ci")
-	if l := landeMit(t, ts, chef, "ci"); l.Status != "rot" {
-		t.Fatalf("rote erste Pipeline: %+v", l)
+	if l := landeMit(t, ts, chef, "ci"); l.Status != "failed" {
+		t.Fatalf("failed first pipeline: %+v", l)
 	}
 	if nachher := strings.TrimSpace(gitOutIn(s.repoDir("probe"), "rev-parse", "main")); nachher != vorher {
-		t.Fatal("main wurde mit roter Pipeline bewegt")
+		t.Fatal("main moved with a failed pipeline")
 	}
 }

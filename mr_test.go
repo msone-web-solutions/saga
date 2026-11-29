@@ -36,10 +36,10 @@ func TestMergeRequestFreigabeUndLanden(t *testing.T) {
 	l, _ := readTokens(data + "/tokens.json")
 	admin, bot := neuesToken(), neuesToken()
 	// Persönliche Tokens gelten nur, solange es den Benutzer gibt.
-	writeNutzer(data+"/nutzer.json", []nutzer{{Name: "anna", Handle: zufall(32), Erstellt: time.Now()}})
-	writeTokens(data+"/tokens.json", append(l, tokenEintrag{Name: "anna-token", Rollen: []string{"schreiben"}, Hash: tokenHash(anna), Besitzer: "anna"},
-		tokenEintrag{Name: "admin", Rollen: []string{"schreiben", "admin"}, Hash: tokenHash(admin), Maschine: true},
-		tokenEintrag{Name: "bot", Rollen: []string{"schreiben"}, Hash: tokenHash(bot), Maschine: true}))
+	writeNutzer(data+"/users.json", []nutzer{{Name: "anna", Handle: zufall(32), Erstellt: time.Now()}})
+	writeTokens(data+"/tokens.json", append(l, tokenEintrag{Name: "anna-token", Rollen: []string{"write"}, Hash: tokenHash(anna), Besitzer: "anna"},
+		tokenEintrag{Name: "admin", Rollen: []string{"write", "admin"}, Hash: tokenHash(admin), Maschine: true},
+		tokenEintrag{Name: "bot", Rollen: []string{"write"}, Hash: tokenHash(bot), Maschine: true}))
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
 	neuerRegieRunner(t, ts.URL, "r1", "", nil)
@@ -52,65 +52,65 @@ func TestMergeRequestFreigabeUndLanden(t *testing.T) {
 	head := commitFile(t, work, "neu.txt", "neu\n", "Neue Datei")
 	git(t, work, "push", "-q", ts.URL+"/git/app.git", "agent/f")
 
-	if c, b := anfrage(t, "PUT", ts.URL+"/api/repos/app/einstellungen", admin, `{"freigaben":1,"nur_mit_mr":true}`); c != 200 {
-		t.Fatalf("Regeln: %d %s", c, b)
+	if c, b := anfrage(t, "PUT", ts.URL+"/api/repos/app/settings", admin, `{"approvals":1,"mr_required":true}`); c != 200 {
+		t.Fatalf("rules: %d %s", c, b)
 	}
 	// Wer nur schreiben darf, schaltet die Regeln nicht ab.
-	if c, _ := anfrage(t, "PUT", ts.URL+"/api/repos/app/einstellungen", testToken, `{"freigaben":0,"nur_mit_mr":false}`); c != 403 {
-		t.Fatalf("Regeln ohne admin geändert: %d", c)
+	if c, _ := anfrage(t, "PUT", ts.URL+"/api/repos/app/settings", testToken, `{"approvals":0,"mr_required":false}`); c != 403 {
+		t.Fatalf("rules changed without admin: %d", c)
 	}
-	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/land", testToken, `{"branch":"agent/f"}`); c != 403 || !strings.Contains(b, "Merge-Request") {
-		t.Fatalf("Landen ohne MR: %d %s", c, b)
+	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/land", testToken, `{"branch":"agent/f"}`); c != 403 || !strings.Contains(b, "merge request") {
+		t.Fatalf("landing without MR: %d %s", c, b)
 	}
-	c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs", testToken, `{"branch":"agent/f","titel":"Neue Datei","text":"bitte prüfen"}`)
+	c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs", testToken, `{"branch":"agent/f","title":"Neue Datei","text":"bitte prüfen"}`)
 	if c != 200 {
-		t.Fatalf("MR anlegen: %d %s", c, b)
+		t.Fatalf("create MR: %d %s", c, b)
 	}
-	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs", testToken, `{"branch":"agent/f","titel":"doppelt"}`); c != 409 {
-		t.Fatalf("zweiter offener MR für denselben Branch: %d", c)
+	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs", testToken, `{"branch":"agent/f","title":"doppelt"}`); c != 409 {
+		t.Fatalf("second open MR for the same branch: %d", c)
 	}
-	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/landen", testToken, `{}`); c != 403 || !strings.Contains(b, "Freigabe") {
-		t.Fatalf("Landen ohne Freigabe: %d %s", c, b)
+	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/land", testToken, `{}`); c != 403 || !strings.Contains(b, "approval") {
+		t.Fatalf("landing without approval: %d %s", c, b)
 	}
-	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/freigeben", testToken, `{}`); c != 403 {
-		t.Fatalf("eigene Freigabe erlaubt: %d", c)
+	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/approve", testToken, `{}`); c != 403 {
+		t.Fatalf("own approval allowed: %d", c)
 	}
 	// Ein Maschinen-Token ohne Besitzer ist keine zweite Person.
-	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/freigeben", bot, `{}`); c != 403 {
-		t.Fatalf("Freigabe durch Maschinen-Token erlaubt: %d", c)
+	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/approve", bot, `{}`); c != 403 {
+		t.Fatalf("approval by machine token allowed: %d", c)
 	}
-	anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/kommentare", anna, `{"text":"sieht gut aus","datei":"neu.txt","zeile":1}`)
-	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/freigeben", anna, `{}`); c != 200 {
-		t.Fatalf("Freigabe von anna: %d", c)
+	anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/comments", anna, `{"text":"sieht gut aus","file":"neu.txt","line":1}`)
+	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/approve", anna, `{}`); c != 200 {
+		t.Fatalf("approval by anna: %d", c)
 	}
 	var ansicht struct {
 		MR struct {
-			Kommentare []Kommentar `json:"kommentare"`
+			Kommentare []Kommentar `json:"comments"`
 		} `json:"mr"`
 		Head    string `json:"head"`
 		Diff    string `json:"diff"`
-		Gueltig int    `json:"freigaben_gueltig"`
+		Gueltig int    `json:"approvals_valid"`
 		Commits []any  `json:"commits"`
 	}
 	_, b = anfrage(t, "GET", ts.URL+"/api/repos/app/mrs/1", testToken, "")
 	json.Unmarshal([]byte(b), &ansicht)
 	if ansicht.Head != head || ansicht.Gueltig != 1 || !strings.Contains(ansicht.Diff, "+neu") || len(ansicht.Commits) != 1 || len(ansicht.MR.Kommentare) != 1 {
-		t.Fatalf("Ansicht falsch: %+v", ansicht)
+		t.Fatalf("wrong view: %+v", ansicht)
 	}
 	// Neuer Push: Freigabe gilt nicht mehr.
 	commitFile(t, work, "noch.txt", "x\n", "Nachtrag")
 	git(t, work, "push", "-q", ts.URL+"/git/app.git", "agent/f")
-	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/landen", testToken, `{}`); c != 403 {
-		t.Fatalf("Landen mit veralteter Freigabe: %d %s", c, b)
+	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/land", testToken, `{}`); c != 403 {
+		t.Fatalf("landing with outdated approval: %d %s", c, b)
 	}
-	anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/freigeben", anna, `{}`)
-	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/landen", testToken, `{}`); c != 200 {
-		t.Fatalf("Landen nach Freigabe: %d %s", c, b)
+	anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/approve", anna, `{}`)
+	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/1/land", testToken, `{}`); c != 200 {
+		t.Fatalf("landing after approval: %d %s", c, b)
 	}
 	warteBis(t, "MR gelandet", func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return s.mrFinden("app", "1").Status == "gelandet"
+		return s.mrFinden("app", "1").Status == "landed"
 	})
 
 	// Wer selbst auf den Branch gepusht hat, kann den Merge-Request nicht freigeben –
@@ -120,13 +120,13 @@ func TestMergeRequestFreigabeUndLanden(t *testing.T) {
 	c2 := exec.Command("git", "-C", work, "push", "-q", ts.URL+"/git/app.git", "agent/g")
 	c2.Env = append(os.Environ(), gitAuthEnv(anna)...)
 	if out, err := c2.CombinedOutput(); err != nil {
-		t.Fatalf("Push als anna: %v %s", err, out)
+		t.Fatalf("push as anna: %v %s", err, out)
 	}
-	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs", testToken, `{"branch":"agent/g","titel":"G"}`); c != 200 {
-		t.Fatalf("zweiter MR: %d %s", c, b)
+	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs", testToken, `{"branch":"agent/g","title":"G"}`); c != 200 {
+		t.Fatalf("second MR: %d %s", c, b)
 	}
-	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/2/freigeben", anna, `{}`); c != 403 {
-		t.Fatalf("anna gibt eigene Commits frei: %d", c)
+	if c, _ := anfrage(t, "POST", ts.URL+"/api/repos/app/mrs/2/approve", anna, `{}`); c != 403 {
+		t.Fatalf("anna approves her own commits: %d", c)
 	}
 }
 
@@ -142,29 +142,29 @@ func TestCodeAnsicht(t *testing.T) {
 	git(t, work, "push", "-q", ts.URL+"/git/code.git", "main")
 
 	var baum struct {
-		Eintraege []baumEintrag `json:"eintraege"`
+		Eintraege []baumEintrag `json:"entries"`
 	}
-	getJSON(t, ts.URL+"/api/repos/code/baum?ref=main", &baum)
-	if len(baum.Eintraege) != 1 || baum.Eintraege[0].Typ != "ordner" || baum.Eintraege[0].Pfad != "src" {
-		t.Fatalf("Baum: %+v", baum)
+	getJSON(t, ts.URL+"/api/repos/code/tree?ref=main", &baum)
+	if len(baum.Eintraege) != 1 || baum.Eintraege[0].Typ != "dir" || baum.Eintraege[0].Pfad != "src" {
+		t.Fatalf("tree: %+v", baum)
 	}
 	var datei map[string]any
-	getJSON(t, ts.URL+"/api/repos/code/datei?ref=main&pfad=src/a.go", &datei)
-	if !strings.Contains(datei["inhalt"].(string), "println(1)") {
-		t.Fatalf("Datei: %v", datei)
+	getJSON(t, ts.URL+"/api/repos/code/file?ref=main&path=src/a.go", &datei)
+	if !strings.Contains(datei["content"].(string), "println(1)") {
+		t.Fatalf("file: %v", datei)
 	}
 	var hist []commitView
-	getJSON(t, ts.URL+"/api/repos/code/historie?ref=main&pfad=src/a.go", &hist)
+	getJSON(t, ts.URL+"/api/repos/code/history?ref=main&path=src/a.go", &hist)
 	if len(hist) != 2 || hist[0].Subject != "Zweite Fassung" {
-		t.Fatalf("Historie: %+v", hist)
+		t.Fatalf("history: %+v", hist)
 	}
 	var blame []blameZeile
-	getJSON(t, ts.URL+"/api/repos/code/blame?ref=main&pfad=src/a.go", &blame)
+	getJSON(t, ts.URL+"/api/repos/code/blame?ref=main&path=src/a.go", &blame)
 	if len(blame) != 3 || blame[0].Titel != "Erste Fassung" || blame[2].Titel != "Zweite Fassung" {
 		t.Fatalf("Blame: %+v", blame)
 	}
-	for _, p := range []string{"pfad=../etc/passwd", "pfad=src/../../x", "pfad=-n", "ref=--all", "ref=main&pfad=gibtsnicht"} {
-		if c, _ := anfrage(t, "GET", ts.URL+"/api/repos/code/datei?"+p, testToken, ""); c == 200 {
+	for _, p := range []string{"path=../etc/passwd", "path=src/../../x", "path=-n", "ref=--all", "ref=main&path=gibtsnicht"} {
+		if c, _ := anfrage(t, "GET", ts.URL+"/api/repos/code/file?"+p, testToken, ""); c == 200 {
 			t.Errorf("%s: 200", p)
 		}
 	}

@@ -30,10 +30,10 @@ const lastYML = `jobs:
       - sh job.sh
 `
 
-const lastJob = `i=0; while [ $i -lt 60 ]; do echo "Zeile $i $SAGA_JOB $SAGA_SHA"; i=$((i+1)); done
+const lastJob = `i=0; while [ $i -lt 60 ]; do echo "line $i $SAGA_JOB $SAGA_SHA"; i=$((i+1)); done
 sleep 1
-if [ -f FAIL ]; then echo "FEHLER: absichtlich rot"; exit 1; fi
-echo fertig
+if [ -f FAIL ]; then echo "ERROR: failing on purpose"; exit 1; fi
+echo done
 `
 
 type lastRun struct {
@@ -64,19 +64,19 @@ func gitIn(dir string, args ...string) (string, error) {
 }
 
 func runLast(args []string) {
-	fs := flag.NewFlagSet("last", flag.ExitOnError)
-	server := fs.String("server", "http://127.0.0.1:7421", "Adresse des Servers (eigene Testinstanz!)")
-	minutes := fs.Float64("minuten", 10, "Dauer")
-	agents := fs.Int("agenten", 5, "simulierte Agenten")
-	branches := fs.Int("branches", 4, "Branches je Agent")
-	work := fs.String("work", "last-work", "Arbeitsordner (wird geleert)")
-	outPath := fs.String("out", "messung.jsonl", "Messdatei")
-	pids := fs.String("pids", "", "PIDs von Server,Runner für die Speichermessung")
-	state := fs.String("state", "", "Pfad zur state.json des Servers (für die Größenmessung)")
-	modus := fs.String("modus", "push", "push: Branches pushen und warten · konflikt: alle landen Änderungen an denselben heißen Zeilen")
-	heiss := fs.Int("heiss", 1, "konflikt: Anzahl heißer Zeilen in shared.txt")
-	nacharbeit := fs.Float64("nacharbeit", 3, "konflikt: Sekunden, die ein Agent zum Auflösen eines Konflikts braucht")
-	fs.Parse(args)
+	fs := flag.NewFlagSet("loadtest", flag.ExitOnError)
+	server := fs.String("server", "http://127.0.0.1:7421", "server URL (use a separate test instance!)")
+	minutes := fs.Float64("minutes", 10, "duration")
+	agents := fs.Int("agents", 5, "simulated agents")
+	branches := fs.Int("branches", 4, "branches per agent")
+	work := fs.String("work", "loadtest-work", "work directory (will be emptied)")
+	outPath := fs.String("out", "loadtest.jsonl", "measurement file")
+	pids := fs.String("pids", "", "PIDs of server,runner for memory measurement")
+	state := fs.String("state", "", "path to the server's state.json (for size measurement)")
+	modus := fs.String("mode", "push", "push: push branches and wait · conflict: all agents land changes to the same hot lines")
+	heiss := fs.Int("hot", 1, "conflict: number of hot lines in shared.txt")
+	nacharbeit := fs.Float64("rework", 3, "conflict: seconds an agent needs to resolve a conflict")
+	parseFlags(fs, args)
 
 	abs, _ := filepath.Abs(*work)
 	os.RemoveAll(abs)
@@ -90,18 +90,18 @@ func runLast(args []string) {
 	l.stop = l.start.Add(time.Duration(*minutes * float64(time.Minute)))
 
 	var wg sync.WaitGroup
-	heissRepo := fmt.Sprintf("heiss-%d", l.start.Unix())
+	heissRepo := fmt.Sprintf("hot-%d", l.start.Unix())
 	for n := 0; n < *agents; n++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if *modus == "konflikt" {
+			if *modus == "conflict" {
 				l.konfliktAgent(n, heissRepo, *heiss, time.Duration(*nacharbeit*float64(time.Second)))
 				return
 			}
-			repo := "last-a"
+			repo := "loadtest-a"
 			if n >= (*agents+1)/2 {
-				repo = "last-b"
+				repo = "loadtest-b"
 			}
 			l.agent(n, repo, *branches)
 		}()
@@ -112,11 +112,11 @@ func runLast(args []string) {
 	time.Sleep(3 * time.Second)
 	close(done)
 	if st := l.state(); st != nil {
-		l.rec("ende", map[string]any{"queued": st["queued"], "running": st["running"],
+		l.rec("end", map[string]any{"queued": st["queued"], "running": st["running"],
 			"pipelines": st["total_pipelines"], "jobs": st["total_jobs"]})
 	}
 	f.Close()
-	fmt.Println("fertig:", *outPath)
+	fmt.Println("done:", *outPath)
 }
 
 func (l *lastRun) agent(n int, repo string, nBranches int) {
@@ -141,8 +141,8 @@ func (l *lastRun) agent(n int, repo string, nBranches int) {
 	seq, fehlerInFolge := 0, 0
 	for time.Now().Before(l.stop) {
 		if fehlerInFolge >= 20 { // Lauf wäre wertlos – laut abbrechen statt stumm weiterzählen
-			l.rec("abbruch", map[string]any{"agent": n, "repo": repo, "grund": "20 Pushes in Folge abgelehnt"})
-			fmt.Fprintf(os.Stderr, "agent %d: 20 Pushes in Folge abgelehnt – Abbruch\n", n)
+			l.rec("abort", map[string]any{"agent": n, "repo": repo, "reason": "20 pushes rejected in a row"})
+			fmt.Fprintf(os.Stderr, "agent %d: 20 pushes rejected in a row – aborting\n", n)
 			return
 		}
 		b := names[rnd.Intn(len(names))]
@@ -154,7 +154,7 @@ func (l *lastRun) agent(n int, repo string, nBranches int) {
 		sha, fail := "", false
 		for k := 0; k < rounds; k++ {
 			seq++
-			fn := filepath.Join(dir, fmt.Sprintf("datei-%d.txt", rnd.Intn(20)))
+			fn := filepath.Join(dir, fmt.Sprintf("file-%d.txt", rnd.Intn(20)))
 			fh, _ := os.OpenFile(fn, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 			fmt.Fprintf(fh, "%d %d %s\n", n, seq, strings.Repeat("x", rnd.Intn(2000)))
 			fh.Close()
@@ -165,7 +165,7 @@ func (l *lastRun) agent(n int, repo string, nBranches int) {
 				os.Remove(filepath.Join(dir, "FAIL"))
 			}
 			gitIn(dir, "add", "-A")
-			gitIn(dir, "commit", "-q", "-m", fmt.Sprintf("Agent %d Schritt %d", n, seq))
+			gitIn(dir, "commit", "-q", "-m", fmt.Sprintf("agent %d step %d", n, seq))
 			sha, _ = gitIn(dir, "rev-parse", "HEAD")
 			t0 := time.Now()
 			out, err := gitIn(dir, "push", "-q", url, b)
@@ -222,14 +222,14 @@ func (l *lastRun) konfliktAgent(n int, repo string, heiss int, nacharbeit time.D
 	if n == 0 {                              // Agent 0 legt das Repo an, die anderen warten auf main
 		var sb strings.Builder
 		for i := 1; i <= 200; i++ {
-			fmt.Fprintf(&sb, "zeile %d\n", i)
+			fmt.Fprintf(&sb, "line %d\n", i)
 		}
 		os.WriteFile(filepath.Join(dir, "shared.txt"), []byte(sb.String()), 0o644)
 		os.WriteFile(filepath.Join(dir, ".saga.yml"), []byte(heissYML), 0o644)
 		gitIn(dir, "add", "-A")
 		gitIn(dir, "commit", "-q", "-m", "Start")
 		if out, err := gitIn(dir, "push", "-q", url, "main"); err != nil {
-			fmt.Fprintln(os.Stderr, "agent 0: Repo anlegen:", out)
+			fmt.Fprintln(os.Stderr, "agent 0: creating repo:", out)
 			return
 		}
 	}
@@ -244,7 +244,7 @@ func (l *lastRun) konfliktAgent(n int, repo string, heiss int, nacharbeit time.D
 	schreibe := func(zeile, seq int) {
 		raw, _ := os.ReadFile(filepath.Join(dir, "shared.txt"))
 		zeilen := strings.Split(string(raw), "\n")
-		zeilen[zeile] = fmt.Sprintf("zeile %d: agent %d änderung %d", zeile+1, n, seq)
+		zeilen[zeile] = fmt.Sprintf("line %d: agent %d change %d", zeile+1, n, seq)
 		os.WriteFile(filepath.Join(dir, "shared.txt"), []byte(strings.Join(zeilen, "\n")), 0o644)
 	}
 	seq := 0
@@ -254,7 +254,7 @@ func (l *lastRun) konfliktAgent(n int, repo string, heiss int, nacharbeit time.D
 		gitIn(dir, "checkout", "-q", "-B", branch, "FETCH_HEAD")
 		zeile := rnd.Intn(heiss) * 5 // heiße Zeilen mit Abstand, damit sie sich nicht gegenseitig stören
 		schreibe(zeile, seq)
-		gitIn(dir, "commit", "-q", "-am", fmt.Sprintf("Agent %d Änderung %d", n, seq))
+		gitIn(dir, "commit", "-q", "-am", fmt.Sprintf("agent %d change %d", n, seq))
 		t0, versuche, ergebnis := time.Now(), 0, ""
 		for ergebnis == "" {
 			versuche++
@@ -269,20 +269,20 @@ func (l *lastRun) konfliktAgent(n int, repo string, heiss int, nacharbeit time.D
 				"GIT_COMMITTER_NAME=agent", "GIT_COMMITTER_EMAIL=agent@example.invalid")
 			out, _ := c.CombinedOutput()
 			code := c.ProcessState.ExitCode()
-			l.rec("landung", map[string]any{"agent": n, "aenderung": seq, "versuch": versuche, "exit": code, "ms": time.Since(t1).Milliseconds()})
+			l.rec("landing", map[string]any{"agent": n, "change": seq, "attempt": versuche, "exit": code, "ms": time.Since(t1).Milliseconds()})
 			switch {
 			case code == 0:
-				ergebnis = "gelandet"
+				ergebnis = "landed"
 			case code == 5 && versuche < 50 && time.Now().Before(l.stop.Add(5*time.Minute)):
 				time.Sleep(nacharbeit + time.Duration(rnd.Intn(1000))*time.Millisecond)
-				// saga land hat main schon hereingeholt und steht im Konflikt – oder nicht (-nachziehen=false).
+				// saga land hat main schon hereingeholt und steht im Konflikt – oder nicht (-sync=false).
 				_, imMerge := gitIn(dir, "rev-parse", "-q", "--verify", "MERGE_HEAD")
 				var err error
 				if imMerge != nil {
 					gitIn(dir, "fetch", "-q", url, "main")
 					_, err = gitIn(dir, "merge", "-q", "--no-edit", "FETCH_HEAD")
 				} else {
-					err = fmt.Errorf("Konflikt aus saga land")
+					err = fmt.Errorf("conflict from saga land")
 				}
 				if err != nil {
 					// Konflikt lösen: Stand von main nehmen, eigene Änderung neu anwenden.
@@ -295,7 +295,7 @@ func (l *lastRun) konfliktAgent(n int, repo string, heiss int, nacharbeit time.D
 				ergebnis = fmt.Sprintf("exit %d: %s", code, strings.TrimSpace(string(out))[:min(len(strings.TrimSpace(string(out))), 200)])
 			}
 		}
-		l.rec("aenderung", map[string]any{"agent": n, "aenderung": seq, "versuche": versuche, "ms": time.Since(t0).Milliseconds(), "ergebnis": ergebnis})
+		l.rec("change", map[string]any{"agent": n, "change": seq, "attempts": versuche, "ms": time.Since(t0).Milliseconds(), "result": ergebnis})
 		time.Sleep(time.Duration(500+rnd.Intn(1500)) * time.Millisecond)
 	}
 }

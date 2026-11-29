@@ -27,12 +27,12 @@ type Webhook struct {
 	ID         string    `json:"id"`
 	Repo       string    `json:"repo"`
 	URL        string    `json:"url"`
-	Ereignisse []string  `json:"ereignisse"` // push, pipeline, job, deploy, mr, land; leer = alle
-	Format     string    `json:"format"`     // json oder chat (Slack/Mattermost/Teams: {"text": …})
-	Schluessel string    `json:"-"`          // HMAC-Schlüssel, verschlüsselt in SchluesselEnc
-	Enc        string    `json:"schluessel_enc,omitempty"`
-	Von        string    `json:"von"`
-	Letzte     time.Time `json:"letzte,omitzero"`
+	Ereignisse []string  `json:"events"` // push, pipeline, job, deploy, mr, land; leer = alle
+	Format     string    `json:"format"` // json oder chat (Slack/Mattermost/Teams: {"text": …})
+	Schluessel string    `json:"-"`      // HMAC-Schlüssel, verschlüsselt in SchluesselEnc
+	Enc        string    `json:"key_enc,omitempty"`
+	Von        string    `json:"by"`
+	Letzte     time.Time `json:"last,omitzero"`
 	Status     string    `json:"status,omitempty"` // letzte Zustellung
 }
 
@@ -40,15 +40,15 @@ type Spiegel struct {
 	ID       string    `json:"id"`
 	Repo     string    `json:"repo"`
 	URL      string    `json:"url"`
-	Alle     bool      `json:"alle_branches"` // sonst main und Tags
-	Benutzer string    `json:"benutzer,omitempty"`
+	Alle     bool      `json:"all_branches"` // sonst main und Tags
+	Benutzer string    `json:"user,omitempty"`
 	Enc      string    `json:"token_enc,omitempty"`
-	Von      string    `json:"von"`
-	Letzte   time.Time `json:"letzte,omitzero"`
+	Von      string    `json:"by"`
+	Letzte   time.Time `json:"last,omitzero"`
 	Status   string    `json:"status,omitempty"`
 }
 
-var webhookEreignisse = []string{"push", "pipeline", "job", "deploy", "mr", "land", "zeitplan"}
+var webhookEreignisse = []string{"push", "pipeline", "job", "deploy", "mr", "land", "schedule"}
 
 // spiegelDateiErlaubt: nur Tests spiegeln in lokale Ordner (file://).
 var spiegelDateiErlaubt = false
@@ -98,7 +98,7 @@ func (s *Server) melden(ev Event) {
 		if h.Format == "chat" {
 			b, _ = json.Marshal(map[string]string{"text": fmt.Sprintf("[%s] %s", ev.Repo, ev.Text)})
 		} else {
-			b, _ = json.Marshal(map[string]any{"ereignis": ev.Type, "repo": ev.Repo, "text": ev.Text, "zeit": ev.Time, "seq": ev.Seq})
+			b, _ = json.Marshal(map[string]any{"event": ev.Type, "repo": ev.Repo, "text": ev.Text, "time": ev.Time, "seq": ev.Seq})
 		}
 		select {
 		case s.zustellungen <- zustellung{hook: h, daten: b, typ: ev.Type}:
@@ -133,9 +133,9 @@ func (s *Server) zusteller() {
 			req, _ := http.NewRequest(http.MethodPost, ziel, bytes.NewReader(z.daten))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("User-Agent", "Saga-Webhook")
-			req.Header.Set("X-Saga-Ereignis", z.typ)
-			req.Header.Set("X-Saga-Zeit", zeit)
-			req.Header.Set("X-Saga-Signatur", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+			req.Header.Set("X-Saga-Event", z.typ)
+			req.Header.Set("X-Saga-Time", zeit)
+			req.Header.Set("X-Saga-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 			resp, err := webhookClient.Do(req)
 			if err == nil {
 				resp.Body.Close()
@@ -144,7 +144,7 @@ func (s *Server) zusteller() {
 					break
 				}
 			} else {
-				status = "Fehler: " + err.Error()
+				status = "error: " + err.Error()
 			}
 			time.Sleep(pause)
 		}
@@ -179,7 +179,7 @@ func (s *Server) spiegler() {
 		s.mu.Lock()
 		sp.Letzte, sp.Status = time.Now(), status
 		if status != "ok" {
-			s.publish("spiegel", "", fmt.Sprintf("Spiegel %s von %s nach %s: %s", sp.ID, sp.Repo, nurHost(sp.URL), status))
+			s.publish("mirror", "", fmt.Sprintf("mirror %s from %s to %s: %s", sp.ID, sp.Repo, nurHost(sp.URL), status))
 		}
 		s.markDirty()
 		s.mu.Unlock()
@@ -193,7 +193,7 @@ func (s *Server) spiegelSchieben(sp Spiegel, token string) string {
 	}
 	konf, err := gitZiel(context.Background(), sp.URL)
 	if err != nil {
-		return "Fehler: " + err.Error()
+		return "error: " + err.Error()
 	}
 	args := append([]string{"-C", s.repoDir(sp.Repo), "push", "--porcelain", sp.URL}, specs...)
 	c := exec.Command("git", args...)
@@ -207,12 +207,12 @@ func (s *Server) spiegelSchieben(sp Spiegel, token string) string {
 	if err != nil {
 		t := strings.TrimSpace(string(out))
 		if token != "" {
-			t = strings.ReplaceAll(t, token, "[maskiert]")
+			t = strings.ReplaceAll(t, token, "[masked]")
 		}
 		if len(t) > 300 {
 			t = t[:300]
 		}
-		return "Fehler: " + t
+		return "error: " + t
 	}
 	return "ok"
 }
@@ -257,7 +257,7 @@ func zielErlaubt(u string, spiegel bool) bool {
 
 func (s *Server) apiAnbindung(w http.ResponseWriter, r *http.Request) {
 	if !hatRolle(r, "admin") {
-		http.Error(w, "nur mit Rolle admin", http.StatusForbidden)
+		http.Error(w, "requires role admin", http.StatusForbidden)
 		return
 	}
 	repo, ok := s.repoFromPath(w, r)
@@ -289,22 +289,22 @@ func (s *Server) apiAnbindung(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		URL        string   `json:"url"`
-		Ereignisse []string `json:"ereignisse"`
+		Ereignisse []string `json:"events"`
 		Format     string   `json:"format"`
-		Alle       bool     `json:"alle_branches"`
-		Benutzer   string   `json:"benutzer"`
+		Alle       bool     `json:"all_branches"`
+		Benutzer   string   `json:"user"`
 		Token      string   `json:"token"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
-		http.Error(w, "JSON erwartet", 400)
+		http.Error(w, "JSON expected", 400)
 		return
 	}
 	if klartextMitToken(in.URL, in.Token) {
-		http.Error(w, "mit Token nur https oder ssh", 422)
+		http.Error(w, "with a token only https or ssh", 422)
 		return
 	}
-	if !zielErlaubt(in.URL, art == "spiegel") {
-		http.Error(w, "url nicht erlaubt (https, beim Spiegel auch ssh; keine Zugangsdaten in der URL)", 422)
+	if !zielErlaubt(in.URL, art == "mirrors") {
+		http.Error(w, "url not allowed (https, for mirrors also ssh; no credentials in the URL)", 422)
 		return
 	}
 	if _, err := gitZiel(r.Context(), in.URL); err != nil {
@@ -317,7 +317,7 @@ func (s *Server) apiAnbindung(w http.ResponseWriter, r *http.Request) {
 	case "webhooks":
 		for _, e := range in.Ereignisse {
 			if !slices.Contains(webhookEreignisse, e) {
-				http.Error(w, "unbekanntes Ereignis "+e, 422)
+				http.Error(w, "unknown event "+e, 422)
 				return
 			}
 		}
@@ -333,11 +333,11 @@ func (s *Server) apiAnbindung(w http.ResponseWriter, r *http.Request) {
 		}
 		h.Enc = enc
 		s.webhooks = append(s.webhooks, h)
-		s.publish("repo", repo, fmt.Sprintf("%s legt Webhook %s an (%s)", h.Von, h.ID, nurHost(h.URL)))
+		s.publish("repo", repo, fmt.Sprintf("%s creates webhook %s (%s)", h.Von, h.ID, nurHost(h.URL)))
 		s.markDirty()
 		// Den Schlüssel zum Prüfen der Signatur sieht man genau einmal.
-		writeJSON(w, map[string]any{"webhook": h, "schluessel": h.Schluessel})
-	case "spiegel":
+		writeJSON(w, map[string]any{"webhook": h, "key": h.Schluessel})
+	case "mirrors":
 		sp := &Spiegel{ID: s.newID("s"), Repo: repo, URL: in.URL, Alle: in.Alle, Benutzer: in.Benutzer, Von: wer(r)}
 		if in.Token != "" {
 			enc, err := s.schutz(in.Token, repo, "spiegel:"+sp.ID)
@@ -351,7 +351,7 @@ func (s *Server) apiAnbindung(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		s.spiegel = append(s.spiegel, sp)
-		s.publish("repo", repo, fmt.Sprintf("%s legt Spiegel %s an (%s)", sp.Von, sp.ID, nurHost(sp.URL)))
+		s.publish("repo", repo, fmt.Sprintf("%s creates mirror %s (%s)", sp.Von, sp.ID, nurHost(sp.URL)))
 		s.markDirty()
 		select {
 		case s.spiegelSchub <- sp.ID:
@@ -365,7 +365,7 @@ func (s *Server) apiAnbindung(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiAnbindungLoeschen(w http.ResponseWriter, r *http.Request) {
 	if !hatRolle(r, "admin") {
-		http.Error(w, "nur mit Rolle admin", http.StatusForbidden)
+		http.Error(w, "requires role admin", http.StatusForbidden)
 		return
 	}
 	id := r.PathValue("id")

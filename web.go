@@ -35,8 +35,8 @@ func oberflaeche() http.Handler {
 	dist, _ := fs.Sub(webDist, "web/dist")
 	index, err := fs.ReadFile(dist, "index.html")
 	if err != nil {
-		index = []byte("<!doctype html><meta charset=utf-8><title>Saga</title><p>Die Weboberfläche ist nicht gebaut: " +
-			"<code>cd web &amp;&amp; npm ci &amp;&amp; npm run build</code>, danach <code>go build</code>.</p>")
+		index = []byte("<!doctype html><meta charset=utf-8><title>Saga</title><p>The web UI is not built: " +
+			"<code>cd web &amp;&amp; npm ci &amp;&amp; npm run build</code>, then <code>go build</code>.</p>")
 	}
 	dateien := http.FileServerFS(dist)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

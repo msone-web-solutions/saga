@@ -13,7 +13,7 @@ import (
 func TestGitTiefe(t *testing.T) {
 	for v, soll := range map[string]int{"": 20, "  ": 20, "x": 20, "-3": 20, "0": 0, "1": 1, "50": 50, "9999999": 100000} {
 		if ist := gitTiefe(v); ist != soll {
-			t.Errorf("gitTiefe(%q) = %d, erwartet %d", v, ist, soll)
+			t.Errorf("gitTiefe(%q) = %d, expected %d", v, ist, soll)
 		}
 	}
 }
@@ -22,7 +22,7 @@ func TestGitTiefe(t *testing.T) {
 // Historie, git im Container liest es, und ein Image mit eigenem Startbefehl läuft.
 func TestJobBekommtGitHistorie(t *testing.T) {
 	if os.Getenv("SAGA_DOCKER_TEST") != "1" {
-		t.Skip("nur mit SAGA_DOCKER_TEST=1 (braucht Docker)")
+		t.Skip("only with SAGA_DOCKER_TEST=1 (needs Docker)")
 	}
 	quelle := t.TempDir()
 	git(t, quelle, "init", "-q", "-b", "main")
@@ -50,12 +50,12 @@ func TestJobBekommtGitHistorie(t *testing.T) {
 	out, err := exec.CommandContext(ctx, "docker", "exec", "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", "GIT_CONFIG_VALUE_0=/work",
 		name, "git", "-C", "/work", "log", "--format=%s").CombinedOutput()
 	if err != nil {
-		t.Fatalf("git im Container: %v %s", err, out)
+		t.Fatalf("git in container: %v %s", err, out)
 	}
 	if got := strings.Fields(strings.TrimSpace(string(out))); len(got) != 4 || !strings.Contains(string(out), "Commit c") || strings.Contains(string(out), "Commit a") {
-		t.Fatalf("erwartet die zwei geholten Commits (b, c), bekommen %q", out)
+		t.Fatalf("expected the two fetched commits (b, c), got %q", out)
 	}
 	if out, err := exec.CommandContext(ctx, "docker", "exec", name, "cat", "/work/c.txt").CombinedOutput(); err != nil || string(out) != "c" {
-		t.Fatalf("Dateien fehlen: %v %q", err, out)
+		t.Fatalf("files missing: %v %q", err, out)
 	}
 }

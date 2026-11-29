@@ -43,6 +43,9 @@ export class NichtAngemeldet extends Error {}
 export class NichtErreichbar extends Error {}
 export class NichtGefunden extends Error {}
 
+/** Alte deutsche Seitenadressen leiten auf die englischen um (Suche und #-Fragment bleiben erhalten). */
+const ALIASE: Record<string, string> = { '/anmelden': '/login', '/einrichten': '/setup', '/konto': '/account' };
+
 let routen: Route[] = [];
 let shared: Shared = { name: 'Saga', auth: { user: null }, sidebarOpen: true, csrf: '' };
 let seite: Seite = { component: '', url: '', props: { ...shared }, laedt: true };
@@ -76,6 +79,12 @@ function finde(url: URL): { r: Route; params: string[] } | null {
 
 async function laden(href: string, opts: { ersetzen?: boolean; push?: boolean; behalten?: boolean } = {}) {
     const url = new URL(href, window.location.origin);
+    if (ALIASE[url.pathname]) {
+        url.pathname = ALIASE[url.pathname];
+        if (!opts.push) {
+            opts = { ...opts, ersetzen: true };
+        }
+    }
     const treffer = finde(url);
     const id = ++lauf;
     if (!treffer) {
@@ -85,7 +94,7 @@ async function laden(href: string, opts: { ersetzen?: boolean; push?: boolean; b
     const { r, params } = treffer;
     if (!r.oeffentlich && !shared.auth.user) {
         const ziel = url.pathname + url.search;
-        await laden(`/anmelden?ziel=${encodeURIComponent(ziel)}`, { ersetzen: true });
+        await laden(`/login?next=${encodeURIComponent(ziel)}`, { ersetzen: true });
         return;
     }
     if (opts.push) {
@@ -102,7 +111,7 @@ async function laden(href: string, opts: { ersetzen?: boolean; push?: boolean; b
     } catch (e) {
         if (e instanceof NichtAngemeldet) {
             teileSetzen({ auth: { user: null } });
-            await laden(`/anmelden?ziel=${encodeURIComponent(url.pathname + url.search)}`, { ersetzen: true });
+            await laden(`/login?next=${encodeURIComponent(url.pathname + url.search)}`, { ersetzen: true });
             return;
         }
         if (e instanceof NichtGefunden) {
@@ -164,7 +173,7 @@ export function Link({ href, method, as, prefetch: _p, preserveScroll: _ps, onCl
         if (method === 'post') {
             void fetch(ziel, { method: 'POST', headers: { 'X-Saga-CSRF': shared.csrf } }).then(() => {
                 teileSetzen({ auth: { user: null } });
-                router.visit('/anmelden', { replace: true });
+                router.visit('/login', { replace: true });
             });
             return;
         }

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { BogenText, Dauer, de, Einheit, FARBE, GRAU, Geteilt, Halbbogen, NAME, Punktmatrix, uhr, Verlauf } from '@/components/saga/nordlicht/anzeigen';
 import { Buehne } from '@/components/saga/nordlicht/buehne';
 import type { BuehneApi, Stand } from '@/components/saga/nordlicht/buehne';
+import { landingText, locale, t, tr } from '@/lib/i18n';
 import type { MetricRun, Metrics } from '@/types/saga';
 
 /** Holt die Kennzahlen jede Sekunde, solange die Seite sichtbar ist. */
@@ -94,9 +95,9 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
     const gesehen = useRef<Map<string, string> | null>(null);
 
     useEffect(() => {
-        const t = window.setInterval(() => setJetzt(new Date()), 1000);
+        const iv = window.setInterval(() => setJetzt(new Date()), 1000);
 
-        return () => window.clearInterval(t);
+        return () => window.clearInterval(iv);
     }, []);
 
     // Die 18 zuletzt aktiven Branches, nach Name geordnet; je Branch die letzten Läufe.
@@ -119,7 +120,7 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
                     dauer: letzte?.finished ? Date.parse(letzte.finished) - Date.parse(letzte.created) : 0,
                 };
             })
-            .sort((a, b) => a.repo.localeCompare(b.repo) || a.ref.localeCompare(b.ref, 'de', { numeric: true }));
+            .sort((a, b) => a.repo.localeCompare(b.repo) || a.ref.localeCompare(b.ref, undefined, { numeric: true }));
 
         return { staende, laeufe };
     }, [daten]);
@@ -134,8 +135,8 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
         if (!daten) {
             return;
         }
-        const t = daten.totals, fertig = t.success + t.failed;
-        buehne.current?.zustand(fertig ? t.success / fertig : 1, daten.running);
+        const tot = daten.totals, fertig = tot.success + tot.failed;
+        buehne.current?.zustand(fertig ? tot.success / fertig : 1, daten.running);
         const vorher = gesehen.current;
         const neu = new Map<string, string>();
         for (const r of daten.recent) {
@@ -157,22 +158,20 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
     if (!daten) {
         return (
             <div className="nl">
-                <Head title="Leitstand" />
+                <Head title={t('nav.dashboard')} />
                 <div className="leer">
-                    <p className="hud">Saga // Leitstand</p>
-                    <h1>Der Kern antwortet nicht.</h1>
-                    <p>
-                        Starte ihn mit <code>./dienste.sh installieren</code> im Ordner des Kerns. Die Seite verbindet sich von selbst, sobald er läuft.
-                    </p>
+                    <p className="hud">{t('dash.hud')}</p>
+                    <h1>{t('dash.down')}</h1>
+                    <p>{tr('dash.down_text', { cmd: <code>./dienste.sh installieren</code> })}</p>
                 </div>
             </div>
         );
     }
 
-    const t = daten.totals, fertig = t.success + t.failed;
+    const tot = daten.totals, fertig = tot.success + tot.failed;
     const plaetze = daten.runners.reduce((n, r) => n + r.slots, 0), belegt = daten.runners.reduce((n, r) => n + r.busy, 0);
-    const warmQ = t.warm + t.kalt ? (t.warm / (t.warm + t.kalt)) * 100 : 0;
-    const gruenQ = fertig ? (t.success / fertig) * 100 : 0;
+    const warmQ = tot.warm + tot.cold ? (tot.warm / (tot.warm + tot.cold)) * 100 : 0;
+    const gruenQ = fertig ? (tot.success / fertig) * 100 : 0;
     const halb = daten.buckets.length / 2;
     const vorne = daten.buckets.slice(0, halb).reduce((n, b) => n + b.pushes, 0), hinten = daten.buckets.slice(halb).reduce((n, b) => n + b.pushes, 0);
     const maxB = Math.max(1, ...daten.buckets.map((b) => b.pushes));
@@ -181,35 +180,35 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
     const selGruen = selFertig.filter((r) => r.status === 'success').length;
     const selQ = selFertig.length ? (selGruen / selFertig.length) * 100 : 0;
 
-    let trend = 'noch ruhig', trendRunter = false;
+    let trend = t('dash.quiet'), trendRunter = false;
     if (vorne >= 10) {
         const dp = ((hinten - vorne) / vorne) * 100;
-        trend = `${dp >= 0 ? '↗ +' : '↘ '}${de(dp)} % zur ersten Hälfte`;
+        trend = t('dash.trend_pct', { sign: dp >= 0 ? '↗ +' : '↘ ', pct: de(dp) });
         trendRunter = dp < 0;
     } else if (hinten > 0) {
-        trend = `↗ ${de(hinten)} davon in der letzten halben Stunde`;
+        trend = t('dash.trend_recent', { n: de(hinten) });
     }
 
     return (
         <div className="nl">
-            <Head title="Leitstand" />
+            <Head title={t('nav.dashboard')} />
             <div className="app">
                 <header className="kopf">
                     <div className="marke">
                         <img src="/saga-icon.svg" alt="" />
                         Saga
                     </div>
-                    <nav className="reiter" aria-label="Bereiche">
-                        <Link href="/dashboard" aria-current="page">Leitstand</Link>
-                        <Link href="/repos">Repos</Link>
-                        <Link href="/runs">Läufe</Link>
+                    <nav className="reiter" aria-label={t('nav.sections')}>
+                        <Link href="/dashboard" aria-current="page">{t('nav.dashboard')}</Link>
+                        <Link href="/repos">{t('nav.repos')}</Link>
+                        <Link href="/runs">{t('nav.pipelines')}</Link>
                     </nav>
                     <div className="rechts">
                         <span className={`live${live ? '' : ' aus'}`} role="status">
                             <i />
-                            <span>{live ? 'live · jede Sekunde' : 'Kern nicht erreichbar · letzter Stand'}</span>
+                            <span>{live ? t('dash.live') : t('dash.offline')}</span>
                         </span>
-                        <span className="uhr">{jetzt.toLocaleTimeString('de-DE')}</span>
+                        <span className="uhr">{jetzt.toLocaleTimeString(locale())}</span>
                     </div>
                 </header>
 
@@ -217,11 +216,11 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
                     <section className="links">
                         <article className="karte">
                             <div className="titel">
-                                Läufe · letzte Stunde
+                                {t('dash.runs_hour')}
                                 <Icon d="M4 20V10M10 20V4M16 20v-7M22 20H2" />
                             </div>
                             <h1 className="gross zahl">
-                                <Geteilt wert={t.pushes} einheit={t.pushes === 1 ? 'Lauf' : 'Läufe'} />
+                                <Geteilt wert={tot.pushes} einheit={t('dash.run_unit', { n: tot.pushes })} />
                             </h1>
                             <div className={`trend${trendRunter ? ' runter' : ''}`}>{trend}</div>
                             <div className="saeulen" aria-hidden="true">
@@ -235,7 +234,7 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
                         </article>
                         <article className="karte tacho">
                             <div className="titel">
-                                Grün-Quote
+                                {t('dash.green_rate')}
                                 <Icon d="M20 6 9 17l-5-5" />
                             </div>
                             <Halbbogen wert={gruenQ} max={100} farbe={gruenQ > 85 ? '#3dffb0' : gruenQ > 60 ? '#ffbd59' : '#ff5d72'} hoehe={190}>
@@ -244,7 +243,7 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
                                     <Einheit>%</Einheit>
                                 </BogenText>
                                 <text x="150" y="176" textAnchor="middle" fill={GRAU} fontFamily="JetBrains Mono" fontSize="10.5">
-                                    {`${de(t.success)} grün von ${de(fertig)} fertigen Läufen`}
+                                    {t('dash.green_of', { ok: de(tot.success), n: de(fertig) })}
                                 </text>
                             </Halbbogen>
                         </article>
@@ -257,13 +256,13 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
                         filter={filter}
                         laufend={daten.running}
                         wartet={daten.queued}
-                        info={`${staende.length} Branches · ${belegt}/${plaetze} Plätze`}
+                        info={t('dash.stage_info', { n: staende.length, busy: belegt, slots: plaetze })}
                         onWahl={setAuswahl}
                     />
 
                     <aside className="karte rechts-spalte">
                         <div className="titel">
-                            Branch
+                            {t('dash.branch')}
                             <Icon d="M6 8.5v7M18 10.5c0 4-6 3-11 6M6 3.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM6 15.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM18 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z" />
                         </div>
                         {gewaehlt ? (
@@ -274,43 +273,41 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
                                 </h2>
                                 <div className="zeile-info">
                                     <span className="status" style={{ color: FARBE[gewaehlt.status] ?? GRAU }}>
-                                        {NAME[gewaehlt.status] ?? gewaehlt.status}
+                                        {NAME(gewaehlt.status)}
                                     </span>
-                                    <span>
-                                        zuletzt {uhr(gewaehlt.created)} · <span className="mono">{gewaehlt.sha.slice(0, 8)}</span>
-                                    </span>
-                                    <Link href={`/repos/${encodeURIComponent(gewaehlt.repo)}?ref=${encodeURIComponent(gewaehlt.ref)}`}>Zum Repo</Link>
+                                    <span>{tr('dash.last', { time: uhr(gewaehlt.created), sha: <span className="mono">{gewaehlt.sha.slice(0, 8)}</span> })}</span>
+                                    <Link href={`/repos/${encodeURIComponent(gewaehlt.repo)}?ref=${encodeURIComponent(gewaehlt.ref)}`}>{t('dash.to_repo')}</Link>
                                 </div>
                                 <div className={`quote${selQ >= 80 ? ' gut' : ''}`}>
                                     <div className="lbl">
-                                        <span>Grün auf diesem Branch</span>
-                                        <span className="mono">{selFertig.length ? `${selGruen} / ${selFertig.length} Läufe` : 'noch kein Ergebnis'}</span>
+                                        <span>{t('dash.green_branch')}</span>
+                                        <span className="mono">{selFertig.length ? t('dash.green_branch_count', { ok: selGruen, n: selFertig.length }) : t('dash.no_result')}</span>
                                     </div>
                                     <div className="gross zahl">{selFertig.length ? <Geteilt wert={selQ} einheit="%" /> : '–'}</div>
                                     <Punktmatrix runs={selRuns} />
                                 </div>
                             </>
                         ) : (
-                            <h2 className="branch-name">Noch kein Push</h2>
+                            <h2 className="branch-name">{t('dash.no_push')}</h2>
                         )}
                         <div className="kacheln">
                             <div className="kachel">
-                                <div className="zahl">{t.jobs ? <Dauer ms={t.start_p50} /> : '–'}</div>
-                                <div>Push bis Jobstart, Median</div>
+                                <div className="zahl">{tot.jobs ? <Dauer ms={tot.start_p50} /> : '–'}</div>
+                                <div>{t('dash.push_to_start')}</div>
                             </div>
                             <div className="kachel">
-                                <div className="zahl">{fertig ? <Dauer ms={t.run_p50} /> : '–'}</div>
-                                <div>Push bis Ergebnis, Median</div>
+                                <div className="zahl">{fertig ? <Dauer ms={tot.run_p50} /> : '–'}</div>
+                                <div>{t('dash.push_to_result')}</div>
                             </div>
                             <div className="kachel">
-                                <div className="zahl">{t.gelandet ? <Dauer ms={t.land_p50} /> : '–'}</div>
-                                <div>{t.gelandet ? `Anmelden bis gelandet, Median · 95 % unter ${de(t.land_p95 / 1000, 1)} s` : 'Anmelden bis gelandet'}</div>
+                                <div className="zahl">{tot.landed ? <Dauer ms={tot.land_p50} /> : '–'}</div>
+                                <div>{tot.landed ? t('dash.land_median', { s: de(tot.land_p95 / 1000, 1) }) : t('dash.land')}</div>
                             </div>
                             <div className="kachel">
                                 <div className="zahl">
-                                    <Geteilt wert={daten.queued} einheit={daten.queued === 1 ? 'Job' : 'Jobs'} />
+                                    <Geteilt wert={daten.queued} einheit={t('dash.job_unit', { n: daten.queued })} />
                                 </div>
-                                <div>{`wartet · ${belegt}/${plaetze} Plätze belegt`}</div>
+                                <div>{t('dash.waiting_slots', { busy: belegt, slots: plaetze })}</div>
                             </div>
                         </div>
                         <div className="queue">
@@ -318,15 +315,15 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                                     <path d="M6 8.5v7M8.5 18h7M6 8.5c0 5 12 3 12 7M6 3.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM6 15.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM18 15.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z" />
                                 </svg>
-                                Merge-Queue
-                                <span className="mono">{`${t.gelandet} gelandet · ${t.land_offen} offen`}</span>
+                                {t('dash.queue')}
+                                <span className="mono">{t('dash.queue_counts', { landed: tot.landed, open: tot.land_open })}</span>
                             </h3>
                             {(daten.landings ?? []).length === 0 && (
                                 <div className="landung">
                                     <i style={{ background: GRAU }} />
-                                    <b>Noch nichts gelandet</b>
+                                    <b>{t('dash.nothing_landed')}</b>
                                     <span />
-                                    <small>Branch pushen, dann saga land</small>
+                                    <small>{t('dash.queue_hint')}</small>
                                 </div>
                             )}
                             {(daten.landings ?? []).map((l) => (
@@ -334,8 +331,8 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
                                     <i style={{ background: FARBE[l.status], boxShadow: `0 0 8px ${FARBE[l.status]}` }} />
                                     <b>{`${l.repo} / ${l.branch}`}</b>
                                     <span style={{ color: FARBE[l.status] }}>
-                                        {l.status}
-                                        {l.fast_forward && l.status === 'gelandet' ? ' · vorgespult' : ''}
+                                        {landingText(l.status)}
+                                        {l.fast_forward && l.status === 'landed' ? t('dash.fast_forward') : ''}
                                     </span>
                                     <small title={l.note}>{`${uhr(l.created)} · ${l.by}${l.note ? ` · ${l.note}` : ''}`}</small>
                                 </div>
@@ -345,11 +342,11 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
                             <input
                                 value={filter}
                                 onChange={(e) => setFilter(e.target.value.trim().toLowerCase())}
-                                placeholder="Branch oder Repo filtern …"
-                                aria-label="Branches filtern"
+                                placeholder={t('dash.filter_placeholder')}
+                                aria-label={t('dash.filter_label')}
                                 autoComplete="off"
                             />
-                            <button type="submit" aria-label="Filtern">
+                            <button type="submit" aria-label={t('dash.filter')}>
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
                                     <path d="M5 12h14M13 6l6 6-6 6" />
                                 </svg>
@@ -358,30 +355,30 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
                     </aside>
 
                     <section className="unten">
-                        <BogenKarte titel="Runner-Auslastung" info={[`${daten.running} laufen`, `${daten.queued} warten`]} wert={belegt} max={Math.max(1, plaetze)} farbe="#4be3ff">
+                        <BogenKarte titel={t('dash.runner_load')} info={[t('dash.n_running', { n: daten.running }), t('dash.n_waiting', { n: daten.queued })]} wert={belegt} max={Math.max(1, plaetze)} farbe="#4be3ff">
                             {belegt}
                             <Einheit>/{plaetze}</Einheit>
                         </BogenKarte>
-                        <BogenKarte titel="Warme Sandboxes" info={[`${t.warm} warm`, `${t.kalt} kalt`]} wert={warmQ} max={100} farbe="#3dffb0">
+                        <BogenKarte titel={t('dash.warm_sandboxes')} info={[t('dash.n_warm', { n: tot.warm }), t('dash.n_cold', { n: tot.cold })]} wert={warmQ} max={100} farbe="#3dffb0">
                             {de(warmQ, 1)}
                             <Einheit>%</Einheit>
                         </BogenKarte>
                         <BogenKarte
-                            titel="Push bis Jobstart"
-                            info={[`95 % unter ${de(t.start_p95)} ms`]}
-                            wert={Math.min(t.start_p50, 2000)}
+                            titel={t('dash.push_to_start_title')}
+                            info={[t('dash.p95_ms', { n: de(tot.start_p95) })]}
+                            wert={Math.min(tot.start_p50, 2000)}
                             max={2000}
-                            farbe={t.start_p50 > 1000 ? '#ffbd59' : '#3dffb0'}
+                            farbe={tot.start_p50 > 1000 ? '#ffbd59' : '#3dffb0'}
                         >
-                            {t.jobs ? de(t.start_p50) : '–'}
+                            {tot.jobs ? de(tot.start_p50) : '–'}
                             <Einheit>ms</Einheit>
                         </BogenKarte>
                         <article className="karte verlauf">
                             <div className="titel">
-                                Push bis Ergebnis
+                                {t('dash.push_to_result_title')}
                                 <Icon d="M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z" />
                             </div>
-                            <div className="gross zahl">{fertig ? <Dauer ms={t.run_p50} /> : '–'}</div>
+                            <div className="gross zahl">{fertig ? <Dauer ms={tot.run_p50} /> : '–'}</div>
                             <Verlauf buckets={daten.buckets} />
                         </article>
                     </section>

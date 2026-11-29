@@ -42,10 +42,10 @@ func TestQASagaCIVorAllenAnderen(t *testing.T) {
 	commitFile(t, work, ".saga-ci.yml", "neu: { image: alpine:3.22, script: echo neu }\n", "Saga CI")
 	ciQAPush(t, ts, work, "main")
 	if p := ciQAWarteFertig(t, s, "main"); p.Status != "success" {
-		t.Fatalf("Lauf: %s", p.Status)
+		t.Fatalf("pipeline: %s", p.Status)
 	}
 	if n := r.namen(); !slices.Equal(n, []string{"neu"}) {
-		t.Fatalf("erwartet nur [neu], bekommen %v", n)
+		t.Fatalf("want only [neu], got %v", n)
 	}
 }
 
@@ -57,7 +57,7 @@ func TestQASagaYmlVorGitlab(t *testing.T) {
 	ciQAPush(t, ts, work, "main")
 	ciQAWarteFertig(t, s, "main")
 	if n := r.namen(); !slices.Equal(n, []string{"alt"}) {
-		t.Fatalf("erwartet nur [alt], bekommen %v", n)
+		t.Fatalf("want only [alt], got %v", n)
 	}
 }
 
@@ -67,17 +67,17 @@ func TestQANurGitlabLaeuftWeiter(t *testing.T) {
 	commitFile(t, work, ".gitlab-ci.yml", "stages: [build, test]\nb: { stage: build, image: alpine:3.22, script: echo b }\nt: { stage: test, image: alpine:3.22, script: echo t }\n", "GitLab")
 	ciQAPush(t, ts, work, "main")
 	if p := ciQAWarteFertig(t, s, "main"); p.Status != "success" {
-		t.Fatalf("Lauf: %s", p.Status)
+		t.Fatalf("pipeline: %s", p.Status)
 	}
 	if n := r.namen(); !slices.Equal(n, []string{"b", "t"}) {
-		t.Fatalf("erwartet [b t], bekommen %v", n)
+		t.Fatalf("want [b t], got %v", n)
 	}
 }
 
 // [K3] Erste Pipeline durch Admin: getestet mit der Pipeline des Kandidaten; rot → nicht gelandet.
 func TestQAErstePipelineAdminRotLandetNicht(t *testing.T) {
 	s, ts, r, work := ciQARegie(t, map[string]int{"kaputt": 1})
-	chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"schreiben", "admin"}, Maschine: true})
+	chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"write", "admin"}, Maschine: true})
 	commitFile(t, work, "a.txt", "a", "Import")
 	ciQAPush(t, ts, work, "main")
 	vorher := strings.TrimSpace(gitOutIn(s.repoDir("probe"), "rev-parse", "main"))
@@ -85,35 +85,35 @@ func TestQAErstePipelineAdminRotLandetNicht(t *testing.T) {
 	commitFile(t, work, ".saga-ci.yml", "kaputt: { image: alpine:3.22, script: 'false' }\n", "rote Pipeline")
 	ciQAPush(t, ts, work, "ci")
 	l := landeMit(t, ts, chef, "ci")
-	if l.Status == "gelandet" {
-		t.Fatalf("rote erste Pipeline gelandet: %+v", l)
+	if l.Status == "landed" {
+		t.Fatalf("failed first pipeline landed: %+v", l)
 	}
 	if !slices.Contains(r.namen(), "kaputt") {
-		t.Fatalf("nicht mit der Pipeline des Kandidaten getestet: %v", r.namen())
+		t.Fatalf("not tested with the candidate's pipeline: %v", r.namen())
 	}
 	if now := strings.TrimSpace(gitOutIn(s.repoDir("probe"), "rev-parse", "main")); now != vorher {
-		t.Fatalf("main bewegt: %s → %s", vorher, now)
+		t.Fatalf("main moved: %s → %s", vorher, now)
 	}
 }
 
 // [K3] Erste Pipeline durch Admin, grün: der Lande-Lauf nutzt die Jobs des Kandidaten.
 func TestQAErstePipelineAdminGruenMitKandidatenJobs(t *testing.T) {
 	s, ts, r, work := ciQARegie(t, nil)
-	chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"schreiben", "admin"}, Maschine: true})
+	chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"write", "admin"}, Maschine: true})
 	commitFile(t, work, "a.txt", "a", "Import")
 	ciQAPush(t, ts, work, "main")
 	git(t, work, "checkout", "-q", "-b", "ci")
 	commitFile(t, work, ".saga-ci.yml", "erst: { image: alpine:3.22, script: echo ok }\n", "Saga CI")
 	ciQAPush(t, ts, work, "ci")
 	l := landeMit(t, ts, chef, "ci")
-	if l.Status != "gelandet" {
-		t.Fatalf("erwartet gelandet: %+v", l)
+	if l.Status != "landed" {
+		t.Fatalf("want landed: %+v", l)
 	}
 	s.mu.Lock()
 	p := s.pipelines[l.PipelineID]
 	s.mu.Unlock()
 	if p == nil || p.Quelle != "merge_train" {
-		t.Fatalf("Landung ohne eigenen Merge-Train-Lauf: %+v", p)
+		t.Fatalf("landing without its own merge train pipeline: %+v", p)
 	}
 	if !slices.Contains(r.namen(), "erst") {
 		t.Fatalf("Jobs: %v", r.namen())
@@ -123,7 +123,7 @@ func TestQAErstePipelineAdminGruenMitKandidatenJobs(t *testing.T) {
 // [K3] Nicht-Admin ohne Pipeline auf main: auch eine gewöhnliche Änderung wird abgelehnt, main bleibt.
 func TestQAOhnePipelineNichtAdminNormaleAenderung(t *testing.T) {
 	s, ts, _, work := ciQARegie(t, nil)
-	agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"schreiben"}, Maschine: true})
+	agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"write"}, Maschine: true})
 	commitFile(t, work, "a.txt", "a", "Import")
 	ciQAPush(t, ts, work, "main")
 	vorher := strings.TrimSpace(gitOutIn(s.repoDir("probe"), "rev-parse", "main"))
@@ -131,11 +131,11 @@ func TestQAOhnePipelineNichtAdminNormaleAenderung(t *testing.T) {
 	commitFile(t, work, "b.txt", "b", "Änderung")
 	ciQAPush(t, ts, work, "x")
 	l := landeMit(t, ts, agent, "x")
-	if l.Status != "abgelehnt" || !strings.Contains(l.Note, "Pipeline") {
-		t.Fatalf("erwartet Ablehnung: %+v", l)
+	if l.Status != "rejected" || !strings.Contains(l.Note, "pipeline") {
+		t.Fatalf("want rejection: %+v", l)
 	}
 	if now := strings.TrimSpace(gitOutIn(s.repoDir("probe"), "rev-parse", "main")); now != vorher {
-		t.Fatal("main bewegt")
+		t.Fatal("main moved")
 	}
 }
 
@@ -143,23 +143,23 @@ func TestQAOhnePipelineNichtAdminNormaleAenderung(t *testing.T) {
 // .saga-ci.yml hinzu (würde per Vorrang übernehmen) → abgelehnt; Admin → gelandet.
 func TestQAUebernahmeDurchSagaCIGesperrt(t *testing.T) {
 	basen := map[string]string{
-		".gitlab-ci.yml": "geschuetzt: [deploy.sh]\nstreng: { image: alpine:3.22, script: echo streng }\n",
-		".saga.yml":      "geschuetzt: [deploy.sh]\njobs:\n  streng:\n    image: alpine:3.22\n    run: [echo streng]\n",
+		".gitlab-ci.yml": "protected: [deploy.sh]\nstreng: { image: alpine:3.22, script: echo streng }\n",
+		".saga.yml":      "protected: [deploy.sh]\njobs:\n  streng:\n    image: alpine:3.22\n    run: [echo streng]\n",
 	}
 	for datei, inhalt := range basen {
 		t.Run(datei, func(t *testing.T) {
 			s, ts, _, work := ciQARegie(t, nil)
-			agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"schreiben"}, Maschine: true})
-			chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"schreiben", "admin"}, Maschine: true})
+			agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"write"}, Maschine: true})
+			chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"write", "admin"}, Maschine: true})
 			commitFile(t, work, datei, inhalt, "Pipeline")
 			ciQAPush(t, ts, work, "main")
 			git(t, work, "checkout", "-q", "-b", "uebernahme")
 			commitFile(t, work, ".saga-ci.yml", "locker: { image: alpine:3.22, script: 'true' }\n", "übernehmen")
 			ciQAPush(t, ts, work, "uebernahme")
-			if l := landeMit(t, ts, agent, "uebernahme"); l.Status != "abgelehnt" || !strings.Contains(l.Note, ".saga-ci.yml") {
-				t.Fatalf("Agent übernimmt per .saga-ci.yml: %+v", l)
+			if l := landeMit(t, ts, agent, "uebernahme"); l.Status != "rejected" || !strings.Contains(l.Note, ".saga-ci.yml") {
+				t.Fatalf("agent takes over via .saga-ci.yml: %+v", l)
 			}
-			if l := landeMit(t, ts, chef, "uebernahme"); l.Status != "gelandet" {
+			if l := landeMit(t, ts, chef, "uebernahme"); l.Status != "landed" {
 				t.Fatalf("Admin: %+v", l)
 			}
 		})
@@ -169,16 +169,16 @@ func TestQAUebernahmeDurchSagaCIGesperrt(t *testing.T) {
 // [K4/Z] Agent löscht .saga-ci.yml, .gitlab-ci.yml bleibt (schwächere Pipeline übernähme) → abgelehnt.
 func TestQALoeschenDerVorrangdateiGesperrt(t *testing.T) {
 	s, ts, _, work := ciQARegie(t, nil)
-	agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"schreiben"}, Maschine: true})
+	agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"write"}, Maschine: true})
 	commitFile(t, work, ".gitlab-ci.yml", "locker: { image: alpine:3.22, script: 'true' }\n", "alt")
-	commitFile(t, work, ".saga-ci.yml", "geschuetzt: [deploy.sh]\nstreng: { image: alpine:3.22, script: echo streng }\n", "neu")
+	commitFile(t, work, ".saga-ci.yml", "protected: [deploy.sh]\nstreng: { image: alpine:3.22, script: echo streng }\n", "neu")
 	ciQAPush(t, ts, work, "main")
 	git(t, work, "checkout", "-q", "-b", "weg")
 	git(t, work, "rm", "-q", ".saga-ci.yml")
 	git(t, work, "commit", "-q", "-m", "weg")
 	ciQAPush(t, ts, work, "weg")
-	if l := landeMit(t, ts, agent, "weg"); l.Status != "abgelehnt" || !strings.Contains(l.Note, ".saga-ci.yml") {
-		t.Fatalf("Löschen der Vorrangdatei: %+v", l)
+	if l := landeMit(t, ts, agent, "weg"); l.Status != "rejected" || !strings.Contains(l.Note, ".saga-ci.yml") {
+		t.Fatalf("deleting the priority file: %+v", l)
 	}
 }
 
@@ -186,22 +186,22 @@ func TestQALoeschenDerVorrangdateiGesperrt(t *testing.T) {
 // Branches darf für die Landung nicht wiederverwendet werden – getestet wird mit main.
 func TestQAPushLaufMitEigenerSagaCIZaehltNicht(t *testing.T) {
 	s, ts, r, work := ciQARegie(t, map[string]int{"streng": 1})
-	agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"schreiben"}, Maschine: true})
+	agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"write"}, Maschine: true})
 	commitFile(t, work, ".gitlab-ci.yml", "streng: { image: alpine:3.22, script: 'false' }\n", "main-Pipeline")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "main")
 	git(t, work, "checkout", "-q", "-b", "trick")
 	commitFile(t, work, ".saga-ci.yml", "locker: { image: alpine:3.22, script: 'true' }\n", "eigene Pipeline")
 	ciQAPush(t, ts, work, "trick")
 	if p := ciQAWarteFertig(t, s, "trick"); p.Status != "success" {
-		t.Fatalf("Push-Lauf des Branches: %s (%v)", p.Status, r.namen())
+		t.Fatalf("push pipeline of the branch: %s (%v)", p.Status, r.namen())
 	}
 	vorher := strings.TrimSpace(gitOutIn(s.repoDir("probe"), "rev-parse", "main"))
 	l := landeMit(t, ts, agent, "trick")
-	if l.Status == "gelandet" {
-		t.Fatalf("Landung übernahm den Push-Lauf mit eigener Pipeline: %+v", l)
+	if l.Status == "landed" {
+		t.Fatalf("landing reused the push pipeline with its own pipeline: %+v", l)
 	}
 	if now := strings.TrimSpace(gitOutIn(s.repoDir("probe"), "rev-parse", "main")); now != vorher {
-		t.Fatal("main bewegt")
+		t.Fatal("main moved")
 	}
 }
 
@@ -209,14 +209,14 @@ func TestQAPushLaufMitEigenerSagaCIZaehltNicht(t *testing.T) {
 // sie nur, wer mit admin-Token landet“]: auch ohne geschuetzt-Feld.
 func TestQAPipelineOhneGeschuetztFeldTrotzdemGeschuetzt(t *testing.T) {
 	s, ts, _, work := ciQARegie(t, nil)
-	agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"schreiben"}, Maschine: true})
+	agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"write"}, Maschine: true})
 	commitFile(t, work, ".saga-ci.yml", "streng: { image: alpine:3.22, script: echo streng }\n", "Pipeline")
 	ciQAPush(t, ts, work, "main")
 	git(t, work, "checkout", "-q", "-b", "aendern")
 	commitFile(t, work, ".saga-ci.yml", "locker: { image: alpine:3.22, script: 'true' }\n", "entschärfen")
 	ciQAPush(t, ts, work, "aendern")
-	if l := landeMit(t, ts, agent, "aendern"); l.Status == "gelandet" {
-		t.Fatalf("Agent hat .saga-ci.yml ohne admin geändert: %+v", l)
+	if l := landeMit(t, ts, agent, "aendern"); l.Status == "landed" {
+		t.Fatalf("agent changed .saga-ci.yml without admin: %+v", l)
 	}
 }
 
@@ -224,7 +224,7 @@ func TestQAPipelineOhneGeschuetztFeldTrotzdemGeschuetzt(t *testing.T) {
 // geschützt; gewöhnliche Änderungen und ähnlich benannte Dateien landen weiter.
 func TestQAIncludeGeschuetztNormaleAenderungLandet(t *testing.T) {
 	s, ts, _, work := ciQARegie(t, nil)
-	agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"schreiben"}, Maschine: true})
+	agent := tokenDazu(t, s, tokenEintrag{Name: "agent", Rollen: []string{"write"}, Maschine: true})
 	commitFile(t, work, ".saga-ci.yml", "include:\n  - local: /ci/tests.yml\nstreng: { image: alpine:3.22, script: echo streng }\n", "Pipeline")
 	if err := mkdirAllQA(work + "/ci"); err != nil {
 		t.Fatal(err)
@@ -244,11 +244,11 @@ func TestQAIncludeGeschuetztNormaleAenderungLandet(t *testing.T) {
 		commitFile(t, work, f.datei, "locker: { image: alpine:3.22, script: 'true' }\n", f.datei)
 		ciQAPush(t, ts, work, b)
 		l := landeMit(t, ts, agent, b)
-		if f.ok && l.Status != "gelandet" {
-			t.Errorf("%s sollte landen: %+v", f.datei, l)
+		if f.ok && l.Status != "landed" {
+			t.Errorf("%s should land: %+v", f.datei, l)
 		}
-		if !f.ok && (l.Status != "abgelehnt" || !strings.Contains(l.Note, f.datei)) {
-			t.Errorf("%s sollte geschützt sein: %+v", f.datei, l)
+		if !f.ok && (l.Status != "rejected" || !strings.Contains(l.Note, f.datei)) {
+			t.Errorf("%s should be protected: %+v", f.datei, l)
 		}
 	}
 }
@@ -259,17 +259,17 @@ func dirQA(p string) string     { return filepath.Dir(p) }
 // [K5 BETRIEB.md] Kaputte Pipeline auf main: jede Landung wird abgelehnt, auch die eines Admins.
 func TestQAKaputtePipelineAufMainLehntAuchAdminAb(t *testing.T) {
 	s, ts, _, work := ciQARegie(t, nil)
-	chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"schreiben", "admin"}, Maschine: true})
+	chef := tokenDazu(t, s, tokenEintrag{Name: "chef", Rollen: []string{"write", "admin"}, Maschine: true})
 	commitFile(t, work, ".saga-ci.yml", "test: [kaputt\n", "kaputt")
 	ciQAPush(t, ts, work, "main")
 	vorher := strings.TrimSpace(gitOutIn(s.repoDir("probe"), "rev-parse", "main"))
 	git(t, work, "checkout", "-q", "-b", "reparatur")
 	commitFile(t, work, ".saga-ci.yml", "test: { image: alpine:3.22, script: echo ok }\n", "repariert")
 	ciQAPush(t, ts, work, "reparatur")
-	if l := landeMit(t, ts, chef, "reparatur"); l.Status == "gelandet" {
-		t.Fatalf("Landung trotz kaputter Pipeline auf main: %+v", l)
+	if l := landeMit(t, ts, chef, "reparatur"); l.Status == "landed" {
+		t.Fatalf("landing despite broken pipeline on main: %+v", l)
 	}
 	if now := strings.TrimSpace(gitOutIn(s.repoDir("probe"), "rev-parse", "main")); now != vorher {
-		t.Fatal("main bewegt")
+		t.Fatal("main moved")
 	}
 }

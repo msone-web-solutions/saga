@@ -6,42 +6,49 @@ import (
 	"os"
 )
 
+const usage = "usage: saga server|runner|wait|land|token|user|secret|schedule|run|mr|import|backup|credential|loadtest [flags]"
+
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "Aufruf: saga server|runner|wait|land|token|nutzer|geheimnis|zeitplan|lauf|mr|import|sicherung|credential|last [Optionen]")
+		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
-	switch os.Args[1] {
+	cmd := command(os.Args[1])
+	args := os.Args[2:]
+	switch cmd {
 	case "server":
-		runServer(os.Args[2:])
+		runServer(args)
 	case "runner":
-		runRunner(os.Args[2:])
+		runRunner(args)
 	case "wait":
-		runWait(os.Args[2:])
-	case "last":
-		runLast(os.Args[2:])
+		runWait(args)
+	case "loadtest":
+		runLast(args)
 	case "land":
-		runLand(os.Args[2:])
+		runLand(args)
 	case "token":
-		runToken(os.Args[2:])
-	case "nutzer":
-		runNutzer(os.Args[2:])
-	case "geheimnis":
-		runGeheimnis(os.Args[2:])
-	case "zeitplan":
-		runZeitplan(os.Args[2:])
-	case "lauf":
-		runLauf(os.Args[2:])
+		runToken(args)
+	case "user":
+		runNutzer(args)
+	case "secret":
+		runGeheimnis(args)
+	case "schedule":
+		runZeitplan(args)
+	case "run":
+		runLauf(args)
 	case "mr":
-		runMR(os.Args[2:])
+		runMR(args)
 	case "import":
-		runImport(os.Args[2:])
-	case "sicherung":
-		runSicherung(os.Args[2:])
+		runImport(args)
+	case "backup":
+		runSicherung(args)
 	case "credential":
-		runCredential(os.Args[2:])
+		runCredential(args)
+	case "-h", "-help", "--help", "help":
+		fmt.Println(usage)
 	default:
-		fmt.Fprintln(os.Stderr, "unbekannter Befehl:", os.Args[1])
+		fmt.Fprintln(os.Stderr, "unknown command:", os.Args[1])
+		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
 }

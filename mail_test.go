@@ -108,15 +108,15 @@ func TestMailBeiRotUndDeploy(t *testing.T) {
 
 	neuerRegieRunner(t, ts.URL, "r1", "", map[string]int{"test": 1})
 	pushKonfig(t, ts.URL, "app", "main", ".gitlab-ci.yml", "default: { image: alpine:3.22 }\ntest: { script: x }\nprod: { stage: deploy, environment: produktion, script: x, when: always }\n")
-	if c, b := anfrage(t, "PUT", ts.URL+"/api/repos/app/einstellungen", admin, `{"freigaben":0,"mails":["a@firma.test","b@firma.test"]}`); c != 200 {
-		t.Fatalf("Regeln: %d %s", c, b)
+	if c, b := anfrage(t, "PUT", ts.URL+"/api/repos/app/settings", admin, `{"approvals":0,"mails":["a@firma.test","b@firma.test"]}`); c != 200 {
+		t.Fatalf("settings: %d %s", c, b)
 	}
-	if c, _ := anfrage(t, "PUT", ts.URL+"/api/repos/app/einstellungen", admin, `{"mails":["x@y.de\r\nBcc: boese@z.de"]}`); c != 422 {
-		t.Fatalf("Header-Injektion in der Adresse angenommen: %d", c)
+	if c, _ := anfrage(t, "PUT", ts.URL+"/api/repos/app/settings", admin, `{"mails":["x@y.de\r\nBcc: boese@z.de"]}`); c != 422 {
+		t.Fatalf("header injection in the address accepted: %d", c)
 	}
 	// Zweiter Lauf auf main (Lauf per Hand), jetzt mit Empfängern: test rot, prod läuft trotzdem (when: always).
-	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/laeufe", admin, `{"ref":"main"}`); c != 200 {
-		t.Fatalf("Lauf: %d %s", c, b)
+	if c, b := anfrage(t, "POST", ts.URL+"/api/repos/app/pipelines", admin, `{"ref":"main"}`); c != 200 {
+		t.Fatalf("pipeline: %d %s", c, b)
 	}
 	ende := time.Now().Add(5 * time.Second)
 	for f.anzahl() < 2 && time.Now().Before(ende) {
@@ -125,10 +125,10 @@ func TestMailBeiRotUndDeploy(t *testing.T) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	alles := strings.Join(f.mails, "\n---\n")
-	if len(f.mails) < 2 || !strings.Contains(alles, "main ist rot") || !strings.Contains(alles, "Deploy auf produktion") {
-		t.Fatalf("Mails: %d\n%s", len(f.mails), alles)
+	if len(f.mails) < 2 || !strings.Contains(alles, "main failed") || !strings.Contains(alles, "deploy to produktion") {
+		t.Fatalf("mails: %d\n%s", len(f.mails), alles)
 	}
 	if len(f.an[0]) != 2 || !strings.Contains(alles, "Auto-Submitted: auto-generated") {
-		t.Fatalf("Empfänger/Kopf falsch: %v", f.an)
+		t.Fatalf("recipients/header wrong: %v", f.an)
 	}
 }

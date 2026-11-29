@@ -21,7 +21,7 @@ const maxArtefakt = 512 << 20
 var jobID = regexp.MustCompile(`^j[0-9]+$`)
 
 func (s *Server) artefaktPfad(id string) string {
-	return filepath.Join(s.dataDir, "artefakte", id+".tar.gz")
+	return filepath.Join(datenOrdner(s.dataDir, "artifacts", "artefakte"), id+".tar.gz")
 }
 
 func (s *Server) runnerArtefaktHoch(w http.ResponseWriter, r *http.Request) {
@@ -32,10 +32,10 @@ func (s *Server) runnerArtefaktHoch(w http.ResponseWriter, r *http.Request) {
 	ok := j != nil && j.Status == "running" && j.Attempt == attempt && len(j.Artefakte) > 0 && vomRunner(r, j)
 	s.mu.Unlock()
 	if !ok {
-		http.Error(w, "kein laufender Job mit Artefakten", http.StatusConflict)
+		http.Error(w, "no running job with artifacts", http.StatusConflict)
 		return
 	}
-	os.MkdirAll(filepath.Join(s.dataDir, "artefakte"), 0o755)
+	os.MkdirAll(datenOrdner(s.dataDir, "artifacts", "artefakte"), 0o755)
 	tmp := s.artefaktPfad(id) + ".tmp"
 	f, err := os.Create(tmp)
 	if err != nil {
@@ -46,7 +46,7 @@ func (s *Server) runnerArtefaktHoch(w http.ResponseWriter, r *http.Request) {
 	f.Close()
 	if err != nil {
 		os.Remove(tmp)
-		http.Error(w, fmt.Sprintf("Artefakt zu groß oder abgebrochen (höchstens %d MB)", maxArtefakt>>20), http.StatusRequestEntityTooLarge)
+		http.Error(w, fmt.Sprintf("artifact too large or upload aborted (max %d MB)", maxArtefakt>>20), http.StatusRequestEntityTooLarge)
 		return
 	}
 	os.Rename(tmp, s.artefaktPfad(id))
@@ -77,7 +77,7 @@ func (s *Server) runnerArtefaktHolen(w http.ResponseWriter, r *http.Request) {
 	ok := jobID.MatchString(id) && j != nil && j.Status == "running" && slices.Contains(j.Holen, id) && vomRunner(r, j)
 	s.mu.Unlock()
 	if !ok {
-		http.Error(w, "Artefakt gehört zu keinem laufenden Job", http.StatusForbidden)
+		http.Error(w, "artifact does not belong to a running job", http.StatusForbidden)
 		return
 	}
 	http.ServeFile(w, r, s.artefaktPfad(id))
@@ -149,7 +149,7 @@ func (s *Server) artefakteVerfallen(jetzt time.Time) int {
 	for i := len(s.order) - 1; i >= 0; i-- {
 		p := s.pipelines[s.order[i]]
 		k := p.Repo + "\x00" + p.Ref
-		if gesehen[k] || (p.Status != "success" && p.Status != "gelandet" && p.Status != "manual") {
+		if gesehen[k] || (p.Status != "success" && p.Status != "landed" && p.Status != "manual") {
 			continue
 		}
 		gesehen[k] = true

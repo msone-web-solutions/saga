@@ -56,6 +56,7 @@ func cleanupSandboxes(prefix string) {
 	out, _ := exec.Command("docker", "network", "ls", "-q", "--filter", "label=saga.netz=job", "--filter", "name=^"+prefix).Output()
 	for _, id := range strings.Fields(string(out)) {
 		exec.Command("docker", "network", "disconnect", "-f", id, ausgang).Run()
+		exec.Command("docker", "network", "disconnect", "-f", id, ausgangAlt).Run()
 		exec.Command("docker", "network", "rm", id).Run()
 	}
 }
@@ -71,9 +72,11 @@ func cleanupSandboxes(prefix string) {
 const (
 	jobNetz     = "saga-jobs"
 	ausgangNetz = "saga-netz"
-	ausgang     = "saga-ausgang"
-	ausgangTag  = "saga-ausgang:4"
-	proxyURL    = "http://saga-ausgang:8888"
+	ausgang     = "saga-egress"
+	ausgangTag  = "saga-egress:4"
+	proxyURL    = "http://saga-egress:8888"
+	// ausgangAlt: Name des Proxys vor der Umstellung auf Englisch – wird beim Start entfernt.
+	ausgangAlt = "saga-ausgang"
 )
 
 // proxyEnv geht nur an einzelne Befehle (docker exec -e), nie in die Container-
@@ -112,7 +115,7 @@ func ensureJobNetz() error {
 	if err == nil { // altes Netz ohne Sperre: ersetzen, sobald niemand mehr daran hängt
 		if out, err := docker(context.Background(), "network", "rm", jobNetz); err != nil {
 			jobNetzWarnung.Do(func() {
-				log.Printf("WARNUNG: %s trennt die Jobs noch nicht voneinander und ist belegt (%s) – wird ersetzt, sobald alle Runner neu gestartet sind", jobNetz, strings.TrimSpace(string(out)))
+				log.Printf("WARNING: %s does not isolate jobs from each other yet and is in use (%s) – it is replaced once all runners have restarted", jobNetz, strings.TrimSpace(string(out)))
 			})
 			return nil
 		}
@@ -152,6 +155,7 @@ func ensureAusgang(imagesDir string) error {
 		return err
 	}
 	ctx := context.Background()
+	docker(ctx, "rm", "-f", ausgangAlt) // alter Proxy von vor der Umstellung – auch wenn der neue schon läuft
 	// Läuft der richtige Proxy, hängt er an bridge (Internet) und nie am Job-Netz?
 	// Dazu kommen die eigenen Netze der Jobs mit netz: true.
 	sperre := ausgangSperre()
@@ -163,17 +167,18 @@ func ensureAusgang(imagesDir string) error {
 		}
 	}
 	if _, err := docker(ctx, "image", "inspect", ausgangTag); err != nil {
-		if out, err := docker(ctx, "build", "-q", "-t", ausgangTag, filepath.Join(imagesDir, "ausgang")); err != nil {
-			return fmt.Errorf("Proxy-Image bauen: %v %s", err, out)
+		if out, err := docker(ctx, "build", "-q", "-t", ausgangTag, filepath.Join(imagesDir, "egress")); err != nil {
+			return fmt.Errorf("building proxy image: %v %s", err, out)
 		}
 	}
+	docker(ctx, "rm", "-f", ausgangAlt) // alter Proxy von vor der Umstellung
 	docker(ctx, "rm", "-f", ausgang)
 	if out, err := docker(ctx, "run", "-d", "--name", ausgang, "--restart", "unless-stopped", "--cap-add", "NET_ADMIN", "--network", "bridge",
 		"--label", "saga.sperre="+kennung, "-e", "SAGA_SPERRE="+sperre, ausgangTag); err != nil {
-		return fmt.Errorf("Proxy starten: %v %s", err, out)
+		return fmt.Errorf("starting proxy: %v %s", err, out)
 	}
 	if out, err := docker(ctx, "network", "connect", ausgangNetz, ausgang); err != nil {
-		return fmt.Errorf("Proxy verbinden: %v %s", err, out)
+		return fmt.Errorf("connecting proxy: %v %s", err, out)
 	}
 	return nil
 }
@@ -220,7 +225,7 @@ func startSandbox(ctx context.Context, name, cache, image string, netz bool, ext
 		}
 		if out, err := docker(ctx, "network", "connect", netzName, ausgang); err != nil && !strings.Contains(string(out), "already exists") {
 			docker(ctx, "network", "rm", netzName)
-			return fmt.Errorf("Proxy ins Job-Netz: %v: %s", err, strings.TrimSpace(string(out)))
+			return fmt.Errorf("proxy into job network: %v: %s", err, strings.TrimSpace(string(out)))
 		}
 	}
 	vol := "/cache" // anonym, verschwindet mit dem Container (--rm)
@@ -240,7 +245,7 @@ func startSandbox(ctx context.Context, name, cache, image string, netz bool, ext
 		if s := string(out); strings.Contains(s, "executable file not found") && (strings.Contains(s, `"sleep"`) || strings.Contains(s, "`sleep`")) {
 			// Das Image hat kein sleep (z. B. distroless): Neuversuche helfen nicht. Andere
 			// fehlende Programme (Credential-Helper, Runtime) bleiben Störungen.
-			return errKonfig{fmt.Errorf("Image %s hat kein sleep – Jobs brauchen ein Image mit Shell-Werkzeugen (%s)", image, antwortKurz(out))}
+			return errKonfig{fmt.Errorf("image %s has no sleep – jobs need an image with shell tools (%s)", image, antwortKurz(out))}
 		}
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -272,7 +277,7 @@ func legeJobNetzAn(ctx context.Context, netz string) error {
 			break
 		}
 	}
-	return fmt.Errorf("eigenes Netz %s: %s", netz, letzte)
+	return fmt.Errorf("job network %s: %s", netz, letzte)
 }
 
 // entferneJobNetz löst den Proxy vom eigenen Netz eines Jobs und löscht es (falls es eins gab).
@@ -394,27 +399,27 @@ func (r *runner) prepare(ctx context.Context, j *Job, dir string, out io.Writer)
 	for _, f := range j.Setup.Files {
 		clean := filepath.ToSlash(filepath.Clean(f))
 		if filepath.IsAbs(clean) || clean == "." || strings.HasPrefix(clean, "..") || strings.HasPrefix(clean, "-") {
-			return "", fmt.Errorf("setup.files: ungültiger Pfad %q", f)
+			return "", fmt.Errorf("setup.files: invalid path %q", f)
 		}
 		info, _ := exec.CommandContext(ctx, "git", "-C", dir, "ls-tree", "-l", "HEAD", "--", clean).Output()
 		felder := strings.Fields(string(info)) // <mode> blob <oid> <size>\t<pfad>
 		if len(felder) < 4 || felder[1] != "blob" || (felder[0] != "100644" && felder[0] != "100755") {
-			return "", fmt.Errorf("setup.files: %s fehlt im Commit oder ist keine normale Datei", f)
+			return "", fmt.Errorf("setup.files: %s is missing in the commit or not a regular file", f)
 		}
 		n, _ := strconv.ParseInt(felder[3], 10, 64)
 		if n > 20<<20 {
-			return "", fmt.Errorf("setup.files: %s ist größer als 20 MB", f)
+			return "", fmt.Errorf("setup.files: %s is larger than 20 MB", f)
 		}
 		if gesehen[clean] {
 			continue
 		}
 		gesehen[clean] = true
 		if summe += n; summe > 50<<20 {
-			return "", fmt.Errorf("setup.files: zusammen größer als 50 MB")
+			return "", fmt.Errorf("setup.files: larger than 50 MB in total")
 		}
 		b, err := exec.CommandContext(ctx, "git", "-C", dir, "cat-file", "blob", felder[2]).Output()
 		if err != nil {
-			return "", fmt.Errorf("setup.files: %s nicht lesbar", f)
+			return "", fmt.Errorf("setup.files: %s not readable", f)
 		}
 		mode := int64(0o644)
 		if felder[0] == "100755" {
@@ -444,11 +449,11 @@ func (r *runner) prepare(ctx context.Context, j *Job, dir string, out io.Writer)
 	defer l.Unlock()
 
 	if _, err := docker(ctx, "image", "inspect", tag); err == nil {
-		fmt.Fprintf(out, "▸ Abhängigkeiten unverändert – vorbereitete Umgebung %s wiederverwendet\n", key)
+		fmt.Fprintf(out, "▸ dependencies unchanged – reusing prepared environment %s\n", key)
 		return tag, nil
 	}
 	if err := ensureAusgang(r.images); err != nil {
-		return "", errStoerung{fmt.Errorf("Ausgangs-Proxy: %v", err)}
+		return "", errStoerung{fmt.Errorf("egress proxy: %v", err)}
 	}
 	t0 := time.Now()
 	name := r.pool.prefix + "prep-build-" + key
@@ -475,15 +480,15 @@ func (r *runner) prepare(ctx context.Context, j *Job, dir string, out io.Writer)
 	auspacken := exec.CommandContext(ctx, "docker", "exec", "-i", name, "sh", "-c", "mkdir -p /work && cd /work && tar -xf -")
 	auspacken.Stdin, auspacken.Stdout, auspacken.Stderr = &buf, out, out
 	if err := auspacken.Run(); err != nil {
-		return "", errStoerung{fmt.Errorf("Dateien übertragen: %v", err)}
+		return "", errStoerung{fmt.Errorf("copying files: %v", err)}
 	}
 	merken := exec.CommandContext(ctx, "docker", "exec", "-i", name, "sh", "-c", "cat > /.saga-files")
 	merken.Stdin = &liste
 	if err := merken.Run(); err != nil {
-		return "", errStoerung{fmt.Errorf("Dateiliste: %v", err)}
+		return "", errStoerung{fmt.Errorf("file list: %v", err)}
 	}
 
-	fmt.Fprintf(out, "▸ Abhängigkeiten werden vorbereitet (nur %s, Netz nur über den Proxy)\n", strings.Join(j.Setup.Files, ", "))
+	fmt.Fprintf(out, "▸ preparing dependencies (only %s, network only through the proxy)\n", strings.Join(j.Setup.Files, ", "))
 	args := []string{"exec", "-w", "/work"}
 	for _, e := range proxyEnv {
 		args = append(args, "-e", e)
@@ -491,12 +496,12 @@ func (r *runner) prepare(ctx context.Context, j *Job, dir string, out io.Writer)
 	c := exec.CommandContext(ctx, "docker", append(args, name, "sh", "-c", "set -ex\n"+strings.Join(j.Setup.Run, "\n")+"\n")...)
 	c.Stdout, c.Stderr = out, out
 	if err := c.Run(); err != nil {
-		return "", fmt.Errorf("setup fehlgeschlagen: %v", err)
+		return "", fmt.Errorf("setup failed: %v", err)
 	}
 	if b, err := docker(ctx, "commit", "--change", "LABEL saga.slot="+slot, name, tag); err != nil {
-		return "", errStoerung{fmt.Errorf("Einfrieren fehlgeschlagen: %v %s", err, b)}
+		return "", errStoerung{fmt.Errorf("freezing failed: %v %s", err, b)}
 	}
-	fmt.Fprintf(out, "▸ Abhängigkeiten vorbereitet in %d ms → %s\n", time.Since(t0).Milliseconds(), key)
+	fmt.Fprintf(out, "▸ dependencies prepared in %d ms → %s\n", time.Since(t0).Milliseconds(), key)
 	go prunePrep(slot, tag, keepPrep)
 	return tag, nil
 }
@@ -514,7 +519,7 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 	if j.Setup != nil && len(j.Setup.Run) > 0 {
 		tag, err := r.prepare(ctx, j, dir, out)
 		if err != nil {
-			fmt.Fprintln(out, "Vorbereitung:", err)
+			fmt.Fprintln(out, "setup:", err)
 			var st errStoerung
 			if errors.As(err, &st) {
 				return exitStoerung
@@ -524,12 +529,12 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		image = tag
 	}
 	if err := ensureJobNetz(); err != nil { // Docker kann nach dem Runner gestartet sein
-		fmt.Fprintln(out, "Job-Netz fehlt:", err)
+		fmt.Fprintln(out, "job network missing:", err)
 		return exitStoerung
 	}
 	if j.Netz {
 		if err := ensureAusgang(r.images); err != nil {
-			fmt.Fprintln(out, "Ausgangs-Proxy fehlt:", err)
+			fmt.Fprintln(out, "egress proxy missing:", err)
 			return exitStoerung
 		}
 	}
@@ -542,9 +547,9 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		name, ok = r.pool.take(key)
 	}
 	if ok {
-		fmt.Fprintln(out, "▸ warme Sandbox übernommen")
+		fmt.Fprintln(out, "▸ warm sandbox taken")
 	} else {
-		kind = "kalt"
+		kind = "cold"
 		t0 := time.Now()
 		name = fmt.Sprintf("%sjob-%s-%d", r.pool.prefix, j.ID, j.Attempt)
 		removeSandbox(name)
@@ -552,30 +557,30 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 		if j.Vertraut || r.branches {
 			extra = r.pool.extra
 		} else if len(r.pool.extra) > 0 {
-			fmt.Fprintln(out, "▸ kein Docker-Zugang: nur Läufe auf main und Tags bekommen ihn")
+			fmt.Fprintln(out, "▸ no Docker access: only pipelines on main and tags get it")
 		}
 		if err := startSandbox(ctx, name, cache, image, j.Netz, extra...); err != nil {
-			fmt.Fprintln(out, "Sandbox starten fehlgeschlagen:", err)
+			fmt.Fprintln(out, "starting sandbox failed:", err)
 			if errors.As(err, new(errKonfig)) {
 				return 1 // falsch konfiguriert: rot, nicht neu versuchen
 			}
 			return exitStoerung
 		}
-		fmt.Fprintf(out, "▸ Sandbox kalt gestartet in %d ms\n", time.Since(t0).Milliseconds())
+		fmt.Fprintf(out, "▸ sandbox cold-started in %d ms\n", time.Since(t0).Milliseconds())
 	}
 	defer func() { go removeSandbox(name) }()
 	if r.pool.size > 0 {
 		go r.pool.fill(key, cache, image, j.Netz)
 	}
 	if err := copySource(ctx, dir, name, out); err != nil {
-		fmt.Fprintln(out, "Quelle kopieren fehlgeschlagen (Container nicht bereit):", err)
+		fmt.Fprintln(out, "copying source failed (container not ready):", err)
 		return exitStoerung
 	}
 	if len(j.Dienste) > 0 {
 		aufraeumen, err := r.diensteStarten(ctx, j, name, dir, env, geheim, out)
 		defer aufraeumen()
 		if err != nil {
-			fmt.Fprintln(out, "■ Begleit-Container:", err)
+			fmt.Fprintln(out, "■ service container:", err)
 			var k errKonfig
 			if errors.As(err, &k) {
 				return 1 // falsch konfiguriert: rot, nicht neu versuchen
@@ -585,10 +590,10 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 	}
 	for _, id := range j.Holen {
 		if err := r.artefaktAuspacken(ctx, j, id, name); err != nil {
-			fmt.Fprintf(out, "Artefakte von %s holen fehlgeschlagen: %v\n", id, err)
+			fmt.Fprintf(out, "fetching artifacts of %s failed: %v\n", id, err)
 			return exitStoerung
 		}
-		fmt.Fprintf(out, "▸ Artefakte von %s ausgepackt\n", id)
+		fmt.Fprintf(out, "▸ artifacts of %s unpacked\n", id)
 	}
 	args := []string{"exec", "-w", "/work"}
 	if j.Netz {
@@ -596,7 +601,7 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 	}
 	envArgs, cmdEnv, envAufraeumen, err := dockerUmgebung(env, dir, "exec")
 	if err != nil {
-		fmt.Fprintln(out, "Umgebung:", err)
+		fmt.Fprintln(out, "environment:", err)
 		return exitStoerung
 	}
 	defer envAufraeumen()
@@ -611,22 +616,22 @@ func (r *runner) runInSandbox(ctx context.Context, j *Job, dir, script string, e
 	c.Stdout, c.Stderr = out, out
 	c.WaitDelay = 2 * time.Second
 	if err := c.Start(); err != nil {
-		fmt.Fprintln(out, "Start fehlgeschlagen:", err)
+		fmt.Fprintln(out, "start failed:", err)
 		return exitStoerung
 	}
 	r.post(j, "/runner/jobs/"+j.ID+"/started", []byte(fmt.Sprintf(`{"sandbox":%q,"attempt":%d}`, kind, j.Attempt)))
 	code := exitCode(c.Wait())
 	if code != 0 && ctx.Err() == nil && !laeuft(name) {
 		// Der Container ist während des Jobs verschwunden (Docker neu gestartet o. Ä.).
-		fmt.Fprintln(out, "■ Container während des Jobs verschwunden – Störung, kein Testergebnis")
+		fmt.Fprintln(out, "■ container vanished during the job – infrastructure error, no test result")
 		return exitStoerung
 	}
 	wann := j.ArtefakteWann
 	if len(j.Artefakte) > 0 && ctx.Err() == nil && (wann == "always" || (wann == "on_failure") == (code != 0)) {
 		if n, err := r.artefaktHochladen(ctx, j, name); err != nil {
-			fmt.Fprintln(out, "■ Artefakte nicht gespeichert:", err)
+			fmt.Fprintln(out, "■ artifacts not saved:", err)
 		} else {
-			fmt.Fprintf(out, "▸ Artefakte gespeichert (%s, %d KB)\n", strings.Join(j.Artefakte, " "), n>>10)
+			fmt.Fprintf(out, "▸ artifacts saved (%s, %d KB)\n", strings.Join(j.Artefakte, " "), n>>10)
 		}
 	}
 	return code
@@ -681,7 +686,7 @@ func laeuft(name string) bool {
 
 // artefaktAuspacken holt die Artefakte eines früheren Jobs und packt sie in /work aus.
 func (r *runner) artefaktAuspacken(ctx context.Context, j *Job, id, container string) error {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/runner/artefakte/%s?job=%s", r.server, id, j.ID), nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/runner/artifacts/%s?job=%s", r.server, id, j.ID), nil)
 	req.Header.Set("Authorization", "Bearer "+r.token)
 	req.Header.Set("X-Saga-Job", j.schein)
 	resp, err := http.DefaultClient.Do(req)
@@ -690,7 +695,7 @@ func (r *runner) artefaktAuspacken(ctx context.Context, j *Job, id, container st
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("Server antwortet HTTP %d", resp.StatusCode)
+		return fmt.Errorf("server responds HTTP %d", resp.StatusCode)
 	}
 	c := exec.CommandContext(ctx, "docker", "exec", "-i", "-w", "/work", container, "tar", "xzf", "-")
 	c.Stdin = resp.Body
@@ -712,7 +717,7 @@ func (r *runner) artefaktHochladen(ctx context.Context, j *Job, container string
 	zaehler := &zaehlLeser{r: pr}
 	done := make(chan error, 1)
 	go func() {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/runner/jobs/%s/artefakt?attempt=%d", r.server, j.ID, j.Attempt), zaehler)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/runner/jobs/%s/artifact?attempt=%d", r.server, j.ID, j.Attempt), zaehler)
 		req.Header.Set("Authorization", "Bearer "+r.token)
 		req.Header.Set("X-Saga-Job", j.schein)
 		resp, err := http.DefaultClient.Do(req)
@@ -720,7 +725,7 @@ func (r *runner) artefaktHochladen(ctx context.Context, j *Job, container string
 			io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			if resp.StatusCode != 204 {
-				err = fmt.Errorf("Server antwortet HTTP %d", resp.StatusCode)
+				err = fmt.Errorf("server responds HTTP %d", resp.StatusCode)
 			}
 		}
 		pr.CloseWithError(err)
@@ -792,7 +797,7 @@ func (r *runner) diensteStarten(ctx context.Context, j *Job, jobContainer, dir s
 		dind := strings.HasPrefix(dn.Image, "docker:") && strings.Contains(dn.Image, "dind")
 		if dind {
 			if !r.privileg || !(j.Vertraut || r.branches) {
-				return aufraeumen, errKonfig{fmt.Errorf("%s braucht einen Runner mit -privilegiert und einen Lauf auf main oder einem Tag", dn.Image)}
+				return aufraeumen, errKonfig{fmt.Errorf("%s needs a runner with -privileged and a pipeline on main or a tag", dn.Image)}
 			}
 			args = append(args, "--privileged")
 		} else {
@@ -804,7 +809,7 @@ func (r *runner) diensteStarten(ctx context.Context, j *Job, jobContainer, dir s
 				alle = append(alle, k+"="+v)
 			}
 		}
-		envArgs, cmdEnv, envAufraeumen, err := dockerUmgebung(alle, dir, fmt.Sprintf("dienst-%d", i))
+		envArgs, cmdEnv, envAufraeumen, err := dockerUmgebung(alle, dir, fmt.Sprintf("service-%d", i))
 		if err != nil {
 			return aufraeumen, err
 		}
@@ -821,18 +826,18 @@ func (r *runner) diensteStarten(ctx context.Context, j *Job, jobContainer, dir s
 		c := exec.CommandContext(ctx, "docker", args...)
 		c.Env = cmdEnv
 		if b, err := c.CombinedOutput(); err != nil {
-			return aufraeumen, fmt.Errorf("%s starten: %v %s", dn.Image, err, strings.TrimSpace(string(b)))
+			return aufraeumen, fmt.Errorf("starting %s: %v %s", dn.Image, err, strings.TrimSpace(string(b)))
 		}
 		if dind {
 			// dind lädt Basis-Images und schiebt Images: es braucht das Internet.
 			if b, err := docker(ctx, "network", "connect", "bridge", name); err != nil {
-				return aufraeumen, fmt.Errorf("%s ins Internet: %v %s", dn.Image, err, strings.TrimSpace(string(b)))
+				return aufraeumen, fmt.Errorf("%s to the internet: %v %s", dn.Image, err, strings.TrimSpace(string(b)))
 			}
 		}
-		fmt.Fprintf(out, "▸ Begleit-Container %s gestartet (erreichbar als %s)\n", dn.Image, strings.Join(dn.Alias, ", "))
+		fmt.Fprintf(out, "▸ service container %s started (reachable as %s)\n", dn.Image, strings.Join(dn.Alias, ", "))
 	}
 	if b, err := docker(ctx, "network", "connect", netz, jobContainer); err != nil {
-		return aufraeumen, fmt.Errorf("Job ins Netz der Dienste: %v %s", err, strings.TrimSpace(string(b)))
+		return aufraeumen, fmt.Errorf("job into the services network: %v %s", err, strings.TrimSpace(string(b)))
 	}
 	// Warten, bis die Dienste laufen (und gesund sind, falls das Image eine Prüfung hat).
 	for _, n := range namen {
@@ -846,11 +851,11 @@ func (r *runner) diensteStarten(ctx context.Context, j *Job, jobContainer, dir s
 			}
 			if err != nil || (len(f) >= 1 && f[0] == "false") {
 				logs, _ := docker(ctx, "logs", "--tail", "20", n)
-				return aufraeumen, fmt.Errorf("%s läuft nicht: %s", n, strings.TrimSpace(string(logs)))
+				return aufraeumen, fmt.Errorf("%s is not running: %s", n, strings.TrimSpace(string(logs)))
 			}
 		}
 		if !bereit {
-			fmt.Fprintf(out, "▸ %s meldet nach 60 s noch nicht „gesund“ – der Job startet trotzdem\n", n)
+			fmt.Fprintf(out, "▸ %s is not healthy after 60 s – starting the job anyway\n", n)
 		}
 	}
 	return aufraeumen, nil
@@ -869,7 +874,7 @@ func dockerUmgebung(env []string, dir, name string) (args, cmdEnv []string, aufr
 		k, v, _ := strings.Cut(e, "=")
 		if clientVariable(k) {
 			if strings.ContainsAny(v, "\n\r") {
-				return nil, nil, aufraeumen, fmt.Errorf("%s darf keinen Zeilenumbruch enthalten", k)
+				return nil, nil, aufraeumen, fmt.Errorf("%s must not contain a line break", k)
 			}
 			datei = append(datei, k+"="+v)
 			continue

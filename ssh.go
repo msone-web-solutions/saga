@@ -25,9 +25,9 @@ import (
 
 type sshSchluessel struct {
 	Name        string    `json:"name"`
-	Schluessel  string    `json:"schluessel"` // authorized_keys-Zeile ohne Kommentar
+	Schluessel  string    `json:"key"` // authorized_keys-Zeile ohne Kommentar
 	Fingerprint string    `json:"fingerprint"`
-	Erstellt    time.Time `json:"erstellt"`
+	Erstellt    time.Time `json:"created"`
 }
 
 func sshHostSchluessel(data string) (ssh.Signer, error) {
@@ -70,7 +70,7 @@ func (s *Server) sshLauschen(addr string) (string, error) {
 					}
 				}
 			}
-			return nil, errors.New("unbekannter Schlüssel")
+			return nil, errors.New("unknown key")
 		},
 		ServerVersion: "SSH-2.0-Saga",
 		MaxAuthTries:  3,
@@ -80,7 +80,7 @@ func (s *Server) sshLauschen(addr string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	log.Printf("Saga-SSH lauscht auf %s (Host-Schlüssel %s)", ln.Addr(), ssh.FingerprintSHA256(host.PublicKey()))
+	log.Printf("Saga SSH listening on %s (host key %s)", ln.Addr(), ssh.FingerprintSHA256(host.PublicKey()))
 	go func() {
 		<-s.quit
 		ln.Close()
@@ -114,7 +114,7 @@ func (s *Server) sshVerbindung(nc net.Conn, cfg *ssh.ServerConfig) {
 	nutzer := conn.Permissions.Extensions["nutzer"]
 	for nch := range chans {
 		if nch.ChannelType() != "session" {
-			nch.Reject(ssh.UnknownChannelType, "nur git")
+			nch.Reject(ssh.UnknownChannelType, "git only")
 			continue
 		}
 		ch, anfragen, err := nch.Accept()
@@ -145,7 +145,7 @@ func (s *Server) sshVerbindung(nc net.Conn, cfg *ssh.ServerConfig) {
 				default: // shell, pty-req, subsystem …
 					req.Reply(false, nil)
 					if req.Type == "shell" {
-						fmt.Fprintf(ch.Stderr(), "Hallo %s – Saga erlaubt über SSH nur git clone/fetch/push.\n", nutzer)
+						fmt.Fprintf(ch.Stderr(), "Hi %s – Saga allows only git clone/fetch/push over SSH.\n", nutzer)
 						ch.SendRequest("exit-status", false, []byte{0, 0, 0, 1})
 						return
 					}
@@ -158,24 +158,24 @@ func (s *Server) sshVerbindung(nc net.Conn, cfg *ssh.ServerConfig) {
 func (s *Server) sshGit(nutzer, befehl string, env []string, ch ssh.Channel) int {
 	m := sshBefehl.FindStringSubmatch(befehl)
 	if m == nil || !repoName.MatchString(m[2]) {
-		fmt.Fprintf(ch.Stderr(), "Saga: unbekannter Befehl – nur git-upload-pack/git-receive-pack 'repo.git'\n")
+		fmt.Fprintf(ch.Stderr(), "Saga: unknown command – only git-upload-pack/git-receive-pack 'repo.git'\n")
 		return 1
 	}
 	dienst, name := m[1], strings.TrimSuffix(m[2], ".git")
 	n, ok := s.konten.nutzer.lies(nutzer)
 	if !ok || n.Name == "" || !s.konten.nochBerechtigt(n) {
-		fmt.Fprintf(ch.Stderr(), "Saga: Benutzer gibt es nicht mehr\n")
+		fmt.Fprintf(ch.Stderr(), "Saga: user no longer exists\n")
 		return 1
 	}
 	dir := s.repoDir(name)
 	var before map[string]string
 	if dienst == "git-receive-pack" {
 		if frei := plattenFrei(s.dataDir); frei > 0 && frei < 512<<20 {
-			fmt.Fprintf(ch.Stderr(), "Saga: Platte fast voll – Push abgelehnt\n")
+			fmt.Fprintf(ch.Stderr(), "Saga: disk almost full – push rejected\n")
 			return 1
 		}
 		if _, err := os.Stat(dir); err != nil && !s.repoAnlegenAlle && !n.Admin {
-			fmt.Fprintf(ch.Stderr(), "Saga: Repo %s gibt es nicht – neue Repos legt ein Admin an\n", name)
+			fmt.Fprintf(ch.Stderr(), "Saga: repo %s does not exist – an admin creates new repos\n", name)
 			return 1
 		}
 		if err := s.ensureRepo(name); err != nil {
@@ -187,7 +187,7 @@ func (s *Server) sshGit(nutzer, befehl string, env []string, ch ssh.Channel) int
 		defer l.Unlock()
 		before = refs(dir)
 	} else if _, err := os.Stat(dir); err != nil {
-		fmt.Fprintf(ch.Stderr(), "Saga: Repo %s gibt es nicht\n", name)
+		fmt.Fprintf(ch.Stderr(), "Saga: repo %s does not exist\n", name)
 		return 1
 	}
 	c := exec.Command(dienst, dir)
@@ -195,7 +195,7 @@ func (s *Server) sshGit(nutzer, befehl string, env []string, ch ssh.Channel) int
 	c.Stdin, c.Stdout, c.Stderr = ch, ch, ch.Stderr()
 	err := c.Run()
 	if dienst == "git-receive-pack" {
-		s.nachPush(name, before, refs(dir), "nutzer:"+nutzer)
+		s.nachPush(name, before, refs(dir), "user:"+nutzer)
 	}
 	if err != nil {
 		var ee *exec.ExitError
@@ -211,18 +211,18 @@ func (s *Server) sshGit(nutzer, befehl string, env []string, ch ssh.Channel) int
 func sshSchluesselLesen(zeile string) (sshSchluessel, error) {
 	key, kommentar, _, _, err := ssh.ParseAuthorizedKey([]byte(strings.TrimSpace(zeile)))
 	if err != nil {
-		return sshSchluessel{}, fmt.Errorf("kein gültiger öffentlicher SSH-Schlüssel")
+		return sshSchluessel{}, fmt.Errorf("not a valid public SSH key")
 	}
 	switch key.Type() {
 	case ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoSKED25519, ssh.KeyAlgoSKECDSA256:
 	case ssh.KeyAlgoRSA:
 		if k, ok := key.(ssh.CryptoPublicKey); ok {
 			if rk, ok := k.CryptoPublicKey().(interface{ Size() int }); ok && rk.Size()*8 < 3072 {
-				return sshSchluessel{}, fmt.Errorf("RSA-Schlüssel braucht mindestens 3072 Bit – besser ed25519")
+				return sshSchluessel{}, fmt.Errorf("RSA key needs at least 3072 bits – better use ed25519")
 			}
 		}
 	default:
-		return sshSchluessel{}, fmt.Errorf("Schlüsseltyp %s wird nicht angenommen", key.Type())
+		return sshSchluessel{}, fmt.Errorf("key type %s is not accepted", key.Type())
 	}
 	return sshSchluessel{Name: kommentar, Schluessel: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), Fingerprint: ssh.FingerprintSHA256(key), Erstellt: time.Now().UTC()}, nil
 }

@@ -1,5 +1,5 @@
-# PHP 8.5 mit Composer (saga-php:8.5) plus Node 26 für Laravel-Apps mit Vite.
-# Node kommt aus dem offiziellen Image, nur die Laufzeit und npm werden übernommen.
+# PHP 8.5 with Composer (saga-php:8.5) plus Node 26 for Laravel apps with Vite.
+# Node comes from the official image; only the runtime and npm are copied.
 FROM node:26-trixie-slim AS node
 
 FROM saga-php:8.5

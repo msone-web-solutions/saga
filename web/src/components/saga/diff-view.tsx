@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
 type FileDiff = { name: string; lines: string[]; added: number; removed: number };
@@ -57,7 +58,7 @@ export function DiffView({ diff }: { diff: string }) {
     const { files } = useMemo(() => parse(diff), [diff]);
 
     if (files.length === 0) {
-        return <div className="px-4 py-6 text-sm text-muted-foreground">Dieser Commit ändert keine Dateien.</div>;
+        return <div className="px-4 py-6 text-sm text-muted-foreground">{t('diff.no_files')}</div>;
     }
 
     return (
@@ -84,8 +85,15 @@ export function DiffView({ diff }: { diff: string }) {
 
 export function diffHead(diff: string): { author: string; date: string; message: string } {
     const { head } = parse(diff);
-    const find = (prefix: string) => head.find((l) => l.startsWith(prefix))?.slice(prefix.length).trim() ?? '';
-    const start = head.findIndex((l) => l.startsWith('Datum:'));
+    // Kopfzeilen des Servers: "Author:"/"Date:" (ältere Fassung "Autor:"/"Datum:").
+    const find = (...prefixe: string[]) => {
+        for (const p of prefixe) {
+            const z = head.find((l) => l.startsWith(p));
+            if (z !== undefined) return z.slice(p.length).trim();
+        }
+        return '';
+    };
+    const start = head.findIndex((l) => l.startsWith('Date:') || l.startsWith('Datum:'));
     const end = head.findIndex((l, i) => i > start && l === '---');
     const body = head
         .slice(start + 1, end === -1 ? undefined : end)
@@ -93,5 +101,5 @@ export function diffHead(diff: string): { author: string; date: string; message:
         .join('\n')
         .trim();
 
-    return { author: find('Autor:'), date: find('Datum:'), message: body };
+    return { author: find('Author:', 'Autor:'), date: find('Date:', 'Datum:'), message: body };
 }

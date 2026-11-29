@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import AppLogoIcon from '@/components/app-logo-icon';
+import { LanguageLinks } from '@/components/language-tabs';
 
 /** Rahmen der Seiten ohne Anmeldung: Zeichen, Titel, schmale Karte. */
 export default function AuthRahmen({ titel, text, children }: { titel: string; text?: string; children: ReactNode }) {
@@ -12,6 +13,7 @@ export default function AuthRahmen({ titel, text, children }: { titel: string; t
                     {text && <p className="text-sm text-muted-foreground">{text}</p>}
                 </div>
                 {children}
+                <LanguageLinks />
             </div>
         </main>
     );

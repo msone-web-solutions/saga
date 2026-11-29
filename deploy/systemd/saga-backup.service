@@ -1,0 +1,15 @@
+[Unit]
+Description=Saga backup (daily, see saga-backup.timer)
+
+[Service]
+Type=oneshot
+User=saga
+Group=saga
+Environment=HOME=/var/lib/saga
+# Backups go to /var/backups/saga; the off-site copy (restic/borg) is a separate service.
+ExecStart=/bin/sh -c 'f=/var/backups/saga/saga-$(date +%%F-%%H%%M).tar.gz && /usr/local/bin/saga backup create -data /var/lib/saga -out "$f" && /usr/local/bin/saga backup verify -file "$f" && find /var/backups/saga -name "saga-*.tar.gz" -mtime +14 -delete'
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/saga
+ReadOnlyPaths=/var/lib/saga
+PrivateTmp=yes

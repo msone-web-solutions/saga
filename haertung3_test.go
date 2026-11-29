@@ -38,14 +38,14 @@ func TestKonfliktHinterDerZugtiefeSofort(t *testing.T) {
 		anmelden(t, ts, fmt.Sprintf("b%d", i))
 	}
 	anmelden(t, ts, "c")
-	warteAuf(t, "C sofort als Konflikt erkannt", func() bool {
-		return landungen(t, ts)["c"].Status == "konflikt"
+	warteAuf(t, "C detected as conflict right away", func() bool {
+		return landungen(t, ts)["c"].Status == "conflict"
 	})
 	if n := landungen(t, ts)["c"].Note; !strings.Contains(n, "heiss.txt") {
-		t.Fatalf("Hinweis nennt die Datei nicht: %q", n)
+		t.Fatalf("note does not name the file: %q", n)
 	}
-	if st := landungen(t, ts)["b1"].Status; st != "testet" {
-		t.Fatalf("vorn im Zug darf sich nichts entschieden haben, b1 ist %s", st)
+	if st := landungen(t, ts)["b1"].Status; st != "testing" {
+		t.Fatalf("nothing at the front of the train may be decided yet, b1 is %s", st)
 	}
 }
 
@@ -60,8 +60,8 @@ func TestLandungDarfPipelineNichtLoeschen(t *testing.T) {
 	git(t, work, "commit", "-qm", "Pipeline weg")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "weg")
 	r := land(t, ts, "weg")
-	if r.Landing.Status != "abgelehnt" || !strings.Contains(r.Landing.Note, "gelöscht") {
-		t.Fatalf("erwartet Ablehnung, bekommen %s: %s", r.Landing.Status, r.Landing.Note)
+	if r.Landing.Status != "rejected" || !strings.Contains(r.Landing.Note, "deleted") {
+		t.Fatalf("expected rejection, got %s: %s", r.Landing.Status, r.Landing.Note)
 	}
 }
 
@@ -76,9 +76,9 @@ func TestTagMainGesperrt(t *testing.T) {
 		c.Dir = work
 		c.Env = append(os.Environ(), gitAuthEnv(testToken)...)
 		if out, err := c.CombinedOutput(); err == nil {
-			t.Fatalf("Tag %s wurde angenommen", tag)
-		} else if !strings.Contains(string(out), "verwechselt") {
-			t.Fatalf("Tag %s: unerwartete Meldung %s", tag, out)
+			t.Fatalf("tag %s was accepted", tag)
+		} else if !strings.Contains(string(out), "confused") {
+			t.Fatalf("tag %s: unexpected message %s", tag, out)
 		}
 	}
 	git(t, work, "tag", "v1.0")
@@ -89,15 +89,15 @@ func TestTagMainGesperrt(t *testing.T) {
 func TestImageErlaubt(t *testing.T) {
 	ja := []string{"alpine:3.22", "golang:1.27-trixie", "library/node:26", "bitnami/redis:7", "saga-php:8.5", "saga-php-node:8.5", "alpine@sha256:abc"}
 	nein := []string{"", "-v", "host.docker.internal:7423/loki/beweis:1", "localhost/x", "localhost:5000/x", "ghcr.io/a/b", "127.0.0.1:7420/x",
-		"saga-prep:abc", "saga-ausgang:3", "saga-irgendwas"}
+		"saga-prep:abc", "saga-egress:3", "saga-irgendwas"}
 	for _, i := range ja {
 		if !imageErlaubt(i) {
-			t.Errorf("%s sollte erlaubt sein", i)
+			t.Errorf("%s should be allowed", i)
 		}
 	}
 	for _, i := range nein {
 		if imageErlaubt(i) {
-			t.Errorf("%s sollte abgelehnt werden", i)
+			t.Errorf("%s should be rejected", i)
 		}
 	}
 }
@@ -116,7 +116,7 @@ func TestOhneSteuerzeichen(t *testing.T) {
 	}
 	for in, want := range faelle {
 		if got := ohneSteuerzeichen(in); got != want {
-			t.Errorf("ohneSteuerzeichen(%q) = %q, erwartet %q", in, got, want)
+			t.Errorf("ohneSteuerzeichen(%q) = %q, expected %q", in, got, want)
 		}
 	}
 }
@@ -128,12 +128,12 @@ func TestEingefrorenerRunnerWirdGetrennt(t *testing.T) {
 	s.mu.Lock()
 	s.stille = 300 * time.Millisecond
 	s.mu.Unlock()
-	resp, err := http.Get(ts.URL + "/runner/connect?name=eis&slots=2&lebt=1")
+	resp, err := http.Get(ts.URL + "/runner/connect?name=eis&slots=2&alive=1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close() // liest nie und antwortet nie auf Pings
-	warteAuf(t, "Runner eis gilt als weg", func() bool {
+	warteAuf(t, "runner eis counted as gone", func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.runners["eis"] == nil
@@ -146,14 +146,14 @@ func TestAntwortenderRunnerBleibt(t *testing.T) {
 	s.mu.Lock()
 	s.stille = 300 * time.Millisecond
 	s.mu.Unlock()
-	resp, err := http.Get(ts.URL + "/runner/connect?name=wach&slots=2&lebt=1")
+	resp, err := http.Get(ts.URL + "/runner/connect?name=wach&slots=2&alive=1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
 	ende := time.Now().Add(time.Second)
 	for time.Now().Before(ende) {
-		if r, err := http.Post(ts.URL+"/runner/lebt?name=wach", "", nil); err == nil {
+		if r, err := http.Post(ts.URL+"/runner/alive?name=wach", "", nil); err == nil {
 			r.Body.Close()
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -161,7 +161,7 @@ func TestAntwortenderRunnerBleibt(t *testing.T) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.runners["wach"] == nil {
-		t.Fatal("antwortender Runner wurde getrennt")
+		t.Fatal("responding runner was disconnected")
 	}
 }
 
@@ -176,11 +176,11 @@ func TestGrenzenJeLauf(t *testing.T) {
 	commitFile(t, work, ".saga.yml", b.String(), "zu viele Jobs")
 	git(t, work, "push", "-q", ts.URL+"/git/probe.git", "HEAD:refs/heads/viel")
 	var st stateView
-	warteAuf(t, "Lauf übersprungen", func() bool {
+	warteAuf(t, "pipeline skipped", func() bool {
 		getJSON(t, ts.URL+"/api/state", &st)
 		return len(st.Pipelines) > 0
 	})
-	if p := st.Pipelines[0]; p.Status != "skipped" || !strings.Contains(p.Note, "höchstens") {
-		t.Fatalf("erwartet übersprungen wegen zu vieler Jobs, ist %s: %s", p.Status, p.Note)
+	if p := st.Pipelines[0]; p.Status != "skipped" || !strings.Contains(p.Note, "at most") {
+		t.Fatalf("expected skipped because of too many jobs, is %s: %s", p.Status, p.Note)
 	}
 }

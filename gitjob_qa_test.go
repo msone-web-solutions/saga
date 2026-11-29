@@ -29,7 +29,7 @@ func TestQaGitTiefeRandwerte(t *testing.T) {
 		"abc": 20, "3.5": 20, "3a": 20, "-1": 20, "-0": 0, "1e3": 20, "0x10": 20, "": 20, "99999999999999999999": 20,
 	} {
 		if ist := gitTiefe(v); ist != soll {
-			t.Errorf("gitTiefe(%q) = %d, erwartet %d", v, ist, soll)
+			t.Errorf("gitTiefe(%q) = %d, expected %d", v, ist, soll)
 		}
 	}
 }
@@ -59,7 +59,7 @@ func qaZufall(n int) string {
 func qaRepo(t *testing.T) *qaUmgebung {
 	t.Helper()
 	if os.Getenv("SAGA_DOCKER_TEST") != "1" {
-		t.Skip("nur mit SAGA_DOCKER_TEST=1 (braucht Docker)")
+		t.Skip("only with SAGA_DOCKER_TEST=1 (needs Docker)")
 	}
 	s, err := newTestServer(t, t.TempDir())
 	if err != nil {
@@ -123,7 +123,7 @@ func qaZaehle(t *testing.T, log string) int {
 	t.Helper()
 	m := qaAnzahl.FindStringSubmatch(log)
 	if m == nil {
-		t.Fatalf("keine ANZAHL im Log:\n%s", log)
+		t.Fatalf("no ANZAHL in the log:\n%s", log)
 	}
 	n, _ := strconv.Atoi(m[1])
 	return n
@@ -157,7 +157,7 @@ func TestQaGitTiefeImJob(t *testing.T) {
 				t.Fatalf("Exit %d:\n%s", code, log)
 			}
 			if n := qaZaehle(t, log); n != f.soll {
-				t.Fatalf("GIT_DEPTH=%q: %d Commits, erwartet %d", f.wert, n, f.soll)
+				t.Fatalf("GIT_DEPTH=%q: %d commits, expected %d", f.wert, n, f.soll)
 			}
 		})
 	}
@@ -176,18 +176,18 @@ func TestQaGitleaksFindetSecretInHistorie(t *testing.T) {
 		t.Fatalf("Exit %d:\n%s", code, log)
 	}
 	if strings.Contains(log, u.secret) {
-		t.Fatalf("Secret unredigiert im Log")
+		t.Fatalf("secret unredacted in log")
 	}
 	m := regexp.MustCompile(`(\d+) commits scanned`).FindStringSubmatch(log)
 	if m == nil || m[1] == "0" {
-		t.Fatalf("gitleaks hat keine Commits gescannt:\n%s", log)
+		t.Fatalf("gitleaks scanned no commits:\n%s", log)
 	}
 	if !regexp.MustCompile(`leaks found: [1-9]`).MatchString(log) || !strings.Contains(log, "GL_EXIT=1") || !strings.Contains(log, "github-pat") {
-		t.Fatalf("gitleaks hat das Secret aus Commit c23 nicht gefunden:\n%s", log)
+		t.Fatalf("gitleaks did not find the secret from commit c23:\n%s", log)
 	}
 	// c24 entfernt nur Zeilen – gitleaks zählt es nicht; mehr als die 20 geholten darf es nie sein.
 	if n, _ := strconv.Atoi(m[1]); n < 19 || n > 20 {
-		t.Errorf("erwartet 19–20 gescannte Commits (Standardtiefe 20), bekommen %d", n)
+		t.Errorf("expected 19–20 scanned commits (default depth 20), got %d", n)
 	}
 }
 
@@ -203,7 +203,7 @@ func TestQaGitOhneZugangsdaten(t *testing.T) {
 		`cat .git/config; ls -la .git`,
 	}})
 	if code != 0 {
-		t.Fatalf("Exit %d (51 = Token, 52 = Auth-Header im .git):\n%s", code, log)
+		t.Fatalf("exit %d (51 = token, 52 = auth header in .git):\n%s", code, log)
 	}
 	filepath.WalkDir(filepath.Join(dir, ".git"), func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -212,7 +212,7 @@ func TestQaGitOhneZugangsdaten(t *testing.T) {
 		b, _ := os.ReadFile(p)
 		l := bytes.ToLower(b)
 		if bytes.Contains(b, []byte(testToken)) || bytes.Contains(l, []byte("bearer")) || bytes.Contains(l, []byte("extraheader")) {
-			t.Errorf("Zugangsdaten in %s", p)
+			t.Errorf("credentials in %s", p)
 		}
 		return nil
 	})
@@ -233,7 +233,7 @@ func TestQaNormaleImages(t *testing.T) {
 	// Fehlschlag bleibt Fehlschlag (Exit-Code des Skripts kommt durch).
 	code, _, _ = u.lauf(t, r, Job{Image: "zricethezav/gitleaks:v8.30.1", Script: []string{"exit 7"}})
 	if code != 7 {
-		t.Fatalf("Exit-Code des Skripts verloren: %d", code)
+		t.Fatalf("script exit code lost: %d", code)
 	}
 }
 
@@ -262,7 +262,7 @@ func TestQaSetupUndWarmerVorrat(t *testing.T) {
 	}
 	code, log := job("4")
 	if code != 0 || qaZaehle(t, log) != 4 {
-		t.Fatalf("erster Job mit setup: Exit %d:\n%s", code, log)
+		t.Fatalf("first job with setup: exit %d:\n%s", code, log)
 	}
 	// Warten, bis der Vorrat einen warmen Container hat (Ereignis statt fester Pause).
 	key := ""
@@ -280,12 +280,12 @@ func TestQaSetupUndWarmerVorrat(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("kein warmer Container im Vorrat")
+			t.Fatal("no warm container in the pool")
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	code, log = job("2")
-	if code != 0 || !strings.Contains(log, "warme Sandbox übernommen") || qaZaehle(t, log) != 2 {
+	if code != 0 || !strings.Contains(log, "warm sandbox taken") || qaZaehle(t, log) != 2 {
 		t.Fatalf("zweiter Job (warm, %s): Exit %d:\n%s", key, code, log)
 	}
 
@@ -293,7 +293,7 @@ func TestQaSetupUndWarmerVorrat(t *testing.T) {
 	r2 := u.runner(t, 1)
 	img := "zricethezav/gitleaks:v8.30.1"
 	if code, log, _ := u.lauf(t, r2, Job{Image: img, Script: qaGitSkript}); code != 0 {
-		t.Fatalf("gitleaks kalt: Exit %d:\n%s", code, log)
+		t.Fatalf("gitleaks cold: exit %d:\n%s", code, log)
 	}
 	deadline = time.Now().Add(90 * time.Second)
 	for {
@@ -304,13 +304,13 @@ func TestQaSetupUndWarmerVorrat(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("kein warmer gitleaks-Container im Vorrat")
+			t.Fatal("no warm gitleaks container in the pool")
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	code, log, _ = u.lauf(t, r2, Job{Image: img, Env: map[string]string{"GIT_DEPTH": "5"}, Script: append([]string{`gitleaks version`}, qaGitSkript...)})
-	if code != 0 || !strings.Contains(log, "warme Sandbox übernommen") || qaZaehle(t, log) != 5 {
-		t.Fatalf("gitleaks warm: Exit %d:\n%s", code, log)
+	if code != 0 || !strings.Contains(log, "warm sandbox taken") || qaZaehle(t, log) != 5 {
+		t.Fatalf("gitleaks warm: exit %d:\n%s", code, log)
 	}
 }
 
@@ -332,10 +332,10 @@ func TestQaArbeitsbaumSauber(t *testing.T) {
 				t.Fatalf("Exit %d:\n%s", code, log)
 			}
 			if !strings.Contains(log, "FREMD=0") || !strings.Contains(log, "STATUS_ZEILEN=0") {
-				t.Errorf("Arbeitsbaum nicht sauber (fremde ._*-Dateien bzw. git status nicht leer):\n%s", qaKurz(log))
+				t.Errorf("work tree not clean (stray ._* files or git status not empty):\n%s", qaKurz(log))
 			}
 			if n := strings.Count(log, "Ignoring unknown extended header"); n > 0 {
-				t.Errorf("%d tar-Warnungen im Job-Log", n)
+				t.Errorf("%d tar warnings in the job log", n)
 			}
 		})
 	}
@@ -362,7 +362,7 @@ func TestQaGitDescribeMitTag(t *testing.T) {
 	r := u.runner(t, 0)
 	code, log, _ := u.lauf(t, r, Job{Image: "zricethezav/gitleaks:v8.30.1", Script: []string{`echo "DESCRIBE=$(git describe --tags 2>&1)"`}})
 	if code != 0 || !strings.Contains(log, "DESCRIBE=v1.2.0-2-g") {
-		t.Fatalf("git describe --tags liefert nicht v1.2.0-2-g…:\n%s", qaKurz(log))
+		t.Fatalf("git describe --tags does not return v1.2.0-2-g…:\n%s", qaKurz(log))
 	}
 }
 
@@ -373,7 +373,7 @@ func TestQaKeinDubiousAufJammy(t *testing.T) {
 	r := u.runner(t, 0)
 	code, log, _ := u.lauf(t, r, Job{Image: "buildpack-deps:jammy-scm", Script: qaGitSkript})
 	if code != 0 || qaZaehle(t, log) != 20 {
-		t.Fatalf("Exit %d (41/42 = git meldet Fehler, 43 = dubious):\n%s", code, qaKurz(log))
+		t.Fatalf("exit %d (41/42 = git reports errors, 43 = dubious):\n%s", code, qaKurz(log))
 	}
 }
 
@@ -389,7 +389,7 @@ func TestGitTiefeGiltAuchMitTags(t *testing.T) {
 	code, log, _ := u.lauf(t, r, Job{Image: "zricethezav/gitleaks:v8.30.1", Env: map[string]string{"GIT_DEPTH": "3"},
 		Script: []string{`echo "ALLE=$(git rev-list --all --count) TAGS=[$(git tag | tr '\n' ' ')]"`}})
 	if code != 0 || !strings.Contains(log, "ALLE=3 TAGS=[]") {
-		t.Fatalf("erwartet 3 Commits und keinen Tag außerhalb der Tiefe:\n%s", qaKurz(log))
+		t.Fatalf("expected 3 commits and no tag beyond the depth:\n%s", qaKurz(log))
 	}
 }
 
@@ -408,7 +408,7 @@ func TestQaGitBesitzUndIgnorecase(t *testing.T) {
 				`mv f02.txt F02.txt && git status --porcelain | grep -q 'F02.txt' || exit 65`,
 			}})
 			if code != 0 {
-				t.Fatalf("Exit %d (61/62 Besitz, 63 ohne safe.directory, 64/65 ignorecase):\n%s", code, qaKurz(log))
+				t.Fatalf("exit %d (61/62 ownership, 63 without safe.directory, 64/65 ignorecase):\n%s", code, qaKurz(log))
 			}
 		})
 	}
@@ -450,7 +450,7 @@ func TestQaTagsRandfaelle(t *testing.T) {
 				t.Fatalf("Exit %d:\n%s", code, qaKurz(log))
 			}
 			if !strings.Contains(log, "DESCRIBE="+f.describe) || qaZaehle(t, log) != f.anzahl {
-				t.Fatalf("describe/Anzahl falsch (erwartet %s…, %d):\n%s", f.describe, f.anzahl, qaKurz(log))
+				t.Fatalf("describe/count wrong (expected %s…, %d):\n%s", f.describe, f.anzahl, qaKurz(log))
 			}
 			t.Log(regexp.MustCompile(`TAGS=\S*|\d+ commits scanned`).FindAllString(log, -1))
 		})

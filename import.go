@@ -23,24 +23,24 @@ import (
 type importAuftrag struct {
 	Name      string `json:"name"`
 	URL       string `json:"url"`
-	Benutzer  string `json:"benutzer"`
+	Benutzer  string `json:"user"`
 	Token     string `json:"token"`
 	GitlabAPI string `json:"gitlab_api"`     // z. B. https://gitlab.firma.de
-	Projekt   string `json:"gitlab_projekt"` // z. B. gruppe/app
+	Projekt   string `json:"gitlab_project"` // z. B. gruppe/app
 }
 
 func (s *Server) apiImport(w http.ResponseWriter, r *http.Request) {
 	if !hatRolle(r, "admin") {
-		http.Error(w, "nur mit Rolle admin", http.StatusForbidden)
+		http.Error(w, "requires role admin", http.StatusForbidden)
 		return
 	}
 	var a importAuftrag
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&a); err != nil {
-		http.Error(w, "JSON erwartet", 400)
+		http.Error(w, "JSON expected", 400)
 		return
 	}
 	if !repoName.MatchString(a.Name) || !zielErlaubt(a.URL, true) || klartextMitToken(a.URL, a.Token) || klartextMitToken(a.GitlabAPI, a.Token) {
-		http.Error(w, "name oder url ungültig (https/ssh, keine Zugangsdaten in der URL)", 422)
+		http.Error(w, "name or url invalid (https/ssh, no credentials in the URL)", 422)
 		return
 	}
 	if _, err := gitZiel(r.Context(), a.URL); err != nil {
@@ -48,7 +48,7 @@ func (s *Server) apiImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := os.Stat(s.repoDir(a.Name)); err == nil {
-		http.Error(w, "Repo "+a.Name+" gibt es schon", 409)
+		http.Error(w, "repo "+a.Name+" already exists", 409)
 		return
 	}
 	bericht, err := s.importieren(a, wer(r))
@@ -83,9 +83,9 @@ func (s *Server) importieren(a importAuftrag, wer string) (map[string]any, error
 		os.RemoveAll(dir)
 		t := strings.TrimSpace(string(out))
 		if a.Token != "" {
-			t = strings.ReplaceAll(t, a.Token, "[maskiert]")
+			t = strings.ReplaceAll(t, a.Token, "[masked]")
 		}
-		return nil, fmt.Errorf("Holen fehlgeschlagen: %s", t)
+		return nil, fmt.Errorf("fetch failed: %s", t)
 	}
 	heads := refs(dir)
 	// Jeden Branch-Stand als „importiert“ vermerken – sonst holt der Abgleich nach
@@ -99,20 +99,20 @@ func (s *Server) importieren(a importAuftrag, wer string) (map[string]any, error
 			continue
 		}
 		branches++
-		p := &Pipeline{ID: s.newID("p"), Repo: a.Name, Ref: b, SHA: sha, Status: "skipped", Note: "importiert – Läufe ab dem nächsten Push",
+		p := &Pipeline{ID: s.newID("p"), Repo: a.Name, Ref: b, SHA: sha, Status: "skipped", Note: "imported – pipelines start with the next push",
 			Created: now, Finished: &now, JobIDs: []string{}, Quelle: "import"}
 		s.pipelines[p.ID] = p
 		s.order = append(s.order, p.ID)
 	}
-	s.publish("repo", a.Name, fmt.Sprintf("%s importiert %s aus %s (%d Branches)", wer, a.Name, a.URL, branches))
+	s.publish("repo", a.Name, fmt.Sprintf("%s imports %s from %s (%d branches)", wer, a.Name, a.URL, branches))
 	s.markDirty()
 	s.mu.Unlock()
 	bericht := map[string]any{"repo": a.Name, "branches": branches, "refs": len(heads)}
 	if a.GitlabAPI != "" && a.Projekt != "" && a.Token != "" {
 		n, hinweise, err := s.gitlabVariablen(a)
-		bericht["variablen"], bericht["hinweise"] = n, hinweise
+		bericht["variables"], bericht["notes"] = n, hinweise
 		if err != nil {
-			bericht["variablen_fehler"] = err.Error()
+			bericht["variables_error"] = err.Error()
 		}
 	}
 	return bericht, nil
@@ -121,7 +121,7 @@ func (s *Server) importieren(a importAuftrag, wer string) (map[string]any, error
 // gitlabVariablen übernimmt die CI-Variablen eines GitLab-Projekts als Secrets.
 func (s *Server) gitlabVariablen(a importAuftrag) (int, []string, error) {
 	if !zielErlaubt(a.GitlabAPI, false) {
-		return 0, nil, fmt.Errorf("gitlab_api nicht erlaubt")
+		return 0, nil, fmt.Errorf("gitlab_api not allowed")
 	}
 	k, err := s.geheimnisse.schluessel(true)
 	if err != nil {
@@ -140,7 +140,7 @@ func (s *Server) gitlabVariablen(a importAuftrag) (int, []string, error) {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
 		if resp.StatusCode != 200 {
-			return n, hinweise, fmt.Errorf("GitLab antwortet HTTP %d", resp.StatusCode)
+			return n, hinweise, fmt.Errorf("GitLab answers HTTP %d", resp.StatusCode)
 		}
 		var vars []struct {
 			Key       string `json:"key"`
@@ -154,16 +154,16 @@ func (s *Server) gitlabVariablen(a importAuftrag) (int, []string, error) {
 		}
 		for _, v := range vars {
 			if !geheimName.MatchString(v.Key) {
-				hinweise = append(hinweise, v.Key+": Name ungültig, übersprungen")
+				hinweise = append(hinweise, v.Key+": invalid name, skipped")
 				continue
 			}
 			if v.Typ == "file" {
-				hinweise = append(hinweise, v.Key+": Typ file – in Saga als normale Variable (Inhalt statt Dateipfad)")
+				hinweise = append(hinweise, v.Key+": type file – a normal variable in Saga (content instead of file path)")
 			}
 			e := geheimEintrag{Repo: a.Name, Name: v.Key, Geschuetzt: v.Protected, Geaendert: time.Now().UTC()}
 			if v.Scope != "" && v.Scope != "*" {
 				if strings.ContainsAny(v.Scope, "*?") {
-					hinweise = append(hinweise, v.Key+": Umgebung mit Platzhalter "+v.Scope+" – gilt in Saga für alle Umgebungen")
+					hinweise = append(hinweise, v.Key+": environment with wildcard "+v.Scope+" – applies to all environments in Saga")
 				} else {
 					e.Umgebung = v.Scope
 				}
@@ -221,21 +221,21 @@ func (g *geheimStore) loescheRepo(repo string) (int, error) {
 
 func runImport(args []string) {
 	fs := flag.NewFlagSet("import", flag.ExitOnError)
-	server := fs.String("server", envOr("SAGA_SERVER", "http://127.0.0.1:7420"), "Adresse des Servers")
-	name := fs.String("name", "", "Name des Repos in Saga")
-	quelle := fs.String("url", "", "Clone-URL (https oder ssh), z. B. https://gitlab.firma.de/gruppe/app.git")
-	tokenDatei := fs.String("token-datei", "", "Datei mit dem Zugangs-Token der Quelle (GitLab: Personal Access Token mit read_api, read_repository)")
-	benutzer := fs.String("benutzer", "oauth2", "Benutzer zum Token")
-	api := fs.String("gitlab", "", "GitLab-Adresse für CI-Variablen, z. B. https://gitlab.firma.de")
-	projekt := fs.String("projekt", "", "GitLab-Projekt, z. B. gruppe/app")
-	fs.Parse(args)
+	server := fs.String("server", envOr("SAGA_SERVER", "http://127.0.0.1:7420"), "server URL")
+	name := fs.String("name", "", "repo name in Saga")
+	quelle := fs.String("url", "", "clone URL (https or ssh), e.g. https://gitlab.example.com/group/app.git")
+	tokenDatei := fs.String("token-file", "", "file with the access token of the source (GitLab: personal access token with read_api, read_repository)")
+	benutzer := fs.String("user", "oauth2", "user for the token")
+	api := fs.String("gitlab", "", "GitLab URL for CI variables, e.g. https://gitlab.example.com")
+	projekt := fs.String("project", "", "GitLab project, e.g. group/app")
+	parseFlags(fs, args)
 	a := importAuftrag{Name: *name, URL: *quelle, Benutzer: *benutzer, GitlabAPI: *api, Projekt: *projekt}
 	if *tokenDatei != "" {
 		a.Token = readTokenFile(*tokenDatei)
 	}
 	b, code, err := apiAufruf(*server, "POST", "/api/import", a)
 	if err != nil || code >= 300 {
-		fmt.Fprintf(os.Stderr, "Fehler (%d): %v %s\n", code, err, antwortKurz(b))
+		fmt.Fprintf(os.Stderr, "error (%d): %v %s\n", code, err, antwortKurz(b))
 		os.Exit(1)
 	}
 	fmt.Println(ohneSteuerzeichen(strings.TrimSpace(string(b))))

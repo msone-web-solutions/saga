@@ -34,10 +34,10 @@ import (
 type geheimEintrag struct {
 	Repo       string    `json:"repo"`
 	Name       string    `json:"name"`
-	Umgebung   string    `json:"umgebung,omitempty"`
-	Geschuetzt bool      `json:"geschuetzt"`
-	Wert       string    `json:"wert"` // base64(nonce || chiffre)
-	Geaendert  time.Time `json:"geaendert"`
+	Umgebung   string    `json:"environment,omitempty"`
+	Geschuetzt bool      `json:"protected"`
+	Wert       string    `json:"value"` // base64(nonce || chiffre)
+	Geaendert  time.Time `json:"updated"`
 }
 
 type geheimStore struct {
@@ -51,15 +51,26 @@ type geheimStore struct {
 var geheimName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,99}$`)
 
 func standardSchluessel() string {
-	if p := os.Getenv("SAGA_GEHEIM_SCHLUESSEL"); p != "" {
+	if p := envNeu("SAGA_SECRET_KEY", "SAGA_GEHEIM_SCHLUESSEL"); p != "" {
 		return p
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "saga", "geheim.key")
+	return schluesselDatei(filepath.Join(home, ".config", "saga"))
+}
+
+// schluesselDatei: secret.key im Ordner; die alte geheim.key gilt, solange nur sie existiert.
+func schluesselDatei(ordner string) string {
+	neu, alt := filepath.Join(ordner, "secret.key"), filepath.Join(ordner, "geheim.key")
+	if _, err := os.Stat(neu); os.IsNotExist(err) {
+		if _, err := os.Stat(alt); err == nil {
+			return alt
+		}
+	}
+	return neu
 }
 
 func neuerGeheimStore(data string) *geheimStore {
-	return &geheimStore{pfad: filepath.Join(data, "geheimnisse.json"), schluesselPfad: standardSchluessel()}
+	return &geheimStore{pfad: altDatei(filepath.Join(data, "secrets.json")), schluesselPfad: standardSchluessel()}
 }
 
 func (g *geheimStore) schluessel(anlegen bool) ([]byte, error) {
@@ -67,12 +78,12 @@ func (g *geheimStore) schluessel(anlegen bool) ([]byte, error) {
 	if err == nil {
 		k, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(b)))
 		if err != nil || len(k) != 32 {
-			return nil, fmt.Errorf("Schlüssel %s ist ungültig", g.schluesselPfad)
+			return nil, fmt.Errorf("key %s is invalid", g.schluesselPfad)
 		}
 		return k, nil
 	}
 	if !anlegen || !os.IsNotExist(err) {
-		return nil, fmt.Errorf("Schlüssel %s fehlt", g.schluesselPfad)
+		return nil, fmt.Errorf("key %s is missing", g.schluesselPfad)
 	}
 	k := make([]byte, 32)
 	rand.Read(k)
@@ -93,7 +104,7 @@ func (g *geheimStore) lies() []geheimEintrag {
 	if !fi.ModTime().Equal(g.mtime) || g.liste == nil {
 		b, _ := os.ReadFile(g.pfad)
 		var l []geheimEintrag
-		json.Unmarshal(b, &l)
+		json.Unmarshal(altJSON(b), &l)
 		g.liste, g.mtime = l, fi.ModTime()
 	}
 	return g.liste
@@ -124,11 +135,11 @@ func entschluesseln(k []byte, e geheimEintrag) (string, error) {
 	}
 	gcm, _ := cipher.NewGCM(b)
 	if len(roh) < gcm.NonceSize() {
-		return "", errors.New("Eintrag beschädigt")
+		return "", errors.New("entry is corrupt")
 	}
 	klar, err := gcm.Open(nil, roh[:gcm.NonceSize()], roh[gcm.NonceSize():], zusatz(e))
 	if err != nil {
-		return "", fmt.Errorf("%s nicht entschlüsselbar (falscher Schlüssel?)", e.Name)
+		return "", fmt.Errorf("%s cannot be decrypted (wrong key?)", e.Name)
 	}
 	return string(klar), nil
 }
@@ -177,16 +188,17 @@ func (s *Server) vertraut(j *Job) bool {
 
 func runGeheimnis(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Aufruf: saga geheimnis setzen|liste|loeschen -repo r [-name N] [-umgebung u] [-ungeschuetzt]  (Wert über stdin)")
+		fmt.Fprintln(os.Stderr, "usage: saga secret set|list|delete -repo r [-name N] [-environment e] [-unprotected]  (value via stdin)")
 		os.Exit(2)
 	}
-	fs := flag.NewFlagSet("geheimnis "+args[0], flag.ExitOnError)
-	data := fs.String("data", "data", "Datenordner des Servers")
-	repo := fs.String("repo", "", "Repo")
-	name := fs.String("name", "", "Name der Variable, z. B. DEPLOY_SSH_KEY")
-	umgebung := fs.String("umgebung", "", "nur für Jobs mit dieser environment (z. B. produktion)")
-	ungeschuetzt := fs.Bool("ungeschuetzt", false, "auch für Branch-Läufe (Vorsicht: dort läuft noch nicht gelandeter Code)")
-	fs.Parse(args[1:])
+	args[0] = subcommand(args[0])
+	fs := flag.NewFlagSet("secret "+args[0], flag.ExitOnError)
+	data := fs.String("data", "data", "data directory of the server")
+	repo := fs.String("repo", "", "repo")
+	name := fs.String("name", "", "variable name, e.g. DEPLOY_SSH_KEY")
+	umgebung := fs.String("environment", "", "only for jobs with this environment (e.g. production)")
+	ungeschuetzt := fs.Bool("unprotected", false, "also for branch pipelines (careful: they run code that has not landed yet)")
+	parseFlags(fs, args[1:])
 	g := neuerGeheimStore(*data)
 	liste := slices.Clone(g.lies())
 	passt := func(e geheimEintrag) bool { return e.Repo == *repo && e.Name == *name && e.Umgebung == *umgebung }
@@ -200,14 +212,14 @@ func runGeheimnis(args []string) {
 		os.Rename(tmp, g.pfad)
 	}
 	switch args[0] {
-	case "setzen":
+	case "set":
 		if !repoName.MatchString(*repo) || !geheimName.MatchString(*name) {
-			fmt.Fprintln(os.Stderr, "-repo und -name nötig (Name: Buchstaben, Ziffern, _)")
+			fmt.Fprintln(os.Stderr, "-repo and -name required (name: letters, digits, _)")
 			os.Exit(2)
 		}
 		wert, err := io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
 		if err != nil || len(wert) == 0 {
-			fmt.Fprintln(os.Stderr, "Wert über stdin übergeben, z. B.: saga geheimnis setzen … < datei")
+			fmt.Fprintln(os.Stderr, "pass the value via stdin, e.g.: saga secret set … < file")
 			os.Exit(2)
 		}
 		wert = []byte(strings.TrimSuffix(string(wert), "\n"))
@@ -224,27 +236,27 @@ func runGeheimnis(args []string) {
 		liste = slices.DeleteFunc(liste, passt)
 		liste = append(liste, e)
 		schreiben()
-		fmt.Printf("Secret %s für %s gespeichert (%s%s)\n", *name, *repo, map[bool]string{true: "nur main und Tags", false: "alle Branches"}[e.Geschuetzt],
-			map[bool]string{true: ", Umgebung " + *umgebung, false: ""}[*umgebung != ""])
-	case "liste":
+		fmt.Printf("secret %s for %s saved (%s%s)\n", *name, *repo, map[bool]string{true: "main and tags only", false: "all branches"}[e.Geschuetzt],
+			map[bool]string{true: ", environment " + *umgebung, false: ""}[*umgebung != ""])
+	case "list":
 		for _, e := range liste {
 			if *repo != "" && e.Repo != *repo {
 				continue
 			}
-			fmt.Printf("%-20s %-28s %-12s %-18s geändert %s\n", e.Repo, e.Name, e.Umgebung,
-				map[bool]string{true: "geschützt", false: "alle Branches"}[e.Geschuetzt], e.Geaendert.Local().Format("02.01.2006 15:04"))
+			fmt.Printf("%-20s %-28s %-12s %-18s updated %s\n", e.Repo, e.Name, e.Umgebung,
+				map[bool]string{true: "protected", false: "all branches"}[e.Geschuetzt], e.Geaendert.Local().Format("2006-01-02 15:04"))
 		}
-	case "loeschen":
+	case "delete":
 		n := len(liste)
 		liste = slices.DeleteFunc(liste, passt)
 		if len(liste) == n {
-			fmt.Fprintln(os.Stderr, "kein solches Secret")
+			fmt.Fprintln(os.Stderr, "no such secret")
 			os.Exit(1)
 		}
 		schreiben()
-		fmt.Printf("Secret %s für %s gelöscht\n", *name, *repo)
+		fmt.Printf("secret %s for %s deleted\n", *name, *repo)
 	default:
-		fmt.Fprintln(os.Stderr, "unbekannt:", args[0])
+		fmt.Fprintln(os.Stderr, "unknown subcommand:", args[0])
 		os.Exit(2)
 	}
 }

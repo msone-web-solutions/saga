@@ -1,15 +1,15 @@
 [Unit]
-Description=Saga – Git, CI und Merge-Train
-Documentation=file:///usr/share/doc/saga/BETRIEB.md
+Description=Saga – Git, CI and merge train
+Documentation=file:///usr/share/doc/saga/OPERATIONS.md
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 User=saga
 Group=saga
-# Anpassen: Hostname der Weboberfläche, SSH-Port, Proxy-Netz, LDAP (siehe BETRIEB.md)
-ExecStart=/usr/local/bin/saga server -data /var/lib/saga -addr 127.0.0.1:7420 -ssh :2222 -hosts saga.firma.de
-Environment=SAGA_GEHEIM_SCHLUESSEL=/etc/saga/geheim.key
+# Adjust: web UI host name, SSH port, proxy network, LDAP (see OPERATIONS.md)
+ExecStart=/usr/local/bin/saga server -data /var/lib/saga -addr 127.0.0.1:7420 -ssh :2222 -hosts saga.example.com
+Environment=SAGA_SECRET_KEY=/etc/saga/secret.key
 Environment=HOME=/var/lib/saga
 Restart=on-failure
 RestartSec=3
@@ -17,7 +17,7 @@ KillSignal=SIGTERM
 TimeoutStopSec=15
 LimitNOFILE=65536
 
-# Härtung: Saga braucht nur seinen Datenordner, git und das Netz.
+# Hardening: Saga only needs its data dir, git and the network.
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

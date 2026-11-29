@@ -9,7 +9,7 @@ async function antwort(pfad: string, init: RequestInit = {}): Promise<Response> 
             headers: { Accept: 'application/json', 'X-Saga-CSRF': geteilt().csrf, ...(init.headers ?? {}) },
         });
     } catch {
-        throw new NichtErreichbar('Saga ist nicht erreichbar.');
+        throw new NichtErreichbar('Saga is not reachable.');
     }
     if (r.status === 401) {
         throw new NichtAngemeldet();
@@ -18,7 +18,7 @@ async function antwort(pfad: string, init: RequestInit = {}): Promise<Response> 
         throw new NichtGefunden();
     }
     if (!r.ok) {
-        throw new NichtErreichbar(`Saga antwortet mit ${r.status}.`);
+        throw new NichtErreichbar(`Saga answered with ${r.status}.`);
     }
 
     return r;
@@ -45,7 +45,7 @@ export async function senden<T = Record<string, unknown>>(pfad: string, daten?: 
     try {
         d = (roh ? JSON.parse(roh) : {}) as T;
     } catch {
-        d = { fehler: roh.trim() } as T; // Klartext-Fehler des Servers
+        d = { error: roh.trim() } as T; // Klartext-Fehler des Servers
     }
 
     return { ok: r.ok, status: r.status, daten: d };

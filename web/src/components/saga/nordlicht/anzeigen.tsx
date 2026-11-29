@@ -1,23 +1,26 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { locale, statusText, t } from '@/lib/i18n';
 import type { MetricBucket, MetricRun } from '@/types/saga';
 
+/** Dezimaltrenner der gewählten Sprache (Deutsch „,“, Englisch „.“). */
+const dezimal = () => (1.5).toLocaleString(locale()).charAt(1);
+
 export const FARBE: Record<string, string> = {
-    success: '#3dffb0', gelandet: '#3dffb0', failed: '#ff5d72', rot: '#ff5d72', konflikt: '#ff5d72', running: '#4be3ff', testet: '#4be3ff',
-    superseded: '#a690ff', skipped: '#6f8f86', abgelehnt: '#6f8f86', wartet: '#ffbd59', queued: '#ffbd59', canceled: '#6f8f86',
+    success: '#3dffb0', landed: '#3dffb0', failed: '#ff5d72', conflict: '#ff5d72', running: '#4be3ff', testing: '#4be3ff',
+    superseded: '#a690ff', skipped: '#6f8f86', rejected: '#6f8f86', waiting: '#ffbd59', queued: '#ffbd59', canceled: '#6f8f86',
 };
-export const NAME: Record<string, string> = {
-    success: 'grün', gelandet: 'gelandet', failed: 'rot', running: 'läuft', superseded: 'überholt', skipped: 'übersprungen', queued: 'wartet', canceled: 'abgebrochen',
-};
+/** Kurzname eines Status in der gewählten Sprache (unbekannte Werte unverändert). */
+export const NAME = (status: string): string => statusText(status);
 export const GRAU = '#6f8f86';
 
-export const de = (n: number, d = 0) => n.toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
-export const uhr = (t: string) => new Date(t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+export const de = (n: number, d = 0) => n.toLocaleString(locale(), { minimumFractionDigits: d, maximumFractionDigits: d });
+export const uhr = (t: string) => new Date(t).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
 export const dauerMs = (r: MetricRun) => (r.finished ? Date.parse(r.finished) - Date.parse(r.created) : 0);
 
 /** Zahl mit gedimmten Nachkommastellen und kleiner Einheit, wie „86,24 %“. */
 export function Geteilt({ wert, stellen = 0, einheit }: { wert: number; stellen?: number; einheit?: string }) {
-    const s = de(wert, stellen), i = s.lastIndexOf(',');
+    const s = de(wert, stellen), i = s.lastIndexOf(dezimal());
 
     return (
         <>
@@ -132,7 +135,7 @@ export function Verlauf({ buckets }: { buckets: MetricBucket[] }) {
     return (
         <div ref={ref} className="verlauf-flaeche">
             {w > 10 && n > 1 && (
-                <svg width={w} height={h} role="img" aria-label={`Push bis Ergebnis über ${n} Abschnitte, höchstens ${de(max / 1000, 1)} Sekunden`}>
+                <svg width={w} height={h} role="img" aria-label={t('dash.chart_label', { n, s: de(max / 1000, 1) })}>
                     <defs>
                         <linearGradient id={id} x1="0" x2="0" y1="0" y2="1">
                             <stop offset="0" stopColor="#3dffb0" stopOpacity=".28" />
@@ -157,7 +160,7 @@ export function Verlauf({ buckets }: { buckets: MetricBucket[] }) {
                         </>
                     )}
                     <text x="44" y={h - 6} fill={GRAU} fontFamily="JetBrains Mono" fontSize="9">{uhr(buckets[0].t)}</text>
-                    <text x={w - 10} y={h - 6} textAnchor="end" fill={GRAU} fontFamily="JetBrains Mono" fontSize="9">jetzt</text>
+                    <text x={w - 10} y={h - 6} textAnchor="end" fill={GRAU} fontFamily="JetBrains Mono" fontSize="9">{t('dash.now')}</text>
                 </svg>
             )}
         </div>

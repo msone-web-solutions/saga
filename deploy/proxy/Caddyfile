@@ -1,5 +1,5 @@
-# Caddy vor Saga: TLS (eigene CA im VPN: tls /etc/ssl/saga.crt /etc/ssl/saga.key), große Pushes, Ereignisstrom.
-saga.firma.de {
+# Caddy in front of Saga: TLS (own CA in the VPN: tls /etc/ssl/saga.crt /etc/ssl/saga.key), large pushes, event stream.
+saga.example.com {
 	encode zstd gzip
 	request_body {
 		max_size 600MB
