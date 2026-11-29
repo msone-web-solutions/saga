@@ -864,7 +864,7 @@ func landeEinmal(server, repo, branch string, timeout int, noWait bool) int {
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		fmt.Fprintf(os.Stderr, "saga land: %s – %s\n", resp.Status, antwortKurz(raw))
+		fmt.Fprintf(os.Stderr, "saga land: HTTP %d – %s\n", resp.StatusCode, antwortKurz(raw))
 		return 4
 	}
 	var l Landing

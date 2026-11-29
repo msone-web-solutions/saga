@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +17,30 @@ func TestAntwortKurz(t *testing.T) {
 	}
 	if got := antwortKurz([]byte(strings.Repeat("ä", 500))); len([]rune(got)) != 201 || !strings.HasSuffix(got, "…") {
 		t.Fatalf("nicht gekürzt: %d Zeichen", len([]rune(got)))
+	}
+}
+
+// Die Statuszeile kommt vom Server: Steuerzeichen darin dürfen nicht ins Terminal (QA #882).
+func TestStatuszeileOhneSteuerzeichen(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			bufio.NewReader(c).ReadString('\n')
+			c.Write([]byte("HTTP/1.1 503 X\x1b]52;c;Ym9tYg==\x07Y\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+			c.Close()
+		}
+	}()
+	_, _, err = warteAbruf("test", func(int) string { return "http://" + ln.Addr().String() }, 1)
+	if err == nil || strings.ContainsAny(err.Error(), "\x1b\x07") || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("Fehler mit Statuszeile: %q", err)
 	}
 }
 

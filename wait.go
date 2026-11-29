@@ -348,7 +348,8 @@ func warteAbruf(wer string, url func(rest int) string, timeout int) ([]byte, int
 			if rerr != nil {
 				err = rerr
 			} else {
-				err = fmt.Errorf("Server antwortet %s", resp.Status)
+				// Nur die Zahl: Die Statuszeile kommt vom Server und könnte Steuerzeichen enthalten.
+				err = fmt.Errorf("Server antwortet HTTP %d", resp.StatusCode)
 			}
 		}
 		if time.Now().Add(pause).After(ende) {

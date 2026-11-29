@@ -237,9 +237,10 @@ func startSandbox(ctx context.Context, name, cache, image string, netz bool, ext
 		if netz {
 			entferneJobNetz(name + "-netz")
 		}
-		if strings.Contains(string(out), "executable file not found") {
-			// Das Image hat kein sleep (z. B. distroless): Neuversuche helfen nicht.
-			return errKonfig{fmt.Errorf("Image %s hat kein sleep – Jobs brauchen ein Image mit Shell-Werkzeugen", image)}
+		if s := string(out); strings.Contains(s, "executable file not found") && (strings.Contains(s, `"sleep"`) || strings.Contains(s, "`sleep`")) {
+			// Das Image hat kein sleep (z. B. distroless): Neuversuche helfen nicht. Andere
+			// fehlende Programme (Credential-Helper, Runtime) bleiben Störungen.
+			return errKonfig{fmt.Errorf("Image %s hat kein sleep – Jobs brauchen ein Image mit Shell-Werkzeugen (%s)", image, antwortKurz(out))}
 		}
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
