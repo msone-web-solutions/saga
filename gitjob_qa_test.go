@@ -392,3 +392,67 @@ func TestGitTiefeGiltAuchMitTags(t *testing.T) {
 		t.Fatalf("erwartet 3 Commits und keinen Tag außerhalb der Tiefe:\n%s", qaKurz(log))
 	}
 }
+
+// Nach-QA #877 (cc13e8d): .git gehört dem Benutzer im Container (tar -o) – git liest es
+// auch ohne safe.directory; core.ignorecase ist im Linux-Container aus.
+func TestQaGitBesitzUndIgnorecase(t *testing.T) {
+	u := qaRepo(t)
+	r := u.runner(t, 0)
+	for _, img := range []string{"zricethezav/gitleaks:v8.30.1", "saga-php-node:8.5"} {
+		t.Run(img, func(t *testing.T) {
+			code, log, _ := u.lauf(t, r, Job{Image: img, Script: []string{
+				`test "$(stat -c %u .git/HEAD)" = "$(id -u)" || { stat -c '%u %n' .git/HEAD; exit 61; }`,
+				`test -z "$(find /work/.git ! -user "$(id -u)" | head -1)" || exit 62`,
+				`GIT_CONFIG_COUNT=0 git status --porcelain > /tmp/st 2>&1 || { cat /tmp/st; exit 63; }`,
+				`test "$(git config --get core.ignorecase)" = false || exit 64`,
+				`mv f02.txt F02.txt && git status --porcelain | grep -q 'F02.txt' || exit 65`,
+			}})
+			if code != 0 {
+				t.Fatalf("Exit %d (61/62 Besitz, 63 ohne safe.directory, 64/65 ignorecase):\n%s", code, qaKurz(log))
+			}
+		})
+	}
+}
+
+// Nach-QA: --tags holt alle Tags; Randfälle: Tag außerhalb der Tiefe, Tag auf einem
+// Seitenzweig, Tag auf einen Blob. Der Abruf darf nicht scheitern, git log (HEAD)
+// zählt weiter nach GIT_DEPTH, describe findet den nächsten Tag.
+func TestQaTagsRandfaelle(t *testing.T) {
+	u := qaRepo(t)
+	work := t.TempDir()
+	git(t, work, "clone", "-q", u.url+"/git/qa.git", ".")
+	g := func(a ...string) string {
+		return git(t, work, append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid"}, a...)...)
+	}
+	g("tag", "-a", "v0.1.0", "-m", "alt", u.sha+"~22")
+	g("tag", "-a", "v1.2.0", "-m", "neu", u.sha+"~2")
+	g("checkout", "-q", "-b", "seite", u.sha+"~5")
+	commitFile(t, work, "seite.txt", "s", "seite")
+	g("tag", "seite-1")
+	blob := strings.TrimSpace(g("hash-object", "-w", "composer.json"))
+	g("tag", "blob-tag", blob)
+	g("push", "-q", "origin", "--tags")
+	r := u.runner(t, 0)
+	for _, f := range []struct {
+		tiefe, describe string
+		anzahl          int
+	}{{"", "v1.2.0-2-g", 20}, {"3", "v1.2.0-2-g", 3}, {"0", "v1.2.0-2-g", qaCommits}} {
+		t.Run("GIT_DEPTH="+f.tiefe, func(t *testing.T) {
+			env := map[string]string{}
+			if f.tiefe != "" {
+				env["GIT_DEPTH"] = f.tiefe
+			}
+			code, log, _ := u.lauf(t, r, Job{Image: "zricethezav/gitleaks:v8.30.1", Env: env, Script: append([]string{
+				`echo "DESCRIBE=$(git describe --tags)"`, `echo "TAGS=$(git tag | tr '\n' ,)"`,
+				`gitleaks git . --no-banner --redact > /tmp/gl 2>&1 || true; grep -o '[0-9]* commits scanned' /tmp/gl`,
+			}, qaGitSkript...)})
+			if code != 0 {
+				t.Fatalf("Exit %d:\n%s", code, qaKurz(log))
+			}
+			if !strings.Contains(log, "DESCRIBE="+f.describe) || qaZaehle(t, log) != f.anzahl {
+				t.Fatalf("describe/Anzahl falsch (erwartet %s…, %d):\n%s", f.describe, f.anzahl, qaKurz(log))
+			}
+			t.Log(regexp.MustCompile(`TAGS=\S*|\d+ commits scanned`).FindAllString(log, -1))
+		})
+	}
+}
