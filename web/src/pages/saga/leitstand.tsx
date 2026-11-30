@@ -84,7 +84,7 @@ function Kennzahl({ titel, children, unter, anteil }: { titel: string; children:
 
 function Verlaufsbalken({ verlauf }: { verlauf: string[] }) {
     return (
-        <span className="inline-flex items-end gap-0.5" aria-label={verlauf.map(NAME).join(', ')}>
+        <span role="img" className="inline-flex items-end gap-0.5" aria-label={verlauf.length ? verlauf.map(NAME).join(', ') : t('dash.no_result')}>
             {Array.from({ length: 5 }, (_, i) => {
                 const s = verlauf[verlauf.length - 5 + i];
 
@@ -130,7 +130,7 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
         return { staende, laeufe };
     }, [daten]);
 
-    const sichtbar = filter ? staende.filter((s) => s.key.toLowerCase().includes(filter)) : staende;
+    const sichtbar = filter ? staende.filter((s) => `${s.repo}/${s.ref} ${s.repo} ${s.ref}`.toLowerCase().includes(filter)) : staende;
     const gewaehlt = staende.find((s) => s.key === auswahl)
         ?? staende.find((s) => s.status === 'running')
         ?? staende.find((s) => s.status === 'failed')
@@ -279,7 +279,7 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
 
                     <Panel title={t('dash.activity')} aside={<span className="font-mono text-xs text-ink-3">{trend}</span>}>
                         <div className="px-4 pt-4 pb-3">
-                            <div className="flex h-28 items-end gap-px" role="img" aria-label={t('dash.activity_legend')}>
+                            <div className="flex h-28 items-end gap-px" role="img" aria-label={`${t('dash.activity_legend')}: ${t('dash.green_of', { ok: de(tot.success), n: de(fertig) })}`}>
                                 {daten.buckets.map((b) => {
                                     const h = (b.pushes / maxB) * 100, rot = b.pushes ? (b.failed / b.pushes) * 100 : 0;
 
@@ -310,7 +310,7 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
                             <div className="flex flex-col gap-4 p-4">
                                 <div className="min-w-0">
                                     <p className="truncate font-mono text-xs text-ink-3">{gewaehlt.repo}</p>
-                                    <h2 className="mt-1 text-xl font-medium break-words text-ink">{gewaehlt.ref}</h2>
+                                    <h3 className="mt-1 text-xl font-medium break-words text-ink">{gewaehlt.ref}</h3>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-ink-2">
                                     <span className="inline-flex items-center gap-2 rounded-full border px-2.5 py-0.5 text-xs">
@@ -340,6 +340,10 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
                     </Panel>
 
                     <Panel title={t('dash.queue')} aside={<span className="font-mono text-xs text-ink-3">{t('dash.queue_counts', { landed: tot.landed, open: tot.land_open })}</span>}>
+                        <div className="flex items-baseline justify-between gap-4 border-b px-4 py-3">
+                            <span className="text-xs text-ink-3">{tot.landed ? t('dash.land_median', { s: de(tot.land_p95 / 1000, 1) }) : t('dash.land')}</span>
+                            <span className="gross-zahl text-2xl">{tot.landed ? <Dauer ms={tot.land_p50} /> : '–'}</span>
+                        </div>
                         {(daten.landings ?? []).length === 0 ? (
                             <div className="px-4 py-6 text-sm">
                                 <p className="text-ink-2">{t('dash.nothing_landed')}</p>
