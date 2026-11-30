@@ -328,7 +328,7 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
                                 </div>
                                 <Link
                                     href={`/repos/${encodeURIComponent(gewaehlt.repo)}?ref=${encodeURIComponent(gewaehlt.ref)}`}
-                                    className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-signal px-4 text-sm font-medium text-[var(--on-signal)] transition-transform hover:-translate-y-px active:translate-y-0"
+                                    className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-signal px-4 text-sm font-medium text-[var(--on-signal)] transition-transform hover:-translate-y-px active:translate-y-0 motion-reduce:hover:translate-y-0"
                                 >
                                     {t('dash.to_repo')}
                                     <ArrowRight className="size-4" aria-hidden="true" />
@@ -350,7 +350,7 @@ export default function Leitstand({ metrics }: { down: boolean; metrics?: Metric
                                 <p className="mt-1 font-mono text-xs text-ink-3">{t('dash.queue_hint')}</p>
                             </div>
                         ) : (
-                            <ul className="max-h-[26rem] overflow-y-auto">
+                            <ul className="max-h-[26rem] overflow-y-auto" tabIndex={0} aria-label={t('dash.queue')}>
                                 {(daten.landings ?? []).map((l) => (
                                     <li key={l.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-b px-4 py-3 last:border-0">
                                         <Punkt status={l.status} puls={l.status === 'testing'} />

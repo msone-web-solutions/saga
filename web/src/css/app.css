@@ -123,7 +123,7 @@
     --destructive-foreground: var(--bad);
     --border: var(--line);
     --input: var(--line-2);
-    --ring: var(--signal);
+    --ring: var(--cyan);
     --chart-1: var(--cyan);
     --chart-2: var(--signal);
     --chart-3: var(--violet);
@@ -137,7 +137,7 @@
     --sidebar-accent: var(--paper-3);
     --sidebar-accent-foreground: var(--ink);
     --sidebar-border: var(--line);
-    --sidebar-ring: var(--signal);
+    --sidebar-ring: var(--cyan);
 }
 
 html,
@@ -156,9 +156,10 @@ body {
         font-feature-settings: 'ss01';
     }
 
+    /* Ein Fokusring für alles, auch für shadcn-Bausteine mit outline-hidden */
     :focus-visible {
-        outline: 2px solid var(--cyan);
-        outline-offset: 2px;
+        outline: 2px solid var(--cyan) !important;
+        outline-offset: 2px !important;
     }
 
     h1,
@@ -247,6 +248,14 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        transition-duration: 0s !important;
+        animation-duration: 0s !important;
+        animation-iteration-count: 1 !important;
+    }
+
     .signal-puls,
     .animate-pulse {
         animation: none;
