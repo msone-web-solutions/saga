@@ -19,4 +19,4 @@ jobs:
     setup: *vorbereitung
     run:
       - go build -o saga .
-      - ./saga 2>&1 | grep -q Aufruf
+      - ./saga 2>&1 | grep -qE 'usage|Aufruf'
