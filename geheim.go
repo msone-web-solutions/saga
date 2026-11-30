@@ -45,6 +45,7 @@ type geheimStore struct {
 	mu                   sync.Mutex
 	schreibMu            sync.Mutex // ein Schreiber zur Zeit (lesen, ändern, ersetzen)
 	mtime                time.Time
+	groesse              int64
 	liste                []geheimEintrag
 }
 
@@ -90,13 +91,37 @@ func (g *geheimStore) lies() []geheimEintrag {
 	if err != nil {
 		return nil
 	}
-	if !fi.ModTime().Equal(g.mtime) || g.liste == nil {
+	if !fi.ModTime().Equal(g.mtime) || fi.Size() != g.groesse || g.liste == nil {
 		b, _ := os.ReadFile(g.pfad)
 		var l []geheimEintrag
 		json.Unmarshal(b, &l)
-		g.liste, g.mtime = l, fi.ModTime()
+		g.liste, g.mtime, g.groesse = l, fi.ModTime(), fi.Size()
 	}
 	return g.liste
+}
+
+// ablegen schreibt die Liste atomar und übernimmt sie sofort in den Zwischenspeicher.
+// Ohne das sah ein zweiter Schreiber im selben Zeitstempel-Takt (grobe mtime, z. B. in
+// Containern) noch die alte Liste und überschrieb den ersten Eintrag (#901).
+func (g *geheimStore) ablegen(liste []geheimEintrag) error {
+	b, _ := json.MarshalIndent(liste, "", "  ")
+	tmp := g.pfad + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, g.pfad); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.liste = slices.Clone(liste)
+	if g.liste == nil {
+		g.liste = []geheimEintrag{}
+	}
+	if fi, err := os.Stat(g.pfad); err == nil {
+		g.mtime, g.groesse = fi.ModTime(), fi.Size()
+	}
+	return nil
 }
 
 func zusatz(e geheimEintrag) []byte { return []byte(e.Repo + "\x00" + e.Name + "\x00" + e.Umgebung) }
