@@ -192,12 +192,7 @@ func (g *geheimStore) setzen(e geheimEintrag) error {
 		return x.Repo == e.Repo && x.Name == e.Name && x.Umgebung == e.Umgebung
 	})
 	liste = append(liste, e)
-	b, _ := json.MarshalIndent(liste, "", "  ")
-	tmp := g.pfad + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, g.pfad)
+	return g.ablegen(liste)
 }
 
 // loescheRepo entfernt alle Secrets eines Repos.
@@ -209,12 +204,7 @@ func (g *geheimStore) loescheRepo(repo string) (int, error) {
 	if len(liste) == len(alt) {
 		return 0, nil
 	}
-	b, _ := json.MarshalIndent(liste, "", "  ")
-	tmp := g.pfad + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return 0, err
-	}
-	return len(alt) - len(liste), os.Rename(tmp, g.pfad)
+	return len(alt) - len(liste), g.ablegen(liste)
 }
 
 // ---------- Befehl: saga import ----------
