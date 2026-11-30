@@ -20,7 +20,7 @@ export function Umgebungen({ repo, umgebungen }: { repo: string; umgebungen: Umg
         }
     };
     return (
-        <Panel title={t('env.title')} aside={meldung ? <span className="text-xs text-red-600 dark:text-red-400">{meldung}</span> : undefined}>
+        <Panel title={t('env.title')} aside={meldung ? <span className="text-xs text-bad">{meldung}</span> : undefined}>
             <div className="grid gap-px bg-border md:grid-cols-2">
                 {umgebungen.map((u) => (
                     <div key={u.name} className="flex min-w-0 flex-col gap-2 bg-card px-4 py-3">

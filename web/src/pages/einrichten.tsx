@@ -44,7 +44,7 @@ export default function Einrichten() {
                     <Label htmlFor="wdh">{t('setup.repeat')}</Label>
                     <PasswordInput id="wdh" autoComplete="new-password" minLength={12} required value={wdh} onChange={(e) => setWdh(e.target.value)} />
                 </div>
-                {fehler !== '' && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{fehler ?? t('setup.incomplete')}</p>}
+                {fehler !== '' && <p role="alert" className="text-sm text-bad">{fehler ?? t('setup.incomplete')}</p>}
                 <Button type="submit" disabled={!schluessel}>
                     {t('setup.submit')}
                 </Button>

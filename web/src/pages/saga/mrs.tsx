@@ -13,8 +13,8 @@ import type { MergeRequest, Repo, RepoEinstellung, SagaPage } from '@/types/saga
 
 export const mrStatus = (status: string): string => mrStatusText(status);
 export const mrKlasse: Record<string, string> = {
-    open: 'text-sky-600 dark:text-sky-400',
-    landed: 'text-emerald-600 dark:text-emerald-400',
+    open: 'text-run',
+    landed: 'text-ok',
     closed: 'text-muted-foreground',
 };
 
@@ -60,9 +60,9 @@ export default function MRs({ down, repo, mrs, einstellung }: SagaPage<{ repo: R
     return (
         <>
             <Head title={`${t('repo.mrs')} · ${repo.name}`} />
-            <div className="flex flex-col gap-4 p-4">
+            <div className="seite">
                 <div className="flex flex-wrap items-baseline gap-3">
-                    <h1 className="text-lg font-semibold">{t('repo.mrs')}</h1>
+                    <h1 className="seiten-titel">{t('repo.mrs')}</h1>
                     <Link href={`/repos/${encodeURIComponent(repo.name)}`} className="text-sm text-muted-foreground hover:underline">
                         {repo.name}
                     </Link>

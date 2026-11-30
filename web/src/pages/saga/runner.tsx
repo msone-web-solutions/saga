@@ -21,7 +21,8 @@ export default function Runner({ stream, down, state }: SagaPage<{ state: SagaSt
     return (
         <>
             <Head title={t('nav.runner')} />
-            <div className="flex flex-col gap-4 p-4">
+            <div className="seite">
+                <h1 className="seiten-titel">{t('nav.runner')}</h1>
                 <Panel title={t('runner.title', { n: state.runners.length })} aside={<LiveDot live={live} />}>
                     {state.runners.length === 0 ? (
                         <Empty>{tr('runner.none', { cmd: <code>saga runner -token-file …</code>, tags: <code>-tags docker,ansible</code> })}</Empty>

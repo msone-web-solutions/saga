@@ -53,12 +53,12 @@ export default function MRSeite({ stream, down, repo, ansicht }: SagaPage<{ repo
     return (
         <>
             <Head title={`!${mr.nr} ${mr.title}`} />
-            <div className="flex flex-col gap-4 p-4">
+            <div className="seite">
                 <div className="rounded-xl border bg-card p-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex min-w-0 flex-wrap items-baseline gap-2">
                             <span className={`text-sm font-medium ${mrKlasse[mr.status]}`}>{mrStatus(mr.status)}</span>
-                            <h1 className="text-lg font-semibold">
+                            <h1 className="seiten-titel">
                                 !{mr.nr} {mr.title}
                             </h1>
                         </div>
@@ -86,7 +86,7 @@ export default function MRSeite({ stream, down, repo, ansicht }: SagaPage<{ repo
                             {ansicht.approvals_required > 0 ? t('mr.approvals_of', { n: ansicht.approvals_required }) : ''}
                         </span>
                         {mr.approvals.map((f) => (
-                            <span key={f.by} className={`rounded-full border px-2 py-0.5 text-xs ${f.sha === head ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground line-through'}`} title={f.sha === head ? t('mr.approval_current') : t('mr.approval_old')}>
+                            <span key={f.by} className={`rounded-full border px-2 py-0.5 text-xs ${f.sha === head ? 'text-ok' : 'text-muted-foreground line-through'}`} title={f.sha === head ? t('mr.approval_current') : t('mr.approval_old')}>
                                 {f.by}
                             </span>
                         ))}
@@ -117,7 +117,7 @@ export default function MRSeite({ stream, down, repo, ansicht }: SagaPage<{ repo
                             </Button>
                         )}
                     </div>
-                    {meldung && <p className="mt-2 text-sm text-red-600 dark:text-red-400">{meldung}</p>}
+                    {meldung && <p className="mt-2 text-sm text-bad">{meldung}</p>}
                 </div>
 
                 <Panel title={t('mr.pipeline_and_landings')}>

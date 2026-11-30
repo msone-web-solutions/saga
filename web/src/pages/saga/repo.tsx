@@ -25,14 +25,14 @@ export default function RepoPage({ stream, down, repo, commits, umgebungen, zeit
     return (
         <>
             <Head title={repo.name} />
-            <div className="flex flex-col gap-4 p-4">
+            <div className="seite">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-baseline gap-3">
-                        <h1 className="text-lg font-semibold">{repo.name}</h1>
-                        <Link href={`/repos/${encodeURIComponent(repo.name)}/code?ref=${encodeURIComponent(branch)}`} className="text-sm hover:underline">
+                    <div className="flex flex-wrap items-center gap-3">
+                        <h1 className="seiten-titel mr-2">{repo.name}</h1>
+                        <Link href={`/repos/${encodeURIComponent(repo.name)}/code?ref=${encodeURIComponent(branch)}`} className="inline-flex h-8 items-center rounded-md border px-3 text-sm text-ink-2 transition-colors hover:border-signal hover:text-ink">
                             {t('repo.code')}
                         </Link>
-                        <Link href={`/repos/${encodeURIComponent(repo.name)}/mrs`} className="text-sm hover:underline">
+                        <Link href={`/repos/${encodeURIComponent(repo.name)}/mrs`} className="inline-flex h-8 items-center rounded-md border px-3 text-sm text-ink-2 transition-colors hover:border-signal hover:text-ink">
                             {t('repo.mrs')}
                         </Link>
                     </div>

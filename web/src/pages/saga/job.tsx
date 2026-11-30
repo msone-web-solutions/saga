@@ -13,7 +13,7 @@ import type { Job, Run, SagaPage } from '@/types/saga';
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
     return (
         <div>
-            <dt className="text-xs tracking-wider text-muted-foreground uppercase">{label}</dt>
+            <dt className="text-xs text-ink-3">{label}</dt>
             <dd className="mt-0.5 text-sm">{children}</dd>
         </div>
     );
@@ -52,7 +52,7 @@ function Aktionen({ job, fertig, artefakt }: { job: Job; fertig: boolean; artefa
                     </a>
                 </Button>
             )}
-            {fehler && <span className="text-xs text-red-600 dark:text-red-400">{fehler}</span>}
+            {fehler && <span className="text-xs text-bad">{fehler}</span>}
         </>
     );
 }
@@ -76,12 +76,12 @@ export default function JobPage({ stream, down, job, pipeline, log }: SagaPage<{
     return (
         <>
             <Head title={`${job.name} · ${job.repo}`} />
-            <div className="flex flex-col gap-4 p-4">
+            <div className="seite">
                 <div className="rounded-xl border bg-card p-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex flex-wrap items-center gap-2">
                             <StatusBadge status={job.status} />
-                            <h1 className="text-lg font-semibold">{job.name}</h1>
+                            <h1 className="seiten-titel">{job.name}</h1>
                             <span className="text-sm text-muted-foreground">{job.id}</span>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">

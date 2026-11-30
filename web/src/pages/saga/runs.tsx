@@ -19,9 +19,9 @@ export default function Runs({ stream, down, state }: SagaPage<{ state: SagaStat
     return (
         <>
             <Head title={t('nav.pipelines')} />
-            <div className="flex flex-col gap-4 p-4">
+            <div className="seite">
                 <div className="flex items-center justify-between">
-                    <h1 className="text-lg font-semibold">{t('nav.pipelines')}</h1>
+                    <h1 className="seiten-titel">{t('nav.pipelines')}</h1>
                     <LiveDot live={live} />
                 </div>
                 <Panel title={t('runs.newest_first')} aside={<span className="text-xs text-muted-foreground">{t('runs.count', { shown: state.pipelines.length, total: state.total_pipelines })}</span>}>

@@ -81,7 +81,7 @@ export function TokenVerwaltung() {
                 <Button type="submit">{t('tokens.create')}</Button>
             </form>
             {neu && (
-                <div className="mx-4 mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+                <div className="mx-4 mb-4 rounded-lg border border-wait/40 bg-wait/10 p-3 text-sm">
                     <p className="font-medium">{t('tokens.shown_once', { name: neu.name })}</p>
                     <code className="mt-1 block break-all select-all">{neu.token}</code>
                     {rolle.startsWith('runner') && (
@@ -100,7 +100,7 @@ export function TokenVerwaltung() {
                         {tok.branches_only ? <span className="text-xs text-muted-foreground">{t('tokens.branches_only')}</span> : null}
                         {tok.machine ? <span className="text-xs text-muted-foreground">{t('tokens.machine')}</span> : null}
                         {tok.roles.includes('write') && !tok.owner && !tok.machine ? (
-                            <span className="text-xs text-amber-600 dark:text-amber-400">{t('tokens.unassigned')}</span>
+                            <span className="text-xs text-wait">{t('tokens.unassigned')}</span>
                         ) : null}
                         {tok.repos?.length ? <span className="text-xs text-muted-foreground">{t('tokens.only_repos', { repos: tok.repos.join(', ') })}</span> : null}
                         <span className="ml-auto text-xs text-muted-foreground">{when(tok.created)}</span>

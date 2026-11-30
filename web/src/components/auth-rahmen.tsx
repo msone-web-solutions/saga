@@ -9,7 +9,7 @@ export default function AuthRahmen({ titel, text, children }: { titel: string; t
             <div className="flex w-full max-w-sm flex-col gap-6">
                 <div className="flex flex-col items-center gap-3 text-center">
                     <AppLogoIcon className="size-12" />
-                    <h1 className="text-xl font-semibold tracking-tight">{titel}</h1>
+                    <h1 className="seiten-titel text-center">{titel}</h1>
                     {text && <p className="text-sm text-muted-foreground">{text}</p>}
                 </div>
                 {children}

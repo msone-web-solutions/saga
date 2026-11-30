@@ -8,7 +8,7 @@ export default function LanguageTabs({ className = '', ...props }: HTMLAttribute
     const lang = useLang();
 
     return (
-        <div role="group" aria-label={t('account.language')} className={cn('inline-flex gap-1 rounded-lg bg-neutral-100 p-1 dark:bg-neutral-800', className)} {...props}>
+        <div role="group" aria-label={t('account.language')} className={cn('inline-flex gap-1 rounded-lg bg-paper-3 p-1', className)} {...props}>
             {LANGS.map(({ value, label }) => (
                 <button
                     key={value}
@@ -19,8 +19,8 @@ export default function LanguageTabs({ className = '', ...props }: HTMLAttribute
                     className={cn(
                         'flex items-center rounded-md px-3.5 py-1.5 transition-colors',
                         lang === value
-                            ? 'bg-white shadow-xs dark:bg-neutral-700 dark:text-neutral-100'
-                            : 'text-neutral-500 hover:bg-neutral-200/60 hover:text-black dark:text-neutral-400 dark:hover:bg-neutral-700/60',
+                            ? 'bg-paper-2 text-ink shadow-xs'
+                            : 'text-ink-3 hover:bg-paper-2 hover:text-ink',
                     )}
                 >
                     <Languages className="-ml-1 h-4 w-4" />

@@ -21,9 +21,9 @@ export default function Repos({ stream, down, repos }: SagaPage<{ repos: Repo[] 
     return (
         <>
             <Head title={t('nav.repos')} />
-            <div className="flex flex-col gap-4 p-4">
+            <div className="seite">
                 <div className="flex items-center justify-between">
-                    <h1 className="text-lg font-semibold">{t('nav.repos')}</h1>
+                    <h1 className="seiten-titel">{t('nav.repos')}</h1>
                     <LiveDot live={live} />
                 </div>
                 {repos.length === 0 ? (
@@ -33,7 +33,7 @@ export default function Repos({ stream, down, repos }: SagaPage<{ repos: Repo[] 
                 ) : (
                     <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
                         {repos.map((r) => (
-                            <Link key={r.name} href={repoUrl(r.name)} className="rounded-xl border bg-card p-4 hover:border-sky-500">
+                            <Link key={r.name} href={repoUrl(r.name)} className="karte-link rounded-xl border bg-card p-5">
                                 <div className="text-base font-semibold">{r.name}</div>
                                 <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
                                     <span className="inline-flex items-center gap-1.5">

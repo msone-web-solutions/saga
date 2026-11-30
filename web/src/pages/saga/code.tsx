@@ -37,7 +37,7 @@ export default function Code({ down, repo, pfad, baum, datei, historie, ...rest 
     return (
         <>
             <Head title={`${pfad || repo.name} · ${t('code.head')}`} />
-            <div className="flex flex-col gap-4 p-4">
+            <div className="seite">
                 <div className="flex flex-wrap items-center gap-2 text-sm">
                     <Link href={`/repos/${encodeURIComponent(repo.name)}`} className="font-semibold hover:underline">
                         {repo.name}
@@ -70,7 +70,7 @@ export default function Code({ down, repo, pfad, baum, datei, historie, ...rest 
                             <ul className="divide-y text-sm">
                                 {baum.map((e) => (
                                     <li key={e.path} className="flex items-center gap-2 px-4 py-1.5">
-                                        {e.type === 'dir' ? <Folder className="size-4 text-sky-600 dark:text-sky-400" /> : e.type === 'submodule' ? <FolderGit className="size-4" /> : <File className="size-4 text-muted-foreground" />}
+                                        {e.type === 'dir' ? <Folder className="size-4 text-run" /> : e.type === 'submodule' ? <FolderGit className="size-4" /> : <File className="size-4 text-muted-foreground" />}
                                         {e.type === 'submodule' ? (
                                             <span>{e.name}</span>
                                         ) : (

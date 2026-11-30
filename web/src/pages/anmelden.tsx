@@ -78,7 +78,7 @@ export default function Anmelden() {
                     <Label htmlFor="passwort">{t('login.password')}</Label>
                     <PasswordInput id="passwort" autoComplete="current-password" required value={passwort} onChange={(e) => setPasswort(e.target.value)} />
                 </div>
-                {fehler && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{fehler}</p>}
+                {fehler && <p role="alert" className="text-sm text-bad">{fehler}</p>}
                 <Button type="submit" variant="outline" disabled={laeuft}>
                     {t('login.submit')}
                 </Button>

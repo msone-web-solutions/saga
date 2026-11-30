@@ -7,12 +7,12 @@ import type { MetricBucket, MetricRun } from '@/types/saga';
 const dezimal = () => (1.5).toLocaleString(locale()).charAt(1);
 
 export const FARBE: Record<string, string> = {
-    success: '#3dffb0', landed: '#3dffb0', failed: '#ff5d72', conflict: '#ff5d72', running: '#4be3ff', testing: '#4be3ff',
-    superseded: '#a690ff', skipped: '#6f8f86', rejected: '#6f8f86', waiting: '#ffbd59', queued: '#ffbd59', canceled: '#6f8f86',
+    success: 'var(--ok)', landed: 'var(--ok)', failed: 'var(--bad)', conflict: 'var(--bad)', running: 'var(--run)', testing: 'var(--run)',
+    superseded: 'var(--violet)', skipped: 'var(--ink-3)', rejected: 'var(--ink-3)', waiting: 'var(--wait)', queued: 'var(--wait)', canceled: 'var(--ink-3)',
 };
 /** Kurzname eines Status in der gewählten Sprache (unbekannte Werte unverändert). */
 export const NAME = (status: string): string => statusText(status);
-export const GRAU = '#6f8f86';
+export const GRAU = 'var(--ink-3)';
 
 export const de = (n: number, d = 0) => n.toLocaleString(locale(), { minimumFractionDigits: d, maximumFractionDigits: d });
 export const uhr = (t: string) => new Date(t).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });

@@ -5,15 +5,15 @@ export const statusLabel = (status: string): string => statusText(status);
 
 export const statusClass: Record<string, string> = {
     created: 'text-muted-foreground',
-    manual: 'text-violet-600 dark:text-violet-400',
-    queued: 'text-amber-600 dark:text-amber-400',
-    running: 'text-sky-600 dark:text-sky-400',
-    success: 'text-emerald-600 dark:text-emerald-400',
-    failed: 'text-red-600 dark:text-red-400',
+    manual: 'text-violet',
+    queued: 'text-wait',
+    running: 'text-run',
+    success: 'text-ok',
+    failed: 'text-bad',
     canceled: 'text-muted-foreground',
     superseded: 'text-muted-foreground',
     skipped: 'text-muted-foreground',
-    landed: 'text-emerald-600 dark:text-emerald-400',
+    landed: 'text-ok',
     none: 'text-muted-foreground',
 };
 

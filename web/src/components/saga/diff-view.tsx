@@ -36,7 +36,7 @@ function parse(diff: string): { head: string[]; files: FileDiff[] } {
 
 function lineClass(line: string): string {
     if (line.startsWith('@@')) {
-        return 'text-sky-600 dark:text-sky-400';
+        return 'text-run';
     }
 
     if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('index ') || line.startsWith('new file') || line.startsWith('deleted file')) {
@@ -44,11 +44,11 @@ function lineClass(line: string): string {
     }
 
     if (line.startsWith('+')) {
-        return 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400';
+        return 'bg-ok/10 text-ok';
     }
 
     if (line.startsWith('-')) {
-        return 'bg-red-500/10 text-red-700 dark:text-red-400';
+        return 'bg-bad/10 text-bad';
     }
 
     return '';
@@ -67,8 +67,8 @@ export function DiffView({ diff }: { diff: string }) {
                 <details key={f.name} open={f.lines.length <= 400} className="min-w-0 overflow-hidden rounded-xl border bg-card">
                     <summary className="flex cursor-pointer items-center gap-3 border-b px-4 py-2 text-sm">
                         <span className="min-w-0 flex-1 truncate font-mono">{f.name}</span>
-                        <span className="font-mono text-xs text-emerald-600 dark:text-emerald-400">+{f.added}</span>
-                        <span className="font-mono text-xs text-red-600 dark:text-red-400">−{f.removed}</span>
+                        <span className="font-mono text-xs text-ok">+{f.added}</span>
+                        <span className="font-mono text-xs text-bad">−{f.removed}</span>
                     </summary>
                     <pre className="overflow-x-auto py-2 font-mono text-xs leading-5">
                         {f.lines.map((line, i) => (

@@ -45,7 +45,7 @@ export function LogView({ stream, jobId, initial, follow }: { stream: string | n
                 const el = e.currentTarget;
                 stick.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 40;
             }}
-            className="h-[65vh] min-h-80 overflow-auto bg-zinc-950 p-4 font-mono text-xs leading-5 break-words whitespace-pre-wrap text-zinc-100"
+            className="h-[65vh] min-h-80 overflow-auto bg-paper p-4 font-mono text-xs leading-5 break-words whitespace-pre-wrap text-ink"
         >
             {text || t('log.empty')}
         </pre>

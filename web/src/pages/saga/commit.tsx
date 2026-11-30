@@ -24,10 +24,10 @@ export default function CommitPage({ stream, down, repo, sha, diff, pipeline }: 
     return (
         <>
             <Head title={subject || sha.slice(0, 8)} />
-            <div className="flex flex-col gap-4 p-4">
+            <div className="seite">
                 <div className="rounded-xl border bg-card p-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">
-                        <h1 className="min-w-0 text-lg font-semibold break-words">{subject}</h1>
+                        <h1 className="seiten-titel min-w-0 break-words">{subject}</h1>
                         <LiveDot live={live} />
                     </div>
                     {body.join('\n').trim() && <pre className="mt-2 font-sans text-sm whitespace-pre-wrap text-muted-foreground">{body.join('\n').trim()}</pre>}

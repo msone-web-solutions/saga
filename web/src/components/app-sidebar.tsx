@@ -1,6 +1,7 @@
 import { Link } from '@inertiajs/react';
 import { Activity, Cpu, FolderGit2, ListChecks } from 'lucide-react';
 import AppLogo from '@/components/app-logo';
+import { MsoneSignatur } from '@/components/msone-signatur';
 import { NavMain } from '@/components/nav-main';
 import { NavUser } from '@/components/nav-user';
 import {
@@ -42,8 +43,9 @@ export function AppSidebar() {
                 <NavMain items={mainNavItems()} />
             </SidebarContent>
 
-            <SidebarFooter>
+            <SidebarFooter className="gap-3">
                 <NavUser />
+                <MsoneSignatur />
             </SidebarFooter>
         </Sidebar>
     );

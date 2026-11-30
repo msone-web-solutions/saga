@@ -42,7 +42,7 @@ const routen: Route[] = [
         muster: /^\/(?:dashboard)?$/,
         component: 'saga/leitstand',
         seite: seite(Leitstand),
-        layout: null,
+        layout: AppLayout,
         lader: async ({ query }) => ({ metrics: await json(`/api/metrics?minutes=${minuten(query)}`) }),
     },
     { muster: /^\/repos$/, component: 'saga/repos', seite: seite(Repos), layout: AppLayout, lader: async () => ({ repos: await json('/api/repos') }) },

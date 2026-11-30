@@ -1,3 +1,5 @@
+/* Hallmark · app screen · msone look (dark) · Saga web UI · tasteskill system rules: tokens, equal edges, no overlap
+   critique: one shell for every page, state colours only for state, the msone band as the one brand accent */
 @import 'tailwindcss';
 
 @import 'tw-animate-css';
@@ -6,24 +8,22 @@
 @import '@fontsource/instrument-sans/600.css';
 @import '@fontsource/jetbrains-mono/400.css';
 @import '@fontsource/jetbrains-mono/500.css';
-@import '@fontsource/jetbrains-mono/700.css';
-@import '@fontsource/sora/300.css';
-@import '@fontsource/sora/400.css';
-@import '@fontsource/sora/500.css';
 
-html { background-color: #020908; }
-
+/* Newsreader wie auf msone.cloud, nur für Seitentitel und große Zahlen */
+@font-face {
+    font-family: 'Newsreader';
+    font-style: normal;
+    font-weight: 300 600;
+    font-display: swap;
+    src: url('../fonts/newsreader-normal.woff2') format('woff2');
+}
 
 @custom-variant dark (&:is(.dark *));
 
 @theme {
-    --font-sans:
-        'Instrument Sans', ui-sans-serif, system-ui, sans-serif,
-        'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
-        'Noto Color Emoji';
-
+    --font-sans: 'Instrument Sans', ui-sans-serif, system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-    --font-display: 'Sora', 'Instrument Sans', system-ui, sans-serif;
+    --font-serif: 'Newsreader', Georgia, 'Times New Roman', serif;
 
     --color-paper: var(--paper);
     --color-paper-2: var(--paper-2);
@@ -34,12 +34,13 @@ html { background-color: #020908; }
     --color-ink-2: var(--ink-2);
     --color-ink-3: var(--ink-3);
     --color-signal: var(--signal);
+    --color-signal-soft: var(--signal-soft);
     --color-cyan: var(--cyan);
     --color-violet: var(--violet);
     --color-ok: var(--ok);
     --color-bad: var(--bad);
     --color-wait: var(--wait);
-    --color-hud: var(--hud);
+    --color-run: var(--run);
 
     --radius-lg: var(--radius);
     --radius-md: calc(var(--radius) - 2px);
@@ -47,38 +48,28 @@ html { background-color: #020908; }
 
     --color-background: var(--background);
     --color-foreground: var(--foreground);
-
     --color-card: var(--card);
     --color-card-foreground: var(--card-foreground);
-
     --color-popover: var(--popover);
     --color-popover-foreground: var(--popover-foreground);
-
     --color-primary: var(--primary);
     --color-primary-foreground: var(--primary-foreground);
-
     --color-secondary: var(--secondary);
     --color-secondary-foreground: var(--secondary-foreground);
-
     --color-muted: var(--muted);
     --color-muted-foreground: var(--muted-foreground);
-
     --color-accent: var(--accent);
     --color-accent-foreground: var(--accent-foreground);
-
     --color-destructive: var(--destructive);
     --color-destructive-foreground: var(--destructive-foreground);
-
     --color-border: var(--border);
     --color-input: var(--input);
     --color-ring: var(--ring);
-
     --color-chart-1: var(--chart-1);
     --color-chart-2: var(--chart-2);
     --color-chart-3: var(--chart-3);
     --color-chart-4: var(--chart-4);
     --color-chart-5: var(--chart-5);
-
     --color-sidebar: var(--sidebar);
     --color-sidebar-foreground: var(--sidebar-foreground);
     --color-sidebar-primary: var(--sidebar-primary);
@@ -89,37 +80,36 @@ html { background-color: #020908; }
     --color-sidebar-ring: var(--sidebar-ring);
 }
 
-/* msone Signal-Look (Design System 2026, data-theme="signal"): immer dunkel.
-   Die App kennt nur diesen Modus, deshalb tragen :root und .dark dieselben Werte. */
+/* msone-Look, Dunkelwerte von msone.cloud (msone-next style.css). Saga kennt nur diesen Modus,
+   deshalb tragen :root und .dark dieselben Werte. */
 :root,
 .dark {
-    /* Nordlicht (Marcel, 24.11.2026): tiefes Petrol, Minze als Hauptfarbe, Türkis für Laufendes. */
-    --paper: #020908;
-    --paper-2: #0a1d19;
-    --paper-3: #0f2b25;
-    --line: #15372f;
-    --line-2: #1f4b41;
-    --ink: #e8fff8;
-    --ink-2: #a3c3ba;
-    --ink-3: #7a9a91;
-    --signal: #3dffb0;
-    --signal-soft: rgba(61, 255, 176, 0.14);
-    --on-signal: #021410;
-    --cyan: #4be3ff;
-    --violet: #a690ff;
-    --ok: #3dffb0;
-    --bad: #ff5d72;
-    --wait: #ffbd59;
-    --hud: #8fe9d0;
-    --glow-signal: 0 0 60px rgba(61, 255, 176, 0.22);
-    --glow-cyan: 0 0 30px rgba(75, 227, 255, 0.5);
-    --brand: linear-gradient(120deg, var(--signal), var(--cyan));
+    color-scheme: dark;
+    --paper: #0b0e13;
+    --paper-2: #11151c;
+    --paper-3: #171c25;
+    --line: #222834;
+    --line-2: #2f3644;
+    --ink: #eceef2;
+    --ink-2: #b4bac6;
+    --ink-3: #8b93a1;
+    --signal: oklch(72% 0.15 272);
+    --signal-soft: oklch(72% 0.15 272 / 0.14);
+    --on-signal: #0b0e13;
+    --cyan: oklch(80% 0.13 212);
+    --violet: oklch(70% 0.17 295);
+    --brand: linear-gradient(120deg, var(--cyan), var(--signal) 52%, var(--violet));
+    --ok: oklch(76% 0.15 150);
+    --bad: oklch(70% 0.18 22);
+    --wait: oklch(82% 0.14 78);
+    --run: var(--cyan);
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
 
     --background: var(--paper);
     --foreground: var(--ink);
     --card: var(--paper-2);
     --card-foreground: var(--ink);
-    --popover: var(--paper-2);
+    --popover: var(--paper-3);
     --popover-foreground: var(--ink);
     --primary: var(--signal);
     --primary-foreground: var(--on-signal);
@@ -140,7 +130,7 @@ html { background-color: #020908; }
     --chart-4: var(--ok);
     --chart-5: var(--bad);
     --radius: 0.75rem;
-    --sidebar: #031210;
+    --sidebar: var(--paper);
     --sidebar-foreground: var(--ink-2);
     --sidebar-primary: var(--signal);
     --sidebar-primary-foreground: var(--on-signal);
@@ -150,94 +140,95 @@ html { background-color: #020908; }
     --sidebar-ring: var(--signal);
 }
 
+html,
+body {
+    overflow-x: clip;
+    background-color: var(--paper);
+}
+
 @layer base {
     * {
         @apply border-border outline-ring/50;
     }
 
     body {
-        @apply bg-background text-foreground;
+        @apply bg-background text-foreground antialiased;
+        font-feature-settings: 'ss01';
+    }
+
+    :focus-visible {
+        outline: 2px solid var(--cyan);
+        outline-offset: 2px;
+    }
+
+    h1,
+    h2,
+    h3 {
+        overflow-wrap: break-word;
+        min-width: 0;
     }
 }
 
-/* Bausteine des Signal-Looks */
 @layer components {
-    /* Versal-Beschriftung, Trenner „//“ in Cyan */
-    .hud-label {
-        font-family: var(--font-mono);
-        font-size: 0.6875rem;
-        font-weight: 500;
-        letter-spacing: 0.16em;
-        text-transform: uppercase;
-        color: var(--hud);
-    }
-
-    .hud-label b {
-        font-weight: 500;
-        color: var(--cyan);
-    }
-
-    .signal-headline {
-        font-family: var(--font-display);
-        font-weight: 900;
-        line-height: 0.98;
-        letter-spacing: -0.02em;
+    /* Seitentitel im msone-Ton: Newsreader, ruhig, groß */
+    .seiten-titel {
+        font-family: var(--font-serif);
+        font-weight: 400;
+        font-size: 1.875rem;
+        line-height: 1.15;
+        letter-spacing: -0.01em;
         color: var(--ink);
     }
 
-    /* Markenverlauf: nur zweite Zeile großer Headlines und Leuchtränder */
-    .signal-grad {
+    /* Inhalt jeder Seite: gleiche Kanten links und rechts, ruhige Abstände */
+    .seite {
+        display: flex;
+        flex-direction: column;
+        gap: 1.5rem;
+        padding: clamp(1rem, 2.5vw, 2rem);
+        min-width: 0;
+    }
+
+    /* Der msone-Verlauf als feine Linie: einziger Markenakzent */
+    .marken-linie {
+        height: 2px;
+        border-radius: 2px;
         background: var(--brand);
-        -webkit-background-clip: text;
-        background-clip: text;
-        color: transparent;
-    }
-
-    .signal-feld {
-        position: relative;
-        border: 1px solid var(--line);
-        border-radius: 14px;
-        background: color-mix(in oklab, var(--paper-2) 72%, transparent);
-    }
-
-    /* HUD-Ecken rahmen Inhalt */
-    .hud-ecken::before,
-    .hud-ecken::after {
-        content: '';
-        position: absolute;
-        width: 18px;
-        height: 18px;
-        border: 1.5px solid var(--cyan);
-        pointer-events: none;
-        opacity: 0.85;
-    }
-
-    .hud-ecken::before {
-        top: -1px;
-        left: -1px;
-        border-right: 0;
-        border-bottom: 0;
-        border-top-left-radius: 14px;
-    }
-
-    .hud-ecken::after {
-        right: -1px;
-        bottom: -1px;
-        border-left: 0;
-        border-top: 0;
-        border-bottom-right-radius: 14px;
-    }
-
-    .signal-raster {
-        background-image:
-            linear-gradient(to right, color-mix(in oklab, var(--line) 55%, transparent) 1px, transparent 1px),
-            linear-gradient(to bottom, color-mix(in oklab, var(--line) 55%, transparent) 1px, transparent 1px);
-        background-size: 48px 48px;
     }
 
     .zahl {
         font-family: var(--font-mono);
         font-variant-numeric: tabular-nums;
+    }
+
+    .gross-zahl {
+        font-family: var(--font-serif);
+        font-weight: 400;
+        font-variant-numeric: tabular-nums lining-nums;
+        letter-spacing: -0.02em;
+        line-height: 1;
+    }
+
+    .gross-zahl .nach,
+    .gross-zahl small {
+        color: var(--ink-3);
+    }
+
+    .gross-zahl small {
+        font-size: 0.5em;
+        margin-left: 0.1em;
+    }
+
+    /* Karte, die verlinkt: hebt sich um 2px, Rand wird Signal */
+    .karte-link {
+        transition:
+            transform 180ms var(--ease),
+            border-color 180ms var(--ease);
+    }
+
+    .karte-link:hover {
+        transform: translateY(-2px);
+        border-color: var(--signal);
     }
 }
 
@@ -252,11 +243,18 @@ html { background-color: #020908; }
 }
 
 .signal-puls {
-    animation: signal-puls 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    animation: signal-puls 1.6s var(--ease) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .signal-puls {
+    .signal-puls,
+    .animate-pulse {
         animation: none;
+    }
+
+    .karte-link,
+    .karte-link:hover {
+        transition: none;
+        transform: none;
     }
 }
